@@ -1,10 +1,20 @@
 """Tests for the three-axis Director prompt path.
 
-Covers the Phase 3a+3b rewrite of the six Director prompt builders — the
-flag-off path must still match the Phase 0.6 golden baselines byte-for-byte,
-and the flag-on path must (a) carry the resolved axes' pacing / reorder /
-strategy content and (b) stay within ±5% of the flag-off token budget on
-semantically equivalent runs (narrative arc).
+Covers the Phase 3a+3b rewrite of the six Director prompt builders. Two
+shapes:
+
+* ``resolved=None`` path: ``_pick_preset_view`` returns the raw
+  ``PresetBundle`` (the runtime fallback when axis resolution fails on
+  bad data). These tests pin the byte-for-byte baselines.
+* ``resolved=ResolvedAxes`` path: ``_pick_preset_view`` returns the
+  facade. These tests assert pacing / reorder / strategy content
+  surfaces correctly and the token budget stays within ±5% of the
+  baseline on narrative-arc runs.
+
+The ``CUTMASTER_USE_RESOLVED_AXES`` env-var flag was removed as part of
+Phase 7.7 cleanup; routing is purely data-driven now (was the flag
+present + resolved present → both gates required; now just resolved
+presence).
 """
 
 from __future__ import annotations
@@ -106,48 +116,33 @@ def _narrative_axes(content_type: str, timeline_mode: str = "raw_dump", duration
 
 
 def test_flag_off_flat_vlog_matches_baseline(monkeypatch) -> None:
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("vlog")
     prompt = director._prompt(preset, TRANSCRIPT, user_settings={})
     assert prompt == _baseline("flat__vlog")
 
 
 def test_flag_off_flat_interview_matches_baseline(monkeypatch) -> None:
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("interview")
     prompt = director._prompt(preset, TRANSCRIPT, user_settings={})
     assert prompt == _baseline("flat__interview")
 
 
 def test_flag_off_assembled_vlog_matches_baseline(monkeypatch) -> None:
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("vlog")
     prompt = director._assembled_prompt(preset, TAKES, user_settings={"reorder_allowed": True})
     assert prompt == _baseline("assembled__vlog")
 
 
 def test_flag_off_assembled_interview_matches_baseline(monkeypatch) -> None:
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("interview")
     prompt = director._assembled_prompt(preset, TAKES, user_settings={"reorder_allowed": True})
     assert prompt == _baseline("assembled__interview")
 
 
-def test_flag_on_but_resolved_missing_is_a_noop(monkeypatch) -> None:
-    """The flag alone can't swing the path — builders only pivot when both
-    the flag is set AND a ``ResolvedAxes`` is supplied. Otherwise legacy
-    callers keep their baselines."""
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "true")
-    preset = get_preset("vlog")
-    prompt = director._prompt(preset, TRANSCRIPT, user_settings={})
-    assert prompt == _baseline("flat__vlog")
-
-
-# ---------------------------------------------- flag-on shape assertions (3a)
+# ---------------------------------------------- resolved-axes shape assertions (3a)
 
 
 def test_flag_on_flat_vlog_narrative_surfaces_resolved_values(monkeypatch) -> None:
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "1")
     preset = get_preset("vlog")
     axes = _narrative_axes("vlog", "raw_dump", duration_s=120.0)
     prompt = director._prompt(preset, TRANSCRIPT, user_settings={}, resolved=axes)
@@ -167,7 +162,6 @@ def test_flag_on_flat_vlog_narrative_surfaces_resolved_values(monkeypatch) -> No
 
 
 def test_flag_on_flat_interview_peak_highlight_adds_strategy_footer(monkeypatch) -> None:
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "true")
     preset = get_preset("interview")
     axes = resolve_axes(
         "interview",
@@ -186,7 +180,6 @@ def test_flag_on_flat_interview_peak_highlight_adds_strategy_footer(monkeypatch)
 
 
 def test_flag_on_assembled_vlog_narrative_uses_resolved_pacing(monkeypatch) -> None:
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "on")
     preset = get_preset("vlog")
     axes = _narrative_axes("vlog", "assembled", duration_s=600.0)
     prompt = director._assembled_prompt(
@@ -202,7 +195,6 @@ def test_flag_on_assembled_vlog_narrative_uses_resolved_pacing(monkeypatch) -> N
 def test_flag_on_assembled_interview_surgical_tighten_adds_strategy_footer(
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "yes")
     preset = get_preset("interview")
     axes = resolve_axes(
         "interview",
@@ -235,10 +227,8 @@ def test_flag_on_narrative_token_budget_within_five_percent_flat(
     preset = get_preset(content_type)
     axes = _narrative_axes(content_type, "raw_dump", duration_s=120.0)
 
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     flag_off = director._prompt(preset, LARGE_TRANSCRIPT, user_settings={})
 
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "1")
     flag_on = director._prompt(preset, LARGE_TRANSCRIPT, user_settings={}, resolved=axes)
 
     ratio = len(flag_on) / len(flag_off)
@@ -255,12 +245,10 @@ def test_flag_on_narrative_token_budget_within_five_percent_assembled(
     preset = get_preset(content_type)
     axes = _narrative_axes(content_type, "assembled", duration_s=600.0)
 
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     flag_off = director._assembled_prompt(
         preset, LARGE_TAKES, user_settings={"reorder_allowed": True}
     )
 
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "true")
     flag_on = director._assembled_prompt(
         preset, LARGE_TAKES, user_settings={"reorder_allowed": True}, resolved=axes
     )
@@ -276,7 +264,6 @@ def test_flag_on_narrative_token_budget_within_five_percent_assembled(
 
 
 def test_flag_off_clip_hunter_vlog_matches_baseline(monkeypatch) -> None:
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("vlog")
     prompt = director._clip_hunter_prompt(
         preset,
@@ -289,7 +276,6 @@ def test_flag_off_clip_hunter_vlog_matches_baseline(monkeypatch) -> None:
 
 
 def test_flag_off_clip_hunter_interview_matches_baseline(monkeypatch) -> None:
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("interview")
     prompt = director._clip_hunter_prompt(
         preset,
@@ -302,7 +288,6 @@ def test_flag_off_clip_hunter_interview_matches_baseline(monkeypatch) -> None:
 
 
 def test_flag_off_short_generator_vlog_matches_baseline(monkeypatch) -> None:
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("vlog")
     prompt = director._short_generator_prompt(
         preset,
@@ -315,7 +300,6 @@ def test_flag_off_short_generator_vlog_matches_baseline(monkeypatch) -> None:
 
 
 def test_flag_off_short_generator_interview_matches_baseline(monkeypatch) -> None:
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("interview")
     prompt = director._short_generator_prompt(
         preset,
@@ -328,28 +312,24 @@ def test_flag_off_short_generator_interview_matches_baseline(monkeypatch) -> Non
 
 
 def test_flag_off_curated_vlog_matches_baseline(monkeypatch) -> None:
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("vlog")
     prompt = director._curated_prompt(preset, TAKES, user_settings={})
     assert prompt == _baseline("curated__vlog")
 
 
 def test_flag_off_curated_interview_matches_baseline(monkeypatch) -> None:
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("interview")
     prompt = director._curated_prompt(preset, TAKES, user_settings={})
     assert prompt == _baseline("curated__interview")
 
 
 def test_flag_off_rough_cut_vlog_matches_baseline(monkeypatch) -> None:
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("vlog")
     prompt = director._rough_cut_prompt(preset, TAKES, GROUPS, user_settings={})
     assert prompt == _baseline("rough_cut__vlog")
 
 
 def test_flag_off_rough_cut_interview_matches_baseline(monkeypatch) -> None:
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("interview")
     prompt = director._rough_cut_prompt(preset, TAKES, GROUPS, user_settings={})
     assert prompt == _baseline("rough_cut__interview")
@@ -359,7 +339,6 @@ def test_flag_off_rough_cut_interview_matches_baseline(monkeypatch) -> None:
 
 
 def test_flag_on_clip_hunter_renders_top_n_strategy_footer(monkeypatch) -> None:
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "1")
     preset = get_preset("vlog")
     axes = resolve_axes(
         "vlog",
@@ -383,7 +362,6 @@ def test_flag_on_clip_hunter_renders_top_n_strategy_footer(monkeypatch) -> None:
 
 
 def test_flag_on_short_generator_renders_montage_strategy_footer(monkeypatch) -> None:
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "true")
     preset = get_preset("interview")
     axes = resolve_axes(
         "interview",
@@ -406,7 +384,6 @@ def test_flag_on_short_generator_renders_montage_strategy_footer(monkeypatch) ->
 
 
 def test_flag_on_curated_narrative_no_footer_but_uses_resolved_role(monkeypatch) -> None:
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "1")
     preset = get_preset("wedding")
     axes = _narrative_axes("wedding", "curated", duration_s=600.0)
     prompt = director._curated_prompt(preset, TAKES, user_settings={}, resolved=axes)
@@ -417,7 +394,6 @@ def test_flag_on_curated_narrative_no_footer_but_uses_resolved_role(monkeypatch)
 
 
 def test_flag_on_rough_cut_narrative_surfaces_reorder(monkeypatch) -> None:
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "1")
     preset = get_preset("interview")
     axes = _narrative_axes("interview", "rough_cut", duration_s=600.0)
     prompt = director._rough_cut_prompt(preset, TAKES, GROUPS, user_settings={}, resolved=axes)
@@ -478,10 +454,8 @@ def test_flag_on_single_intent_builder_token_budget(
         flag_off_kwargs = dict(takes=LARGE_TAKES, groups=GROUPS, user_settings={})
         builder = director._rough_cut_prompt
 
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     flag_off = builder(preset, **flag_off_kwargs)
 
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "1")
     flag_on = builder(preset, **flag_off_kwargs, resolved=axes)
 
     ratio = len(flag_on) / len(flag_off)
@@ -496,7 +470,6 @@ def test_flag_on_single_intent_builder_token_budget(
 
 def test_wedding_narrative_long_form_prompt_carries_preserve_macro(monkeypatch) -> None:
     """Wedding × Narrative × 600s — the prompt must carry ``preserve_macro``."""
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "1")
     preset = get_preset("wedding")
     axes = _narrative_axes("wedding", "raw_dump", duration_s=600.0)
     assert axes.reorder_mode == "preserve_macro"
@@ -506,7 +479,6 @@ def test_wedding_narrative_long_form_prompt_carries_preserve_macro(monkeypatch) 
 
 def test_wedding_peak_highlight_short_prompt_has_no_reorder_block(monkeypatch) -> None:
     """Wedding × Peak Highlight × 60s — reorder_mode=free → no REORDER block."""
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "1")
     preset = get_preset("wedding")
     axes = resolve_axes(
         "wedding", cut_intent="peak_highlight", duration_s=60.0, timeline_mode="raw_dump"
@@ -540,7 +512,6 @@ def test_build_cut_plan_forwards_resolved_to_prompt_builder(monkeypatch) -> None
     """Phase 3c.1 regression — ``build_cut_plan`` must thread ``resolved``
     through to :func:`_prompt`. Stub ``llm.call_structured`` and inspect
     the rendered prompt it receives."""
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "1")
     preset = get_preset("interview")
     axes = resolve_axes(
         "interview",
@@ -570,7 +541,6 @@ def test_build_cut_plan_forwards_resolved_to_prompt_builder(monkeypatch) -> None
 def test_build_cut_plan_without_resolved_renders_legacy_baseline(monkeypatch) -> None:
     """Omitting ``resolved`` (or leaving the flag unset) must still give
     the flag-off prompt — the rollback plan depends on this."""
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "1")
     preset = get_preset("vlog")
     captured: dict = {}
 
@@ -698,7 +668,6 @@ def test_flag_on_prompt_emits_arc_role_instruction(monkeypatch) -> None:
     set. Required for the Review-screen story-arc badges; without this
     the field stays ``None`` on every response.
     """
-    monkeypatch.setenv("CUTMASTER_USE_RESOLVED_AXES", "1")
     preset = get_preset("vlog")
     axes = _narrative_axes("vlog")
     prompt = director._prompt(preset, TRANSCRIPT, user_settings={}, resolved=axes)
@@ -711,7 +680,6 @@ def test_flag_on_prompt_emits_arc_role_instruction(monkeypatch) -> None:
 def test_flag_off_prompt_omits_arc_role_instruction(monkeypatch) -> None:
     """Legacy preset path stays byte-identical — no new instruction leaks
     into the flag-off rollout. The Phase 3 rollback plan depends on this."""
-    monkeypatch.delenv("CUTMASTER_USE_RESOLVED_AXES", raising=False)
     preset = get_preset("vlog")
     prompt = director._prompt(preset, TRANSCRIPT, user_settings={}, resolved=None)
     assert "ARC ROLES" not in prompt
