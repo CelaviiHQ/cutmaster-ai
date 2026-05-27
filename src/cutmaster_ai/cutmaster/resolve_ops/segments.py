@@ -54,14 +54,17 @@ def _find_overlapping_pieces(
     items: list,
     seg_start_frame: int,
     seg_end_frame: int,
-) -> list[tuple]:
-    """Return a list of (item, mp_item, tl_in, tl_out) for items that
-    overlap the given timeline-frame range, in timeline order.
+) -> tuple[list[tuple], list[str]]:
+    """Return (pieces, skip_warnings) for items overlapping the given range.
 
-    Raises ``ValueError`` if an overlapping item has no media pool item
-    (compound clips / nested timelines are not yet supported).
+    Items without a MediaPoolItem (Smooth Cut transitions, Fusion generators,
+    adjustment clips, compounds, nested timelines) are skipped — they
+    typically span only a handful of frames between real clips, so dropping
+    them leaves the surrounding pieces intact and the audible cut unchanged.
+    Each skip emits a warning string the caller can surface to the user.
     """
     pieces: list[tuple] = []
+    skip_warnings: list[str] = []
     for item in items:
         item_start = item.GetStart()
         item_end = item.GetEnd()  # exclusive
@@ -71,13 +74,14 @@ def _find_overlapping_pieces(
             continue
         mp_item = item.GetMediaPoolItem()
         if mp_item is None:
-            raise ValueError(
-                f"timeline item '{item.GetName()}' at [{item_start}, {item_end}] "
-                "has no media pool item (compound / nested / generator). "
-                "auto-split requires simple source clips."
+            skip_warnings.append(
+                f"skipped non-clip item '{item.GetName()}' at [{item_start}, {item_end}] "
+                f"({item_end - item_start}f) — no media pool item "
+                "(transition / generator / compound)"
             )
+            continue
         pieces.append((item, mp_item, tl_in, tl_out))
-    return pieces
+    return pieces, skip_warnings
 
 
 def resolve_segments(
@@ -110,15 +114,13 @@ def resolve_segments(
         if seg_end_frame <= seg_start_frame:
             raise ValueError(f"segment [{seg.start_s},{seg.end_s}]s has non-positive duration")
 
-        try:
-            pieces = _find_overlapping_pieces(items, seg_start_frame, seg_end_frame)
-        except ValueError as exc:
-            raise ValueError(f"segment [{seg.start_s:.3f},{seg.end_s:.3f}]s: {exc}")
+        pieces, skip_warnings = _find_overlapping_pieces(items, seg_start_frame, seg_end_frame)
 
         if not pieces:
+            extra = f" ({'; '.join(skip_warnings)})" if skip_warnings else ""
             raise ValueError(
                 f"segment [{seg.start_s:.3f},{seg.end_s:.3f}]s does not overlap "
-                f"any item on video track 1"
+                f"any item on video track 1{extra}"
             )
 
         part_total = len(pieces)
@@ -153,7 +155,7 @@ def resolve_segments(
                     else f"(part {i + 1}/{part_total})"
                 )
 
-            warnings: list[str] = []
+            warnings: list[str] = list(skip_warnings) if i == 0 else []
             if speed != 1.0:
                 warnings.append(f"speed-ramped source ({speed}×) — verify in viewer")
             if abs(src_fps - fps) > 0.01:

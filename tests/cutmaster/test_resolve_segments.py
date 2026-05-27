@@ -166,11 +166,29 @@ def test_segment_spanning_gap_produces_pieces_for_both_sides():
     assert parts[0].end_s < parts[1].start_s
 
 
-def test_compound_clip_raises_clear_error():
+def test_only_compound_item_raises_clear_error():
+    # Sole overlapping item has no MPI → no real pieces survive → raise
     item = _tl_item(86400, 86520, mp_item=None)
     tl = _timeline(24.0, 86400, [item])
-    with pytest.raises(ValueError, match="media pool item"):
+    with pytest.raises(ValueError, match="does not overlap"):
         resolve_segments(tl, [CutSegment(start_s=0.0, end_s=5.0, reason="")])
+
+
+def test_transition_item_between_clips_is_skipped_with_warning():
+    # Real clip A [86400, 86472), 3-frame Smooth Cut transition with no MPI
+    # [86472, 86475), real clip B [86475, 86547). Asking for a segment that
+    # spans all three should yield 2 pieces (A + B) and a skip warning
+    # carried on the first piece.
+    mp_a = _mp_item("UID_A", "a.mov")
+    mp_b = _mp_item("UID_B", "b.mov")
+    a = _tl_item(86400, 86472, mp_a)
+    smooth_cut = _tl_item(86472, 86475, mp_item=None)
+    smooth_cut.GetName.return_value = "Smooth Cut"
+    b = _tl_item(86475, 86547, mp_b)
+    tl = _timeline(24.0, 86400, [a, smooth_cut, b])
+    parts = resolve_segments(tl, [CutSegment(start_s=0.0, end_s=6.0, reason="")])
+    assert [p.source_item_name for p in parts] == ["a.mov", "b.mov"]
+    assert any("Smooth Cut" in w for w in parts[0].warnings)
 
 
 def test_inverted_range_raises():
