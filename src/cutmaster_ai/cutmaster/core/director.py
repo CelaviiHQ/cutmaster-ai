@@ -2599,24 +2599,28 @@ def _short_generator_prompt(
     _few_shot_short_generator_section = (
         f"\n\n{_few_shot_short_generator_block}" if _few_shot_short_generator_block else ""
     )
-    # Recipe approach: pre-solve the arithmetic for the model. Don't ask it to
-    # sum spans — tell it exactly how many spans and what length each should be.
-    # Lite models satisfice on numeric constraints; a concrete recipe gives
-    # them something deterministic to imitate instead of a range to minimise.
-    low = max(target_short_length_s * 0.75, target_short_length_s - 15)  # aspirational floor
-    min_spans = max(6, min(8, round(target_short_length_s / 8)))  # ~8s avg spans
-    avg_span = target_short_length_s / min_spans
+    # Recipe derived from preset_view's pacing bounds — when resolver is on,
+    # these reflect content_type × cut_intent × timeline_mode (e.g. Presentation
+    # × Assembled-Short collapses target_segment_s from 45s to ~15s via pacing×0.3).
+    # Previously this used a hardcoded 8s/span recipe that contradicted the
+    # resolver and forced mid-sentence cuts on deliberate-pacing presets.
+    min_seg = preset_view.min_segment_s
+    target_seg = preset_view.target_segment_s
+    max_seg = preset_view.max_segment_s
+    ideal_spans = max(3, min(8, round(target_short_length_s / max(target_seg, 1.0))))
+    avg_span = target_short_length_s / ideal_spans
+    low = target_short_length_s * 0.85  # prompt-side aspirational floor
     return f"""{_persona_text(preset_view)}
 
 You receive a transcript and will **compose {num_shorts} punchy assembled shorts** — each a list of source spans jump-cut together around a single through-line theme.
 
 ### TARGET LENGTH — NON-NEGOTIABLE
-Each short runs **{target_short_length_s:.0f} seconds** on screen. Not 20s. Not 30s. **{target_short_length_s:.0f}s.** This is a YouTube/TikTok/Reels short — editors pay you to fill the full runtime with the best moments, not to deliver the minimum viable cut.
+Each short runs **{target_short_length_s:.0f} seconds** on screen. **{target_short_length_s:.0f}s.** This is a YouTube/TikTok/Reels short — editors pay you to fill the full runtime with the best moments, not to deliver the minimum viable cut.
 
 ### RECIPE — follow exactly to hit the target:
-- Pick **at least {min_spans} spans** per short (you can go up to 8).
-- Each span should average **~{avg_span:.0f} seconds** (individual spans 3–25s are legal; aim for 5–12s).
-- The {min_spans} × {avg_span:.0f}s math lands you on {target_short_length_s:.0f}s. If your short comes in below {low:.0f}s you picked too few spans — go back and add more from the transcript.
+- Pick **{ideal_spans} spans** per short (3–8 range allowed; aim for {ideal_spans}).
+- Each span should average **~{avg_span:.0f} seconds**. Individual spans must be **{min_seg:.0f}–{max_seg:.0f}s** (this preset's pacing band).
+- The {ideal_spans} × {avg_span:.0f}s math lands you on {target_short_length_s:.0f}s. If your short comes in below {low:.0f}s you picked too few spans — go back and add more from the transcript.
 
 If the transcript genuinely does not have {target_short_length_s:.0f}s of content worth keeping on a given theme, skip that theme and pick a different one with enough material. This transcript is long enough — find {num_shorts} themes that each have {target_short_length_s:.0f}s of worthwhile content.
 
@@ -2626,13 +2630,13 @@ If the transcript genuinely does not have {target_short_length_s:.0f}s of conten
 3. Subsequent spans advance the short: setup → payoff, claim → callback, question → answer. Mark the role on each span.
 4. Each span's `start_s` MUST equal the `start_time` of its first word; `end_s` MUST equal `end_time` of its last word. Verbatim — no rounding.
 5. Within a short, spans MUST NOT overlap each other in source time. Across shorts, overlap is allowed.
-6. Pacing: {preset_view.pacing}.
+6. Pacing: {preset_view.pacing}. Choose span boundaries at sentence/clause ends — never mid-argument.
 7. Return candidates in descending engagement order.
 8. `suggested_caption` ≤ 120 chars, social-ready.{_few_shot_short_generator_section}
 
 USER SETTINGS
 {_user_settings_block(user_settings)}
-- Target short length: {target_short_length_s:.0f}s (≥ {min_spans} spans, aim for ~{avg_span:.0f}s each)
+- Target short length: {target_short_length_s:.0f}s ({ideal_spans} spans of ~{avg_span:.0f}s, range {min_seg:.0f}–{max_seg:.0f}s)
 - Number of shorts: {num_shorts}{optional_section}
 
 TRANSCRIPT (JSON array):
@@ -2649,7 +2653,8 @@ def validate_short_generator_plan(
     transcript: list[dict],
     target_short_length_s: float,
     num_shorts: int,
-    duration_tolerance: float = 0.5,
+    duration_tolerance: float = 0.25,
+    preset_view: PresetBundle | SimpleNamespace | None = None,
 ) -> list[str]:
     """Validate a ShortGeneratorPlan.
 
@@ -2657,7 +2662,9 @@ def validate_short_generator_plan(
       1. Candidate count is ``num_shorts`` (±1 leniency).
       2. Each candidate has 3–8 spans.
       3. Every span's ``start_s`` / ``end_s`` matches a verbatim word boundary.
-      4. Per span: ``end_s > start_s``, span ≤ 25 s.
+      4. Per span: ``end_s > start_s``, span within preset pacing bounds
+         (``min_segment_s``–``max_segment_s`` from ``preset_view`` when
+         provided; otherwise 3–25 s).
       5. Per candidate: spans are non-overlapping in source time.
       6. Per candidate: **computed** span-sum within ±tolerance of target.
          The model's ``total_s`` field is ignored and overwritten — Gemini's
@@ -2675,11 +2682,15 @@ def validate_short_generator_plan(
     if abs(len(plan.candidates) - num_shorts) > 1:
         errors.append(f"expected {num_shorts} candidates (±1), got {len(plan.candidates)}")
 
-    # Asymmetric bounds: shorts can be meaningfully shorter than target (20s is a
-    # valid TikTok/Reels short) but runaway-long shorts defeat the format. Floor
-    # is min(target*(1-tol), 20s) so a 60s target still accepts 20-30s shorts
-    # when the content's natural breakpoints land there.
-    low = min(target_short_length_s * (1.0 - duration_tolerance), 15.0)
+    # Per-span bounds — pull from preset_view when supplied so the validator
+    # agrees with what the resolver/prompt told the model. Fallback constants
+    # match the prompt's "3–25s legal" claim on the no-resolver path.
+    min_span_s = preset_view.min_segment_s if preset_view is not None else 3.0
+    max_span_s = preset_view.max_segment_s if preset_view is not None else 25.0
+
+    # Honor the user's target. Old behavior accepted ≥15s for any target;
+    # new floor is target*(1-tol) so a 60s target rejects a 36s short.
+    low = target_short_length_s * (1.0 - duration_tolerance)
     high = target_short_length_s * (1.0 + duration_tolerance)
 
     # Diagnostic: dump the shape the model returned so we can see whether it's
@@ -2715,10 +2726,16 @@ def validate_short_generator_plan(
             if span.end_s <= span.start_s:
                 errors.append(f"candidate[{i}].spans[{j}]: end_s {span.end_s} must be > start_s")
                 continue
-            if span.end_s - span.start_s > 25.0:
+            span_dur = span.end_s - span.start_s
+            if span_dur < min_span_s:
                 errors.append(
-                    f"candidate[{i}].spans[{j}]: {span.end_s - span.start_s:.1f}s — "
-                    "single span over 25 s defeats the jump-cut format"
+                    f"candidate[{i}].spans[{j}]: {span_dur:.1f}s — "
+                    f"below {min_span_s:.0f}s minimum (preset pacing floor)"
+                )
+            if span_dur > max_span_s:
+                errors.append(
+                    f"candidate[{i}].spans[{j}]: {span_dur:.1f}s — "
+                    f"single span over {max_span_s:.0f}s defeats the jump-cut format"
                 )
             if not _close_to_any(span.start_s, starts):
                 errors.append(
@@ -2763,12 +2780,13 @@ def build_short_generator_plan(
     prompt = _short_generator_prompt(
         preset, transcript, user_settings, target_short_length_s, num_shorts, resolved=resolved
     )
+    preset_view = _pick_preset_view(preset, resolved)
     return llm.call_structured(
         agent="director",
         prompt=prompt,
         response_schema=ShortGeneratorPlan,
         validate=lambda plan: validate_short_generator_plan(
-            plan, transcript, target_short_length_s, num_shorts
+            plan, transcript, target_short_length_s, num_shorts, preset_view=preset_view
         ),
         temperature=0.5,
         max_retries=5,
