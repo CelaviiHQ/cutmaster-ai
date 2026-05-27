@@ -43,19 +43,19 @@ interface Props {
 const TIMELINE_MODE_INFO: Record<TimelineMode, { title: string; blurb: string }> = {
     raw_dump: {
         title: "Raw dump",
-        blurb: "Pile of content. Agent picks keepers, sequences, and tightens.",
+        blurb: "All your raw takes — nothing filtered or arranged yet.",
     },
     rough_cut: {
         title: "Rough cut",
-        blurb: "Candidates with A/B alternates. Agent picks winners per group and sequences them.",
+        blurb: "Multiple candidate takes per beat (A/B alternates), no winners picked yet.",
     },
     curated: {
         title: "Curated",
-        blurb: "Final selects, no duplicates. Agent keeps every take and sequences them.",
+        blurb: "One take per beat, already in your intended play order.",
     },
     assembled: {
         title: "Assembled",
-        blurb: "Cut is locked. Agent only tightens within takes — no reordering.",
+        blurb: "A complete, finished cut — you'd publish this as-is.",
     },
 };
 

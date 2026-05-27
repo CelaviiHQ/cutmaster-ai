@@ -634,12 +634,16 @@ export default function ConfigureScreen({
                 <div className="card">
                     <h2>What you're making</h2>
 
-                    {/* Length: chips + slider. Hidden for multi-candidate
-                        flows (Clip Hunter / Short Generator) where the
-                        Number-of-clips stepper drives the brief instead. */}
-                    {!isMultiCandidate && (
+                    {/* Length: chips + slider. Shown for all non-tightener flows.
+                        For multi-candidate (Clip Hunter / Short Generator /
+                        multi_clip / assembled_short) the label switches to
+                        "Length per short" so the user understands it sets the
+                        target duration of each candidate, not the total. */}
+                    {true && (
                         <div className="wym-row">
-                            <div className="wym-label">Length</div>
+                            <div className="wym-label">
+                                {isMultiCandidate ? "Length per short" : "Length"}
+                            </div>
                             <div className="wym-control">
                                 <div className="tune-presets" style={{ marginBottom: 6 }}>
                                     {LENGTH_PRESETS.map((p) => {

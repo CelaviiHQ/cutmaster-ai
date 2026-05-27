@@ -712,6 +712,93 @@ export default function ReviewScreen({
                 </div>
             )}
 
+            {/* Resolved-axes chip — surfaces what the system ACTUALLY ran
+                vs. what the user picked. Catches "I picked Assembled but
+                the system used raw_dump" silent-override issues. */}
+            {plan.resolved_axes && (() => {
+                const ra = plan.resolved_axes!;
+                const tlMode = plan.user_settings?.timeline_mode ?? "raw_dump";
+                const userPickedIntent = plan.user_settings?.cut_intent;
+                const ciSrc = ra.cut_intent_source ?? "auto";
+                const overridden =
+                    ciSrc === "forced" ||
+                    (userPickedIntent != null && userPickedIntent !== ra.cut_intent);
+                const chipStyle = (active: boolean): React.CSSProperties => ({
+                    display: "inline-block",
+                    padding: "2px 8px",
+                    borderRadius: 6,
+                    background: active ? "var(--surface-3)" : "var(--surface-2)",
+                    border: `1px solid ${active ? "var(--accent-2)" : "var(--border-1)"}`,
+                    fontSize: "var(--fs-2)",
+                    marginRight: 6,
+                });
+                return (
+                    <details className="card" style={{ padding: "var(--s-3) var(--s-4)" }}>
+                        <summary style={{ cursor: "pointer", userSelect: "none" }}>
+                            <span style={{ marginRight: 8 }}>
+                                <strong>Resolved as</strong>
+                            </span>
+                            <span style={chipStyle(false)}>
+                                content: <strong>{ra.content_type}</strong>
+                            </span>
+                            <span style={chipStyle(overridden)}>
+                                cut: <strong>{ra.cut_intent}</strong>
+                                {ciSrc !== "user" && (
+                                    <span className="muted"> · {ciSrc}</span>
+                                )}
+                            </span>
+                            <span style={chipStyle(false)}>
+                                timeline: <strong>{tlMode}</strong>
+                            </span>
+                            <span style={chipStyle(false)}>
+                                builder: <code>{ra.prompt_builder}</code>
+                            </span>
+                            {overridden && (
+                                <span
+                                    style={{
+                                        marginLeft: 8,
+                                        color: "var(--warn-fg, #f5a623)",
+                                        fontSize: "var(--fs-2)",
+                                    }}
+                                >
+                                    ⚠ system overrode your pick
+                                </span>
+                            )}
+                        </summary>
+                        <div style={{ marginTop: "var(--s-3)" }}>
+                            <p className="muted" style={{ fontSize: "var(--fs-2)" }}>
+                                Why these axes:
+                            </p>
+                            <ul
+                                style={{
+                                    fontSize: "var(--fs-2)",
+                                    marginTop: "var(--s-2)",
+                                    paddingLeft: 18,
+                                }}
+                            >
+                                {ra.rationale.map((line, i) => (
+                                    <li key={i}>{line}</li>
+                                ))}
+                            </ul>
+                            {overridden && userPickedIntent && (
+                                <p
+                                    style={{
+                                        marginTop: "var(--s-2)",
+                                        fontSize: "var(--fs-2)",
+                                    }}
+                                >
+                                    You picked <code>{userPickedIntent}</code>; the
+                                    resolver chose <code>{ra.cut_intent}</code>{" "}
+                                    because <code>cut_intent_source = {ciSrc}</code>.
+                                    Adjust Configure → Override cut intent if this
+                                    isn't what you wanted.
+                                </p>
+                            )}
+                        </div>
+                    </details>
+                );
+            })()}
+
             {(() => {
                 const segs = clipHunter
                     ? (clipHunter.candidates[selectedCandidate]
@@ -1105,6 +1192,76 @@ export default function ReviewScreen({
                     />
                 );
             })()}
+
+            {/* Cut script — the full cut as continuous prose so the editor
+                can read what it actually SAYS without expanding 10 segment
+                cards one at a time. */}
+                {transcript.length > 0 && (() => {
+                    const segs = clipHunter
+                        ? (clipHunter.candidates[selectedCandidate]
+                              ?.resolved_segments ?? []
+                          ).map((s) => ({ start_s: s.start_s, end_s: s.end_s }))
+                        : plan.director.selected_clips;
+                    const lines = segs
+                        .map((c, i) => {
+                            const words = transcript.filter(
+                                (w) =>
+                                    w.start_time >= c.start_s - 0.001 &&
+                                    w.end_time <= c.end_s + 0.001,
+                            );
+                            const text = words.map((w) => w.word).join(" ").trim();
+                            if (!text) return null;
+                            const isHook = !clipHunter && i === plan.director.hook_index;
+                            return { i, text, isHook };
+                        })
+                        .filter((x): x is { i: number; text: string; isHook: boolean } => x != null);
+                    if (lines.length === 0) return null;
+                    return (
+                        <div className="card">
+                            <h2>Cut script</h2>
+                            <p
+                                className="muted"
+                                style={{ fontSize: "var(--fs-2)", marginBottom: "var(--s-3)" }}
+                            >
+                                The full cut, read as a continuous transcript.
+                                Click a segment below for timing.
+                            </p>
+                            <div
+                                style={{
+                                    fontSize: "var(--fs-3)",
+                                    lineHeight: 1.6,
+                                    color: "var(--text-1)",
+                                }}
+                            >
+                                {lines.map((l, idx) => (
+                                    <span key={l.i}>
+                                        {idx > 0 ? " · " : ""}
+                                        {l.isHook && (
+                                            <span
+                                                className="seg-badge seg-badge--filled"
+                                                style={{
+                                                    marginRight: 6,
+                                                    fontSize: "var(--fs-1)",
+                                                }}
+                                            >
+                                                HOOK
+                                            </span>
+                                        )}
+                                        <a
+                                            href={`#seg-${l.i}`}
+                                            style={{
+                                                color: "inherit",
+                                                textDecoration: "none",
+                                            }}
+                                        >
+                                            {l.text}
+                                        </a>
+                                    </span>
+                                ))}
+                            </div>
+                        </div>
+                    );
+                })()}
 
             <div className="card">
                 <h2>Segments</h2>
