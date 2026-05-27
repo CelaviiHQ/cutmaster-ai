@@ -343,6 +343,24 @@ def execute_plan(
             # (CreateEmptyTimeline already set it as current at L283; the main
             # append left it current. We assert defensively.)
             project.SetCurrentTimeline(new_tl)
+
+            # CreateEmptyTimeline defaults to 1V/1A. AppendToTimeline with a
+            # trackIndex pointing at a non-existent track silently no-ops, so
+            # we must add tracks up to the highest index the helper requested
+            # before appending.
+            max_v = max(
+                (s["track_index"] for s in secondary_segments if s["media_type"] == "video"),
+                default=1,
+            )
+            max_a = max(
+                (s["track_index"] for s in secondary_segments if s["media_type"] == "audio"),
+                default=1,
+            )
+            while new_tl.GetTrackCount("video") < max_v:
+                new_tl.AddTrack("video")
+            while new_tl.GetTrackCount("audio") < max_a:
+                new_tl.AddTrack("audio", "stereo")
+
             secondary_result = append_subclips_with_ranges(project, media_pool, secondary_segments)
             secondary_appended = secondary_result.get("appended", 0)
             secondary_warnings.extend(secondary_result.get("errors", []))
