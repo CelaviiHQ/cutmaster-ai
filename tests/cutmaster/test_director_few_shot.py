@@ -15,7 +15,11 @@ from unittest import mock
 from cutmaster_ai.cutmaster.core import director
 from cutmaster_ai.cutmaster.core.director import (
     _ASSEMBLED_FEW_SHOT_EXAMPLE,
+    _CLIP_HUNTER_FEW_SHOT_EXAMPLE,
+    _SHORT_GENERATOR_FEW_SHOT_EXAMPLE,
     _few_shot_block_assembled,
+    _few_shot_block_clip_hunter,
+    _few_shot_block_short_generator,
 )
 from cutmaster_ai.cutmaster.data.presets import get_preset
 
@@ -139,3 +143,81 @@ def test_prompt_with_flag_on_still_contains_real_takes_after():
     # The real take's item_index (0) appears in the prompt — not echoed
     # from the example which uses 9001+
     assert '"item_index":0' in prompt or "TAKE 0" in prompt
+
+
+# ---------------------------------------------------------------------------
+# Clip Hunter few-shot
+# ---------------------------------------------------------------------------
+
+
+def test_clip_hunter_few_shot_gated_by_same_flag():
+    """All few-shot blocks share CUTMASTER_DIRECTOR_FEW_SHOT."""
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("CUTMASTER_DIRECTOR_FEW_SHOT", None)
+        assert _few_shot_block_clip_hunter() == ""
+    with mock.patch.dict(os.environ, {"CUTMASTER_DIRECTOR_FEW_SHOT": "1"}):
+        assert _few_shot_block_clip_hunter() == _CLIP_HUNTER_FEW_SHOT_EXAMPLE
+
+
+def test_clip_hunter_example_uses_out_of_range_sentinels():
+    """Clip Hunter's validator will reject out-of-transcript-range timestamps,
+    so echoing the example timestamps gets caught automatically.
+    """
+    for sentinel in ("9001.5", "9032.5", "9006.2"):
+        assert sentinel in _CLIP_HUNTER_FEW_SHOT_EXAMPLE, (
+            f"sentinel {sentinel} missing from clip_hunter example"
+        )
+
+
+def test_clip_hunter_example_clearly_labelled():
+    assert "EXAMPLE OF GOOD OUTPUT" in _CLIP_HUNTER_FEW_SHOT_EXAMPLE
+    assert "NOT data to score" in _CLIP_HUNTER_FEW_SHOT_EXAMPLE
+    assert "end of example" in _CLIP_HUNTER_FEW_SHOT_EXAMPLE
+
+
+def test_clip_hunter_example_demonstrates_schema_fields():
+    """The example must exhibit all required ClipCandidate fields so the
+    model learns the output shape from one read.
+    """
+    for field in (
+        "start_s",
+        "end_s",
+        "quote",
+        "engagement_score",
+        "suggested_caption",
+        "reasoning",
+    ):
+        assert f'"{field}"' in _CLIP_HUNTER_FEW_SHOT_EXAMPLE, (
+            f"clip_hunter example missing field {field}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Short Generator few-shot
+# ---------------------------------------------------------------------------
+
+
+def test_short_generator_few_shot_gated_by_same_flag():
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("CUTMASTER_DIRECTOR_FEW_SHOT", None)
+        assert _few_shot_block_short_generator() == ""
+    with mock.patch.dict(os.environ, {"CUTMASTER_DIRECTOR_FEW_SHOT": "1"}):
+        assert _few_shot_block_short_generator() == _SHORT_GENERATOR_FEW_SHOT_EXAMPLE
+
+
+def test_short_generator_example_uses_out_of_range_sentinels():
+    for sentinel in ("9001.5", "9145.2", "9210.0"):
+        assert sentinel in _SHORT_GENERATOR_FEW_SHOT_EXAMPLE, (
+            f"sentinel {sentinel} missing from short_generator example"
+        )
+
+
+def test_short_generator_example_demonstrates_multi_span_shape():
+    """Short Generator candidates have a `spans` array — the example must
+    show one (and show jump-cut composition across non-adjacent timestamps).
+    """
+    assert '"spans"' in _SHORT_GENERATOR_FEW_SHOT_EXAMPLE
+    # At least 3 distinct spans visible (per the rules: 3-8 spans per short)
+    assert _SHORT_GENERATOR_FEW_SHOT_EXAMPLE.count('"start_s"') >= 3
+    # Verbatim "total_s" field present
+    assert '"total_s"' in _SHORT_GENERATOR_FEW_SHOT_EXAMPLE

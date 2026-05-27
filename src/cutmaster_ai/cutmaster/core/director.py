@@ -1352,14 +1352,116 @@ def _few_shot_block_assembled() -> str:
     Gated by ``CUTMASTER_DIRECTOR_FEW_SHOT=1``. Empty when off so the
     prompt is byte-identical to the pre-Fix-3 shape.
     """
-    if os.environ.get("CUTMASTER_DIRECTOR_FEW_SHOT", "0").strip().lower() not in (
+    if not _few_shot_enabled():
+        return ""
+    return _ASSEMBLED_FEW_SHOT_EXAMPLE
+
+
+def _few_shot_enabled() -> bool:
+    """Shared env-var gate for all few-shot blocks."""
+    return os.environ.get("CUTMASTER_DIRECTOR_FEW_SHOT", "0").strip().lower() in (
         "1",
         "true",
         "yes",
         "on",
-    ):
+    )
+
+
+# Clip-hunter few-shot — fictional excerpt shows the rules of "self-contained
+# moment + verbatim timestamps + short quote + engagement_score". Out-of-range
+# sentinel timestamps (9001+) so any accidental echo lands a span the
+# validator's "outside transcript range" check catches.
+_CLIP_HUNTER_FEW_SHOT_EXAMPLE = """\
+EXAMPLE OF GOOD OUTPUT — for reference only, NOT data to score.
+The timestamps below (9001+ s) are deliberately out of range; never
+echo them in your real output.
+
+Example transcript excerpt (real prompt has the full transcript):
+  9001.5s  "So we tested whether the model would refuse the prompt
+  9006.2s   or comply, and what we found was that 87 percent of the
+  9012.4s   time it complied even after three layers of guardrails.
+  9020.0s   That's the problem with current alignment methods — they're
+  9025.7s   shallow. They look like guardrails but they're more like
+  9032.5s   decals."
+
+Example output (target ~30s, num_clips=1):
+{
+  "candidates": [
+    {
+      "start_s": 9001.5,
+      "end_s": 9032.5,
+      "quote": "guardrails but they're more like decals",
+      "engagement_score": 0.88,
+      "suggested_caption": "Why 87% of AI safety measures fail — \\"more like decals than guardrails\\"",
+      "reasoning": "Self-contained punch: sets up the test, lands the metric (87%), closes with a sticky metaphor."
+    }
+  ],
+  "reasoning": "Top pick lands a quotable metaphor over a hard number."
+}
+
+Notes on the example:
+- `quote` is 4–10 words pulled VERBATIM from the clip (no paraphrase)
+- `engagement_score` is your confidence the clip will retain (1.0 = certain hit)
+- `suggested_caption` ≤ 120 chars, ready to paste into a Shorts upload
+- `reasoning` names WHY this moment self-contains — what hook + payoff structure
+— end of example —"""
+
+
+def _few_shot_block_clip_hunter() -> str:
+    """Clip Hunter few-shot example, env-gated."""
+    if not _few_shot_enabled():
         return ""
-    return _ASSEMBLED_FEW_SHOT_EXAMPLE
+    return _CLIP_HUNTER_FEW_SHOT_EXAMPLE
+
+
+# Short-generator few-shot — three spans composing one assembled short.
+# Demonstrates: theme through-line, jump-cut assembly, verbatim span
+# timestamps, descending-engagement ordering. Same out-of-range sentinels.
+_SHORT_GENERATOR_FEW_SHOT_EXAMPLE = """\
+EXAMPLE OF GOOD OUTPUT — for reference only, NOT data to compose.
+Timestamps below (9001+ s) are deliberately out of range; never echo.
+
+Example transcript excerpt (real prompt has the full transcript):
+  9001.5s  "Most founders see free trials as friction-reduction."
+  9006.0s  "I treated mine the same way at first."
+  9145.2s  "The operator answer is the opposite — don't lower the
+           trial unit."
+  9152.0s  "Run the operation at cost, not as a giveaway."
+  9210.0s  "The cheap thing keeps production loaded, the brand
+           visible, and pulls in the customers who buy the
+           profitable stuff."
+
+Example output (target ~30s short, num_shorts=1, theme = "loss-leader flywheel"):
+{
+  "candidates": [
+    {
+      "spans": [
+        {"start_s": 9001.5, "end_s": 9007.0},
+        {"start_s": 9145.2, "end_s": 9156.0},
+        {"start_s": 9210.0, "end_s": 9223.0}
+      ],
+      "total_s": 26.3,
+      "engagement_score": 0.82,
+      "suggested_caption": "Stop reducing friction — start running ops at cost. The loss-leader flywheel for AI builders.",
+      "reasoning": "Setup (founders' default) → contrarian operator answer → mechanic that makes it work. Three spans, one through-line."
+    }
+  ],
+  "reasoning": "Hook lands the contrarian framing; mechanic span lands the proof."
+}
+
+Notes on the example:
+- Each `span` references VERBATIM word start_time / end_time from the transcript
+- Spans within a short tell ONE story — setup → twist → payoff or pattern → exception → rule
+- `total_s` is computed server-side; you can omit or estimate, validator checks
+- `suggested_caption` ≤ 120 chars
+— end of example —"""
+
+
+def _few_shot_block_short_generator() -> str:
+    """Short Generator few-shot example, env-gated."""
+    if not _few_shot_enabled():
+        return ""
+    return _SHORT_GENERATOR_FEW_SHOT_EXAMPLE
 
 
 def _render_takes_prose(takes: list[dict]) -> str:
@@ -2215,6 +2317,9 @@ def _clip_hunter_prompt(
     )
     optional_section = f"\n\n{optional_blocks}" if optional_blocks else ""
     transcript_for_prompt = _shape_for_prompt(transcript, user_settings)
+    # Fix 3 — optional few-shot example block, env-gated.
+    few_shot = _few_shot_block_clip_hunter()
+    few_shot_section = f"\n\n{few_shot}" if few_shot else ""
     low = target_clip_length_s * 0.6
     high = target_clip_length_s * 1.4
     return f"""{_persona_text(preset_view)}
@@ -2231,7 +2336,7 @@ RULES — follow exactly:
 7. Pacing note: {preset_view.pacing}.
 8. `quote` should be 4–10 words drawn from the clip — use it to identify the moment.
 9. `suggested_caption` ≤ 120 characters, ready to paste on TikTok / Shorts / Reels.
-10. Prefer candidates that touch the DETECTED THEMES block (when present) — they reflect the episode's real subject matter, not just surface-level drama.
+10. Prefer candidates that touch the DETECTED THEMES block (when present) — they reflect the episode's real subject matter, not just surface-level drama.{few_shot_section}
 
 USER SETTINGS
 {_user_settings_block(user_settings)}
@@ -2489,6 +2594,11 @@ def _short_generator_prompt(
     )
     optional_section = f"\n\n{optional_blocks}" if optional_blocks else ""
     transcript_for_prompt = _shape_for_prompt(transcript, user_settings)
+    # Fix 3 — optional few-shot example block, env-gated.
+    _few_shot_short_generator_block = _few_shot_block_short_generator()
+    _few_shot_short_generator_section = (
+        f"\n\n{_few_shot_short_generator_block}" if _few_shot_short_generator_block else ""
+    )
     # Recipe approach: pre-solve the arithmetic for the model. Don't ask it to
     # sum spans — tell it exactly how many spans and what length each should be.
     # Lite models satisfice on numeric constraints; a concrete recipe gives
@@ -2518,7 +2628,7 @@ If the transcript genuinely does not have {target_short_length_s:.0f}s of conten
 5. Within a short, spans MUST NOT overlap each other in source time. Across shorts, overlap is allowed.
 6. Pacing: {preset_view.pacing}.
 7. Return candidates in descending engagement order.
-8. `suggested_caption` ≤ 120 chars, social-ready.
+8. `suggested_caption` ≤ 120 chars, social-ready.{_few_shot_short_generator_section}
 
 USER SETTINGS
 {_user_settings_block(user_settings)}
