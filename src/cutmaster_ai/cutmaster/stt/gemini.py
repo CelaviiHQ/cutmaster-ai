@@ -19,7 +19,7 @@ from .base import TranscriptResponse
 log = logging.getLogger("cutmaster-ai.cutmaster.stt_gemini")
 
 
-DEFAULT_MODEL = os.environ.get("CUTMASTER_STT_MODEL", "gemini-3.1-flash-lite-preview")
+DEFAULT_MODEL = os.environ.get("CUTMASTER_STT_MODEL", "gemini-3.1-flash-lite")
 
 PROMPT = (
     "You are an expert audio transcription engine. Analyze this audio file. "

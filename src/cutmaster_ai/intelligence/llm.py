@@ -71,21 +71,21 @@ DEFAULTS: dict[str, str] = {
     # gemini-3-flash-preview was observed running 3:40 per call in
     # preview-channel queues — moving Director + Marker to the lite-preview
     # (same model the other agents use) brings calls back to 2–10 s.
-    "director": "gemini-3.1-flash-lite-preview",
-    "marker": "gemini-3.1-flash-lite-preview",
-    "autodetect": "gemini-3.1-flash-lite-preview",
-    "theme": "gemini-3.1-flash-lite-preview",
-    "reconcile": "gemini-3.1-flash-lite-preview",
-    "stt": "gemini-3.1-flash-lite-preview",  # stt.py has its own override for legacy
+    "director": "gemini-3.1-flash-lite",
+    "marker": "gemini-3.1-flash-lite",
+    "autodetect": "gemini-3.1-flash-lite",
+    "theme": "gemini-3.1-flash-lite",
+    "reconcile": "gemini-3.1-flash-lite",
+    "stt": "gemini-3.1-flash-lite",  # stt.py has its own override for legacy
     # v4 Layer C / Layer A vision agents. Same lite default; per-agent
     # overrides via CUTMASTER_SHOT_TAGGER_MODEL / CUTMASTER_BOUNDARY_VALIDATOR_MODEL.
-    "shot_tagger": "gemini-3.1-flash-lite-preview",
-    "boundary_validator": "gemini-3.1-flash-lite-preview",
+    "shot_tagger": "gemini-3.1-flash-lite",
+    "boundary_validator": "gemini-3.1-flash-lite",
     # Story-coherence critic (Implementation/optimizaiton/story-critic.md).
     # Defaults to the same lite-preview slug as the other agents because the
     # non-lite gemini-3.1-flash is not available on the v1beta endpoint.
     # Override with CUTMASTER_STORY_CRITIC_MODEL once a non-lite slug ships.
-    "story_critic": "gemini-3.1-flash-lite-preview",
+    "story_critic": "gemini-3.1-flash-lite",
 }
 
 

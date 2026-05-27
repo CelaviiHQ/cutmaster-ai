@@ -1,6 +1,6 @@
 """Speech-to-text — provider-pluggable dispatch over a shared schema.
 
-v1 validated Gemini (``gemini-3.1-flash-lite-preview``) with a Pydantic
+v1 validated Gemini (``gemini-3.1-flash-lite``) with a Pydantic
 ``response_schema`` to kill shape ambiguity and string-vs-float timestamp
 regressions on ~8-minute audio. Beyond ~8 min the model's output token
 budget truncates per-word timestamps, which is why we've added Deepgram
