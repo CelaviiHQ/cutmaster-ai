@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import CutIntentPicker from "./CutIntentPicker";
 import RunsDrawer from "./RunsDrawer";
 import TimelineDropdown from "./TimelineDropdown";
 import type {
+    CutIntent,
     PresetBundle,
     PresetKey,
     ProjectInfo,
@@ -19,6 +21,8 @@ interface Props {
     onPresetChange: (p: PresetKey) => void;
     timelineMode: TimelineMode;
     onTimelineModeChange: (m: TimelineMode) => void;
+    cutIntent: CutIntent | null;
+    onCutIntentChange: (ci: CutIntent | null) => void;
     perClipStt: boolean;
     onPerClipSttChange: (v: boolean) => void;
     expectedSpeakers: number | null;
@@ -62,6 +66,8 @@ export default function PresetPickScreen({
     onPresetChange,
     timelineMode,
     onTimelineModeChange,
+    cutIntent,
+    onCutIntentChange,
     perClipStt,
     onPerClipSttChange,
     expectedSpeakers,
@@ -401,9 +407,72 @@ export default function PresetPickScreen({
                 </details>
             )}
 
-            {/* v3-1.2 — Timeline state as 2×2 grid */}
+            {/* Axis 1 — What's IN the timeline? Primary decision, anchors the screen. */}
+            <div className="card card--primary">
+                <h2>What's IN this timeline?</h2>
+                <p>
+                    Pick a content type — or let Auto-detect classify it from the transcript.
+                </p>
+                <div className="grid-presets">
+                    <div
+                        role="button"
+                        tabIndex={0}
+                        className={`preset-card auto ${preset === "auto" ? "selected" : ""}`}
+                        onClick={() => onPresetChange("auto")}
+                        onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                onPresetChange("auto");
+                            }
+                        }}
+                    >
+                        <h3>✨ Auto-detect</h3>
+                        <p>
+                            Let the agent classify this clip after transcription. You can
+                            override in the next step.
+                        </p>
+                    </div>
+                    {/* Phase 5.2 — three-axis split. tightener / clip_hunter /
+                        short_generator are no longer content types; they're
+                        Axis 2 cut intents picked below or on Configure. */}
+                    {presets
+                        .filter(
+                            (p) =>
+                                p.key !== "tightener" &&
+                                p.key !== "clip_hunter" &&
+                                p.key !== "short_generator",
+                        )
+                        .map((p) => (
+                        <div
+                            key={p.key}
+                            role="button"
+                            tabIndex={0}
+                            className={`preset-card ${preset === p.key ? "selected" : ""}`}
+                            onClick={() => onPresetChange(p.key)}
+                            onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    onPresetChange(p.key);
+                                }
+                            }}
+                        >
+                            <h3>{p.label}</h3>
+                            <p>{p.hook_rule}</p>
+                        </div>
+                    ))}
+                </div>
+            </div>
+
+            {/* Axis 2 — What kind of cut? */}
+            <CutIntentPicker
+                cutIntent={cutIntent}
+                onCutIntentChange={onCutIntentChange}
+                timelineMode={timelineMode}
+            />
+
+            {/* Axis 4 — How polished is the source? */}
             <div className="card">
-                <h2>What state is this timeline in?</h2>
+                <h2>How polished is the source?</h2>
                 <p className="muted">
                     How much editorial work have you already done? That decides which
                     decisions the agent is allowed to make.
@@ -459,65 +528,6 @@ export default function PresetPickScreen({
                         })}
                     </div>
                 )}
-            </div>
-
-            {/* v3-1.4 — Content type is the primary decision */}
-            <div className="card card--primary">
-                <h2>Content type</h2>
-                <p>
-                    Pick a preset — or let Auto-detect classify the content from the transcript.
-                </p>
-                <div className="grid-presets">
-                    <div
-                        role="button"
-                        tabIndex={0}
-                        className={`preset-card auto ${preset === "auto" ? "selected" : ""}`}
-                        onClick={() => onPresetChange("auto")}
-                        onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                onPresetChange("auto");
-                            }
-                        }}
-                    >
-                        <h3>✨ Auto-detect</h3>
-                        <p>
-                            Let the agent classify this clip after transcription. You can
-                            override in the next step.
-                        </p>
-                    </div>
-                    {/* Phase 5.2 — three-axis split. The legacy cut-intent
-                        presets (tightener / clip_hunter / short_generator)
-                        are no longer content types; they're Axis 2 cut
-                        intents. Filter them out so the grid shows the 8
-                        true content types + Auto (9 total), down from the
-                        pre-phase-5 12. */}
-                    {presets
-                        .filter(
-                            (p) =>
-                                p.key !== "tightener" &&
-                                p.key !== "clip_hunter" &&
-                                p.key !== "short_generator",
-                        )
-                        .map((p) => (
-                        <div
-                            key={p.key}
-                            role="button"
-                            tabIndex={0}
-                            className={`preset-card ${preset === p.key ? "selected" : ""}`}
-                            onClick={() => onPresetChange(p.key)}
-                            onKeyDown={(e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                    e.preventDefault();
-                                    onPresetChange(p.key);
-                                }
-                            }}
-                        >
-                            <h3>{p.label}</h3>
-                            <p>{p.hook_rule}</p>
-                        </div>
-                    ))}
-                </div>
             </div>
 
             {/* Speakers on camera — single segmented control reads as

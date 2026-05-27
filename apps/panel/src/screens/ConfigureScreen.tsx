@@ -601,7 +601,16 @@ export default function ConfigureScreen({
                                                     checked={explicitCutIntent === ci.key}
                                                     disabled={disabled}
                                                     onChange={() =>
-                                                        onSettingsChange({ ...settings, cut_intent: ci.key })
+                                                        onSettingsChange({
+                                                            ...settings,
+                                                            cut_intent: ci.key,
+                                                            // v6 — assembled_short extracts clips from a
+                                                            // finished cut; default to carrying V2+/A2+
+                                                            // layers (graphics/music/SFX) over.
+                                                            ...(ci.key === "assembled_short"
+                                                                ? { preserve_secondary_tracks: true }
+                                                                : {}),
+                                                        })
                                                     }
                                                 />
                                                 <span>
@@ -828,6 +837,19 @@ export default function ConfigureScreen({
                                 Show safe-zone guides
                             </label>
                         )}
+                        <label className="wym-check" title="Carries V2+ graphics and A2+ music/SFX from the source timeline onto the cut at translated positions. Recommended for finished-cut sources (short_generator).">
+                            <input
+                                type="checkbox"
+                                checked={settings.preserve_secondary_tracks ?? false}
+                                onChange={(e) =>
+                                    onSettingsChange({
+                                        ...settings,
+                                        preserve_secondary_tracks: e.target.checked,
+                                    })
+                                }
+                            />
+                            Preserve graphics + music + SFX layers <span className="muted">(carries V2+/A2+ from source — recommended when extracting clips from a finished/assembled cut)</span>
+                        </label>
                     </div>
                 </div>
             )}

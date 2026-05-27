@@ -29,6 +29,8 @@ from ...resolve import _boilerplate
 from ..analysis import captions
 from ..media.formats import FormatSpec, get_format
 from ..media.time_mapping import map_source_to_new_timeline, remap_words_to_new_timeline
+from ..resolve_ops.secondary_tracks import collect_secondary_track_overlaps
+from ..resolve_ops.segments import ResolvedCutSegment
 from ..resolve_ops.subclips import append_subclips_with_ranges
 from .pipeline import _find_timeline_by_name
 from .snapshot import snapshot_project
@@ -324,6 +326,27 @@ def execute_plan(
             f"AppendToTimeline returned 0 items. errors={append_result.get('errors')}"
         )
 
+    # v6 — Layer preservation: carry V2+/A2+ items overlapping picked ranges.
+    # Opt-in via user_settings.preserve_secondary_tracks (default off).
+    # Failures here are non-fatal — the V1+A1 cut is already in place, so
+    # log + continue rather than rolling back. Phase 1 scope: skip
+    # speed-ramped segments (deferred). See Implementation/cutmaster_ai/v6/.
+    secondary_appended = 0
+    secondary_warnings: list[str] = []
+    if user_settings.get("preserve_secondary_tracks"):
+        resolved_models = [ResolvedCutSegment(**piece) for piece in resolved]
+        secondary_segments, secondary_warnings = collect_secondary_track_overlaps(
+            source_tl, new_tl, resolved_models
+        )
+        if secondary_segments:
+            # The current timeline must be new_tl so AppendToTimeline targets it.
+            # (CreateEmptyTimeline already set it as current at L283; the main
+            # append left it current. We assert defensively.)
+            project.SetCurrentTimeline(new_tl)
+            secondary_result = append_subclips_with_ranges(project, media_pool, secondary_segments)
+            secondary_appended = secondary_result.get("appended", 0)
+            secondary_warnings.extend(secondary_result.get("errors", []))
+
     try:
         _check_cancel(cancel_check, "post-append")
     except ExecuteCancelled:
@@ -411,4 +434,9 @@ def execute_plan(
         "format": format_info,
         "captions": caption_info,
         "safe_zones": safe_zone_info,
+        "secondary_layers": {
+            "enabled": bool(user_settings.get("preserve_secondary_tracks")),
+            "appended": secondary_appended,
+            "warnings": secondary_warnings,
+        },
     }

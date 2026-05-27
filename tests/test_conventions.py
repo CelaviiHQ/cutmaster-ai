@@ -104,6 +104,7 @@ TOOL_MODULES = [
     "cutmaster_ai.tools.fuse_plugins",
     "cutmaster_ai.tools.dctl",
     "cutmaster_ai.workflows.multicam",
+    "cutmaster_ai.cutmaster.resolve_ops.secondary_tracks",  # v6 layer preservation
 ]
 
 # Route modules aren't tool modules — the TOOL_MODULES guard doesn't cover

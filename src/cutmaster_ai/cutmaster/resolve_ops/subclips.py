@@ -20,10 +20,15 @@ MEDIA_TYPE = {"video": 1, "audio": 2}
 
 class SubclipSegment(TypedDict, total=False):
     source_item_id: str  # required — uniquely identifies the media pool item
-    start_frame: int  # required — inclusive, source frame
-    end_frame: int  # required — exclusive, source frame
+    start_frame: int  # required — inclusive, source-clip frame
+    end_frame: int  # required — exclusive, source-clip frame
     track_index: int  # default 1
     media_type: str  # 'video' | 'audio' | 'both' (default 'both')
+    record_frame: int  # optional — absolute new-timeline frame for positioned
+    # placement. When set, Resolve places the clip exactly there instead of
+    # appending sequentially. v6 layer preservation uses this to place
+    # secondary-track items (V2+/A2+) at the correct positions inside the
+    # cut. Verified live: api_verification.md §"Phase 1.0 spike".
 
 
 def append_subclips_with_ranges(
@@ -78,6 +83,9 @@ def append_subclips_with_ranges(
         if media_type in ("video", "audio"):
             info["mediaType"] = MEDIA_TYPE[media_type]
         # 'both' omits mediaType entirely → Resolve appends V+linked A
+        record_frame = seg.get("record_frame")
+        if record_frame is not None:
+            info["recordFrame"] = int(record_frame)
 
         clip_infos.append(info)
         per_segment.append(
@@ -89,6 +97,7 @@ def append_subclips_with_ranges(
                 "frames": int(end) - int(start),
                 "track_index": track,
                 "media_type": media_type,
+                **({"record_frame": int(record_frame)} if record_frame is not None else {}),
             }
         )
 

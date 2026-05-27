@@ -363,6 +363,16 @@ class UserSettings(BaseModel):
         default=False,
         description="When true and format is non-horizontal, execute drops platform-UI safe-zone guides on V2.",
     )
+    preserve_secondary_tracks: bool = Field(
+        default=False,
+        description=(
+            "v6 — when true, execute carries V2+ video and A2+ audio items "
+            "from the source timeline onto the new cut at translated positions, "
+            "instead of dropping them. Defaults true when the resolved cut intent "
+            "is 'assembled_short' (short_generator preset). Speed-ramped picked "
+            "segments are skipped for layer carry in Phase 1."
+        ),
+    )
     # v2-2 + v2-11: timeline-state ladder. Defaults preserve v1 behaviour.
     timeline_mode: Literal["raw_dump", "rough_cut", "curated", "assembled"] = Field(
         default="raw_dump",

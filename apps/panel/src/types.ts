@@ -401,6 +401,8 @@ export interface UserSettings {
   format?: FormatKey;
   captions_enabled?: boolean;
   safe_zones_enabled?: boolean;
+  /** v6 — carry V2+/A2+ items from source timeline onto cut at translated positions. */
+  preserve_secondary_tracks?: boolean;
   timeline_mode?: TimelineMode;
   reorder_allowed?: boolean;
   takes_already_scrubbed?: boolean;

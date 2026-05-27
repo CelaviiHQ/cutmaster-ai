@@ -65,6 +65,7 @@ export default function App() {
         format: "horizontal",
         captions_enabled: false,
         safe_zones_enabled: false,
+        preserve_secondary_tracks: false,
         timeline_mode: "raw_dump",
         reorder_allowed: true,
         takes_already_scrubbed: false,
@@ -504,6 +505,21 @@ export default function App() {
                     timelineMode={userSettings.timeline_mode ?? "raw_dump"}
                     onTimelineModeChange={(m) =>
                         setUserSettings({ ...userSettings, timeline_mode: m })
+                    }
+                    cutIntent={userSettings.cut_intent ?? null}
+                    onCutIntentChange={(ci) =>
+                        setUserSettings((u) => ({
+                            ...u,
+                            cut_intent: ci,
+                            // Smart default: assembled_short on a finished/curated source
+                            // → carry V2+/A2+ layers (graphics/music/SFX) over. User can
+                            // flip off in Configure.
+                            ...(ci === "assembled_short" &&
+                            (u.timeline_mode === "assembled" ||
+                                u.timeline_mode === "curated")
+                                ? { preserve_secondary_tracks: true }
+                                : {}),
+                        }))
                     }
                     perClipStt={perClipStt}
                     onPerClipSttChange={setPerClipStt}
