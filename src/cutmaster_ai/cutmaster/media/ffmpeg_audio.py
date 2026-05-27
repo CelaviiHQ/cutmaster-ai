@@ -69,20 +69,31 @@ def extract_timeline_audio(
     _, project, _ = _boilerplate()
 
     segments: list[tuple[Path, float, float]] = []
+    skipped: list[str] = []
     for item in items:
         resolved = resolve_item_to_segments(project, item, outer_fps=fps)
         if not resolved:
+            # Cross fades, smooth-cuts, generators and compounds without a
+            # matching project timeline show up as items with no resolvable
+            # source. The audio they carry is already represented by the
+            # clips on either side, so skipping with a warning is the right
+            # move — failing the whole extract here is the regression that
+            # blocked Ep02 (Cross Fade +3 dB at 2-frame width on A1).
             name = item.GetName() or "?"
             mp = item.GetMediaPoolItem()
             mp_name = mp.GetName() if mp else "(no media)"
-            raise ValueError(
-                f"Audio item '{name}' (mp '{mp_name}') could not be resolved to a source "
-                "file — likely a generator or a compound with no matching project timeline."
-            )
+            skipped.append(f"{name!r} (mp {mp_name!r})")
+            continue
         for seg in resolved:
             if not seg.path.exists():
                 raise FileNotFoundError(f"Source file missing: {seg.path}")
             segments.append((seg.path, seg.in_s, seg.out_s))
+
+    if not segments:
+        raise ValueError(
+            f"No audio segments resolved on track {track_index} — every item "
+            f"was unresolvable. Skipped: {'; '.join(skipped) if skipped else 'none'}"
+        )
 
     out_path = Path(out_path).expanduser().resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
