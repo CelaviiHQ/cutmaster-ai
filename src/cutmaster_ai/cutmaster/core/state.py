@@ -13,6 +13,7 @@ import asyncio
 import datetime as _dt
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -50,8 +51,23 @@ def new_run(timeline_name: str, preset: str = "auto") -> dict:
     }
 
 
+_RUN_ID = re.compile(r"[0-9a-f]{12}")
+
+
+def _valid_run_id(run_id: str) -> str:
+    """Return ``run_id`` if it is a 12-char lowercase hex id, else raise ``ValueError``.
+
+    Run ids become file and directory names under ``RUN_ROOT`` / ``EXTRACT_ROOT``
+    and arrive verbatim from HTTP request bodies, so anything else (``..``,
+    separators, odd lengths) is refused here as defence in depth.
+    """
+    if not isinstance(run_id, str) or _RUN_ID.fullmatch(run_id) is None:
+        raise ValueError(f"invalid run id: {run_id!r}")
+    return run_id
+
+
 def run_path(run_id: str) -> Path:
-    return RUN_ROOT / f"{run_id}.json"
+    return RUN_ROOT / f"{_valid_run_id(run_id)}.json"
 
 
 def save(state: dict) -> Path:
@@ -65,7 +81,10 @@ def save(state: dict) -> Path:
 
 
 def load(run_id: str) -> dict | None:
-    path = run_path(run_id)
+    try:
+        path = run_path(run_id)
+    except ValueError:
+        return None
     if not path.exists():
         return None
     try:
@@ -97,6 +116,7 @@ _QUEUES: dict[str, asyncio.Queue] = {}
 
 def get_queue(run_id: str) -> asyncio.Queue:
     """Return (or create) the event queue for a run."""
+    _valid_run_id(run_id)
     if run_id not in _QUEUES:
         _QUEUES[run_id] = asyncio.Queue()
     return _QUEUES[run_id]
@@ -120,6 +140,7 @@ def get_lock(run_id: str) -> asyncio.Lock:
     Locks are keyed by run_id and live for the life of the process. Creation
     is lazy; tests that want a clean slate should ``_LOCKS.clear()``.
     """
+    _valid_run_id(run_id)
     lock = _LOCKS.get(run_id)
     if lock is None:
         lock = asyncio.Lock()
@@ -139,6 +160,8 @@ async def update(run_id: str, mutator: Callable[[dict], Any]) -> dict | None:
     ``emit()`` also takes the lock, so an out-of-band ``/cancel`` that
     lands mid-pipeline can't be trampled by the next stage's event.
     """
+    if _RUN_ID.fullmatch(run_id or "") is None:
+        return None
     async with get_lock(run_id):
         current = load(run_id)
         if current is None:
@@ -281,7 +304,7 @@ async def emit(
 
 def audio_path_for(run_id: str) -> Path:
     EXTRACT_ROOT.mkdir(parents=True, exist_ok=True)
-    return EXTRACT_ROOT / f"{run_id}.wav"
+    return EXTRACT_ROOT / f"{_valid_run_id(run_id)}.wav"
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +364,7 @@ def delete_run(run_id: str) -> dict:
     Also clears the in-memory queue / lock / task entries for the run so
     stale references don't leak across process lifetime.
     """
+    _valid_run_id(run_id)
     removed: list[str] = []
 
     # Run JSON.

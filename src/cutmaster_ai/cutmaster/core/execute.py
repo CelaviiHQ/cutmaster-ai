@@ -21,6 +21,7 @@ lands at different clock times).
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -114,7 +115,49 @@ def _write_captions_file(
     return {"lines": len(lines), "path": str(srt_path)}
 
 
-def _populate_subtitle_track(media_pool, new_tl, srt_path: str) -> dict[str, Any]:
+def _subtitle_append_blocked(resolve) -> str | None:
+    """Return a non-empty reason (the version text) when SRT append must be skipped, else None.
+
+    Appending a subtitle-type MediaPoolItem aborts the Resolve process on 21.x
+    (assertion ``Sm2MpObject.cpp:546``); ``try/except`` cannot catch that. Blocked
+    when the major version is >= 21 or the version cannot be read.
+    """
+    try:
+        raw = resolve.GetVersionString()
+    except Exception:
+        raw = None
+    text = str(raw).strip() if raw is not None else ""
+    match = re.match(r"(\d+)", text)
+    if match is None:
+        return text or "unknown"
+    if int(match.group(1)) >= 21:
+        return text
+    return None
+
+
+def _ensure_tracks(new_tl, track_type: str, wanted: int) -> tuple[bool, str | None]:
+    """Add tracks until ``wanted`` exist, bounded by the number missing.
+
+    Reads the count back after every ``AddTrack`` and stops with a reason when
+    a call returns False or the count does not move, instead of looping forever.
+    """
+    have = int(new_tl.GetTrackCount(track_type) or 0)
+    for _ in range(max(0, wanted - have)):
+        if track_type == "audio":
+            added = new_tl.AddTrack("audio", "stereo")
+        else:
+            added = new_tl.AddTrack(track_type)
+        now = int(new_tl.GetTrackCount(track_type) or 0)
+        if not added or now <= have:
+            return (
+                False,
+                f"AddTrack({track_type!r}) did not add a track (have {now}, wanted {wanted})",
+            )
+        have = now
+    return True, None
+
+
+def _populate_subtitle_track(resolve, media_pool, new_tl, srt_path: str) -> dict[str, Any]:
     """Best-effort: import the SRT and drop it onto a new subtitle track.
 
     Resolve 21's scripting README exposes no ``Timeline.ImportSubtitles*``
@@ -127,7 +170,23 @@ def _populate_subtitle_track(media_pool, new_tl, srt_path: str) -> dict[str, Any
 
     A missing subtitle track doesn't fail the whole run: the SRT on disk
     remains the authoritative artefact.
+
+    Gated off on Resolve 21+ (and when the version is unreadable): the append
+    can abort the Resolve process, so the SRT is left beside the timeline.
     """
+    blocked = _subtitle_append_blocked(resolve)
+    if blocked is not None:
+        return {
+            "ok": False,
+            "gated": True,
+            "resolve_version": blocked,
+            "reason": (
+                "Subtitle-track import is disabled on Resolve 21.0+ (appending an SRT "
+                f"clip can abort Resolve). The SRT is at {srt_path}; import it in the "
+                "Media Pool and drag it onto a subtitle track (style the subtitle "
+                "track once in the UI first)."
+            ),
+        }
     try:
         added = new_tl.AddTrack("subtitle")
     except Exception as exc:  # pragma: no cover — API quirk
@@ -356,14 +415,17 @@ def execute_plan(
                 (s["track_index"] for s in secondary_segments if s["media_type"] == "audio"),
                 default=1,
             )
-            while new_tl.GetTrackCount("video") < max_v:
-                new_tl.AddTrack("video")
-            while new_tl.GetTrackCount("audio") < max_a:
-                new_tl.AddTrack("audio", "stereo")
-
-            secondary_result = append_subclips_with_ranges(project, media_pool, secondary_segments)
-            secondary_appended = secondary_result.get("appended", 0)
-            secondary_warnings.extend(secondary_result.get("errors", []))
+            tracks_ok, track_reason = _ensure_tracks(new_tl, "video", max_v)
+            if tracks_ok:
+                tracks_ok, track_reason = _ensure_tracks(new_tl, "audio", max_a)
+            if tracks_ok:
+                secondary_result = append_subclips_with_ranges(
+                    project, media_pool, secondary_segments
+                )
+                secondary_appended = secondary_result.get("appended", 0)
+                secondary_warnings.extend(secondary_result.get("errors", []))
+            else:
+                secondary_warnings.append(f"secondary-track pass skipped: {track_reason}")
 
     try:
         _check_cancel(cancel_check, "post-append")
@@ -433,7 +495,7 @@ def execute_plan(
         caption_info.update(_write_captions_file(kept_words, snap["path"]))
         if caption_info.get("path"):
             caption_info["subtitle_track"] = _populate_subtitle_track(
-                media_pool, new_tl, caption_info["path"]
+                resolve, media_pool, new_tl, caption_info["path"]
             )
 
     # 7. Safe-zone guides (v2-10). Opt-in; no-ops on horizontal format.
