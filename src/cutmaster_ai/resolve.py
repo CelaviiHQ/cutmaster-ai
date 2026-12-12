@@ -13,6 +13,17 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import NamedTuple
+
+from .errors import (
+    NoDatabaseAttached,
+    ProjectNotOpen,
+    ResolveLaunchStalled,
+    ResolveNotRunning,
+    ScriptingUnavailable,
+    compare_builds,
+    parse_build,
+)
 
 log = logging.getLogger("cutmaster-ai")
 
@@ -22,6 +33,10 @@ log = logging.getLogger("cutmaster-ai")
 _resolve = None
 _dvr_script = None
 _module_loaded = False
+_LIVE_TTL = 2.0  # seconds a successful liveness probe stays valid
+_live_at = 0.0
+_version_cache: str | None = None
+_last_failure: Exception | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +179,7 @@ def _try_connect():
 
     Returns the Resolve object or ``None``.
     """
-    global _resolve
+    global _resolve, _live_at, _version_cache
 
     _load_module()
     if _dvr_script is None:
@@ -176,6 +191,8 @@ def _try_connect():
             try:
                 name = _resolve.GetProductName()
                 ver = _resolve.GetVersionString()
+                _version_cache = ver if isinstance(ver, str) else None
+                _live_at = time.monotonic()
                 log.info("Connected to %s %s", name, ver)
             except Exception:
                 log.info("Connected to DaVinci Resolve")
@@ -184,6 +201,121 @@ def _try_connect():
         log.error("Connection error: %s", exc)
         _resolve = None
         return None
+
+
+# ---------------------------------------------------------------------------
+# Process state and scripting preference (L0-F-024)
+# ---------------------------------------------------------------------------
+
+
+class ProcessState(NamedTuple):
+    """Whether a Resolve process exists.  ``None`` means 'cannot tell'."""
+
+    running: bool | None
+    headless: bool | None  # argv contains -nogui; None when argv is unreadable
+    pids: tuple[int, ...] = ()
+
+
+_RESOLVE_COMM_SUFFIX = "/Contents/MacOS/Resolve"
+
+
+def _ps(fields: str) -> str | None:
+    """Run ``ps -axww -o <fields>``; ``None`` when ps cannot run."""
+    try:
+        out = subprocess.run(
+            ["ps", "-axww", "-o", fields],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout if out.returncode == 0 else None
+
+
+def resolve_process_state() -> ProcessState:
+    """Is a Resolve (GUI) process running?
+
+    ``comm`` decides whether an instance exists (``pgrep -f`` also matches the
+    IOXPC helper); ``args`` only decides ``-nogui`` and an unreadable argv
+    gives ``headless=None``, never False.  'Cannot tell' never decays into
+    'not running'.
+    """
+    if _system() == "windows":
+        return ProcessState(None, None)
+    comm = _ps("pid=,comm=")
+    if comm is None:
+        return ProcessState(None, None)
+    pids: list[int] = []
+    for line in comm.splitlines():
+        parts = line.strip().split(None, 1)
+        if (
+            len(parts) == 2
+            and parts[0].isdigit()
+            and parts[1].strip().endswith(_RESOLVE_COMM_SUFFIX)
+        ):
+            pids.append(int(parts[0]))
+    if not pids:
+        return ProcessState(False, False)
+    args = _ps("pid=,args=")
+    headless: bool | None = None
+    if args is not None:
+        seen = False
+        headless = False
+        for line in args.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and parts[0].isdigit() and int(parts[0]) in pids:
+                seen = True
+                if "-nogui" in parts[1].split():
+                    headless = True
+        if not seen:
+            headless = None
+    return ProcessState(True, headless, tuple(pids))
+
+
+def scripting_preference() -> int | None:
+    """``System.Scripting.Mode`` from Resolve's ``config.dat``, or ``None`` if unknown.
+
+    1 means external scripting is Local.  A refusal with Mode 1 means 'quit and
+    relaunch Resolve', not 'set External scripting to Local'.  Override the
+    directory with ``BMD_RESOLVE_CONFIG_DIR``.
+    """
+    base = os.getenv("BMD_RESOLVE_CONFIG_DIR") or os.path.expanduser(
+        "~/Library/Preferences/Blackmagic Design/DaVinci Resolve"
+    )
+    try:
+        text = Path(base, "config.dat").read_text(errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "System.Scripting.Mode":
+            try:
+                return int(value.strip())
+            except ValueError:
+                return None
+    return None
+
+
+def _launch_detached(cmd: list[str]) -> None:
+    """Start ``cmd`` with no stdio and its own session (a Resolve that inherits the
+    server's pipes outlives the client and then refuses connections)."""
+    try:
+        from .utils.proc import launch_detached  # type: ignore[attr-defined]
+
+        launch_detached(cmd)
+        return
+    except ImportError:
+        pass
+    subprocess.Popen(  # noqa: S603
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 
 def _launch_resolve() -> bool:
@@ -196,9 +328,9 @@ def _launch_resolve() -> bool:
     sys_name = _system()
     try:
         if sys_name == "darwin":
-            subprocess.Popen(["open", app])
+            _launch_detached(["open", app])
         else:
-            subprocess.Popen([app])
+            _launch_detached([app])
     except Exception as exc:
         log.error("Failed to launch Resolve: %s", exc)
         return False
@@ -215,29 +347,128 @@ def _launch_resolve() -> bool:
     return False
 
 
+def known_build_string() -> str | None:
+    """The connected build string if already known.  Never connects."""
+    return _version_cache if _resolve is not None else None
+
+
+def _probe_live(handle) -> bool:
+    """Cheap proof that ``handle`` still reaches a running Resolve."""
+    global _live_at, _version_cache
+    try:
+        ver = handle.GetVersionString()
+    except Exception:
+        return False
+    if not isinstance(ver, str) or not ver:
+        return False
+    _version_cache = ver
+    _live_at = time.monotonic()
+    return True
+
+
+def _drop_handle() -> None:
+    global _resolve, _live_at, _version_cache
+    _resolve = None
+    _live_at = 0.0
+    _version_cache = None
+
+
+def _check_database(handle) -> None:
+    """Raise ``NoDatabaseAttached`` when Resolve is up but has no project library."""
+    from . import compat
+
+    try:
+        pm = handle.GetProjectManager()
+        if not pm:
+            return
+        lib = compat.current_project_library(pm)
+    except Exception:
+        return  # cannot tell: do not call it unhealthy
+    if lib is None:
+        raise NoDatabaseAttached(
+            "Resolve is running but no project library (database) is attached."
+        )
+
+
+def _connect_failure() -> Exception:
+    """Typed reason the last connect failed."""
+    if _dvr_script is None:
+        return ScriptingUnavailable(
+            "Could not import DaVinciResolveScript (scripting module not found).",
+            remediation=(
+                "Install DaVinci Resolve Studio, or set RESOLVE_SCRIPT_API to its "
+                "Developer/Scripting folder."
+            ),
+        )
+    state = resolve_process_state()
+    if state.running is None:
+        return ScriptingUnavailable(
+            "Resolve refused the scripting connection and its process state cannot be read."
+        )
+    if state.running:
+        mode = scripting_preference()
+        if mode == 1:
+            return ScriptingUnavailable(
+                "Resolve is running and External scripting is set to Local, but it refuses "
+                "the scripting connection.",
+                remediation="Quit and relaunch Resolve, then retry.",
+            )
+        return ScriptingUnavailable("Resolve is running but refuses the scripting connection.")
+    return ResolveNotRunning("DaVinci Resolve is not running or not reachable.")
+
+
 def get_resolve():
     """Return the Resolve scripting object, connecting lazily.
 
-    On first call (or after losing connection) the function:
+    * A cached handle is proved live with ``GetVersionString()`` (answer
+      cached 2 s); a dead one is dropped and one reconnect is attempted.
+    * With no handle: try to connect; if refused and a Resolve process exists
+      do NOT launch a second one (the reason is recorded for ``_boilerplate``);
+      only when no process exists is Resolve launched, detached.
+    * After a fresh connect, a Resolve attached to no project library raises
+      ``NoDatabaseAttached``.
 
-    1. Tries to connect to a running instance.
-    2. If that fails, auto-launches Resolve and waits up to 60 s.
-
-    Returns ``None`` if all attempts fail.
+    Returns ``None`` when no connection could be made; ``last_failure()`` says
+    why.
     """
-    global _resolve
+    global _last_failure
 
     if _resolve is not None:
-        return _resolve
+        if time.monotonic() - _live_at < _LIVE_TTL or _probe_live(_resolve):
+            return _resolve
+        log.warning("Resolve handle is dead; reconnecting")
+        _drop_handle()
 
-    # Try connecting to an already-running Resolve
-    if _try_connect():
-        return _resolve
+    from . import resolve_gate
 
-    # Not running — launch automatically
-    log.info("Resolve not running, attempting auto-launch...")
-    _launch_resolve()
-    return _resolve
+    with resolve_gate.hold("connect"):
+        if _try_connect():
+            _last_failure = None
+            _check_database(_resolve)
+            return _resolve
+
+        state = resolve_process_state()
+        if state.running is not False:
+            # running, or cannot tell: never launch over it
+            _last_failure = _connect_failure()
+            return None
+
+        log.info("Resolve not running, attempting auto-launch...")
+        if _launch_resolve():
+            _last_failure = None
+            _check_database(_resolve)
+            return _resolve
+        _last_failure = (
+            ResolveLaunchStalled("Launched Resolve but it did not answer within 60 s.")
+            if _resolve_app_path()
+            else ResolveNotRunning("DaVinci Resolve is not running and was not found to launch.")
+        )
+        return None
+
+
+def last_failure() -> Exception | None:
+    """The typed reason the last ``get_resolve()`` returned ``None``."""
+    return _last_failure
 
 
 # ---------------------------------------------------------------------------
@@ -246,23 +477,27 @@ def get_resolve():
 
 
 def _boilerplate():
-    """Return ``(resolve, project, media_pool)`` or raise ``ValueError``.
+    """Return ``(resolve, project, media_pool)`` or raise a typed error.
 
     Every tool that needs a project should call this first.  The raised
-    ``ValueError`` is caught by ``@safe_resolve_call`` and returned as an
-    error string to the LLM.
+    errors (``ResolveNotRunning``, ``ScriptingUnavailable``, ``ProjectNotOpen``)
+    are also ``ValueError`` so older callers keep working, and are caught by
+    ``@safe_resolve_call``.
     """
     resolve = get_resolve()
     if not resolve:
-        raise ValueError("Error: DaVinci Resolve is not running or not reachable.")
+        failure = last_failure()
+        if isinstance(failure, ResolveNotRunning | ScriptingUnavailable):
+            raise failure
+        raise ResolveNotRunning("DaVinci Resolve is not running or not reachable.")
 
     pm = resolve.GetProjectManager()
     if not pm:
-        raise ValueError("Error: Could not access the Project Manager.")
+        raise ScriptingUnavailable("Could not access the Project Manager.")
 
     project = pm.GetCurrentProject()
     if not project:
-        raise ValueError("Error: No project is currently open in Resolve.")
+        raise ProjectNotOpen("No project is currently open in Resolve.")
 
     media_pool = project.GetMediaPool()
     return resolve, project, media_pool
@@ -291,6 +526,39 @@ def is_studio() -> bool:
     except (AttributeError, TypeError):
         pass
     return False
+
+
+class ResolveBuild(NamedTuple):
+    """Connected build as data: ``key`` orders betas below their release."""
+
+    version: str | None
+    key: tuple
+    studio: bool | None
+
+
+def resolve_build() -> ResolveBuild:
+    """The connected build and edition (``studio`` None when it cannot be read)."""
+    resolve = get_resolve()
+    version = None
+    studio: bool | None = None
+    if resolve:
+        try:
+            v = resolve.GetVersionString()
+            version = v if isinstance(v, str) else None
+            product = resolve.GetProductName()
+            if isinstance(product, str):
+                studio = "Studio" in product
+        except Exception:
+            pass
+    return ResolveBuild(version, parse_build(version), studio)
+
+
+def build_at_least(floor: str) -> bool | None:
+    """True/False for 'connected build >= floor'; ``None`` when the build is unknown."""
+    version = resolve_build().version
+    if not version:
+        return None
+    return compare_builds(version, floor) >= 0
 
 
 def _require_studio(feature_name: str) -> None:
@@ -419,46 +687,58 @@ def _navigate_folder(media_pool, path: str):
 # ---------------------------------------------------------------------------
 
 
-def _resolve_safe_dir(path: str) -> str:
-    """Redirect sandbox / temp paths that Resolve cannot access.
+_DARWIN_UNSAFE_ROOTS = ("/tmp", "/private/tmp", "/var", "/private/var")
 
-    On macOS (``/var/folders``), Linux (``/tmp``), and Windows
-    (``AppData\\Local\\Temp``) the OS-level sandbox directories are
-    invisible to Resolve.  This function replaces them with
-    ``~/Documents/resolve-exports``.
-    """
+
+def _is_within(path: str, root: str) -> bool:
+    """``path`` is ``root`` or below it, by path components (never ``startswith``)."""
+    try:
+        a = os.path.abspath(path)
+        r = os.path.abspath(root)
+        return os.path.commonpath([a, r]) == r
+    except ValueError:
+        return False
+
+
+def resolve_safe_dir_ex(path: str) -> tuple[str, str | None]:
+    """Like ``_resolve_safe_dir`` but also returns a note when the path was redirected."""
     system_temp = tempfile.gettempdir()
     _is_sandbox = False
 
     sys_name = _system()
     if sys_name == "darwin":
-        _is_sandbox = path.startswith("/var/") or path.startswith("/private/var/")
+        _is_sandbox = any(_is_within(path, root) for root in _DARWIN_UNSAFE_ROOTS)
     elif sys_name == "linux":
-        _is_sandbox = path.startswith("/tmp") or path.startswith("/var/tmp")
+        _is_sandbox = _is_within(path, "/tmp") or _is_within(path, "/var/tmp")
     elif sys_name == "windows":
-        try:
-            _is_sandbox = os.path.commonpath(
-                [os.path.abspath(path), os.path.abspath(system_temp)]
-            ) == os.path.abspath(system_temp)
-        except ValueError:
-            _is_sandbox = False
+        _is_sandbox = _is_within(path, system_temp)
 
     if _is_sandbox:
         safe = os.path.join(os.path.expanduser("~"), "Documents", "resolve-exports")
         os.makedirs(safe, exist_ok=True)
-        return safe
-    return path
+        return safe, f"redirected from {path} to {safe} (Resolve cannot write to temp folders)"
+    return path, None
+
+
+def _resolve_safe_dir(path: str) -> str:
+    """Redirect sandbox / temp paths that Resolve cannot access.
+
+    On macOS (``/tmp``, ``/private/tmp``, ``/var``, ``/private/var``), Linux
+    (``/tmp``, ``/var/tmp``) and Windows (the temp dir) the folders Resolve's
+    exporters cannot reach are replaced with ``~/Documents/resolve-exports``.
+    Use :func:`resolve_safe_dir_ex` to learn that a redirect happened.
+    """
+    return resolve_safe_dir_ex(path)[0]
 
 
 def _validate_path_within(path: str, allowed_root: str) -> bool:
     """Return ``True`` if *path* resolves within *allowed_root*.
 
-    Used to prevent path-traversal attacks on preset import/export.
+    Used to prevent path-traversal attacks on preset import/export.  Compares
+    path components, so root ``/`` works and ``/RAID`` does not match ``/RAID2``.
     """
     try:
-        real_path = os.path.realpath(path)
-        real_root = os.path.realpath(allowed_root)
-        return real_path.startswith(real_root + os.sep) or real_path == real_root
+        return _is_within(os.path.realpath(path), os.path.realpath(allowed_root))
     except (ValueError, OSError):
         return False
 

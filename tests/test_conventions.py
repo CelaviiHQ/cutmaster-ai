@@ -105,6 +105,19 @@ TOOL_MODULES = [
     "cutmaster_ai.tools.dctl",
     "cutmaster_ai.workflows.multicam",
     "cutmaster_ai.cutmaster.resolve_ops.secondary_tracks",  # v6 layer preservation
+    # v7 stubs (L0-F-039)
+    "cutmaster_ai.tools.jobs",
+    "cutmaster_ai.tools.lut_files",
+    "cutmaster_ai.tools.fusion_anim",
+    "cutmaster_ai.tools.script_plugins",
+    "cutmaster_ai.tools.fusion_group",
+    "cutmaster_ai.tools.audio_qc",
+    "cutmaster_ai.tools.knowledge",
+    "cutmaster_ai.workflows.delivery_targets",
+    "cutmaster_ai.workflows.project_setup",
+    "cutmaster_ai.workflows.grade_qc",
+    "cutmaster_ai.workflows.titles",
+    "cutmaster_ai.workflows.mix",
 ]
 
 # Route modules aren't tool modules — the TOOL_MODULES guard doesn't cover
@@ -143,6 +156,24 @@ def _collect_tool_functions() -> list[tuple[str, str]]:
                         results.append((module_name, node.name))
                         break
     return results
+
+
+def _registers_tool(py_file: Path) -> bool:
+    """True when the module defines a function decorated with @mcp.tool (AST check)."""
+    tree = ast.parse(py_file.read_text())
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        for dec in node.decorator_list:
+            target = dec.func if isinstance(dec, ast.Call) else dec
+            if (
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "mcp"
+                and target.attr == "tool"
+            ):
+                return True
+    return False
 
 
 # ---- Fixture: collect once, reuse across tests ----
@@ -229,10 +260,12 @@ class TestModuleCoverage:
             for f in INTEL_DIR.glob("*.py")
             if f.name != "__init__.py"
         }
+        # L0-F-039: a module under cutmaster/ must be listed only when its source
+        # registers a tool (contains an @mcp.tool); helper modules need no entry.
         cutmaster_files = {
             "cutmaster_ai.cutmaster." + ".".join(f.relative_to(CUTMASTER_DIR).with_suffix("").parts)
             for f in CUTMASTER_DIR.rglob("*.py")
-            if f.name != "__init__.py"
+            if f.name != "__init__.py" and _registers_tool(f)
         }
         all_files = tool_files | workflow_files | intel_files | cutmaster_files
         imported = set(TOOL_MODULES)
@@ -252,3 +285,49 @@ class TestModuleCoverage:
             py_files = {f.stem for f in scan_dir.glob("*.py") if f.name != "__init__.py"}
             missing = {f for f in py_files if f"{import_prefix} {f}" not in init_text}
             assert not missing, f"Modules not in __init__.py ({import_prefix}): {missing}"
+
+
+class TestConventionRules:
+    """One check per rule the worked example demonstrates (L0-F-040; ratchets are F-028)."""
+
+    def test_every_registered_tool_has_a_safety_class(self):
+        import asyncio
+
+        import cutmaster_ai  # noqa: F401
+        from cutmaster_ai.config import mcp
+        from cutmaster_ai.safety import classes
+
+        names = [t.name for t in asyncio.run(mcp.list_tools())]
+        assert len(classes.classify_all(names)) == len(names)
+
+    def test_each_silent_bug_class_has_a_ratchet(self):
+        import json
+
+        ratchets = json.loads((Path(__file__).parent / "ratchets.json").read_text())
+        for rule in (
+            "discarded_returns",  # no discarded Resolve return values
+            "error_literal_returns",  # no `return "Error..."` literals
+            "bare_hasattr_on_resolve",  # no hasattr on Resolve objects
+            "stdout_prints",  # nothing on stdout in server paths
+            "subprocess_without_stdin",
+            "deprecated_conventions",
+        ):
+            assert rule in ratchets, rule
+
+    def test_every_new_module_stub_keeps_its_docstring(self):
+        stubs = [
+            "tools/lut_files.py",
+            "tools/fusion_anim.py",
+            "tools/script_plugins.py",
+            "tools/fusion_group.py",
+            "tools/audio_qc.py",
+            "tools/knowledge.py",
+            "workflows/delivery_targets.py",
+            "workflows/project_setup.py",
+            "workflows/grade_qc.py",
+            "workflows/titles.py",
+            "workflows/mix.py",
+        ]
+        for rel in stubs:
+            src = (PACKAGE_DIR / rel).read_text()
+            assert ast.get_docstring(ast.parse(src)) is not None, f"{rel} lost its docstring"

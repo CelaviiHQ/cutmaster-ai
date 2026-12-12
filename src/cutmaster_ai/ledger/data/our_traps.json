@@ -1,0 +1,438 @@
+[
+ {
+  "symbol": "Timeline.DeleteClips",
+  "api_symbol": "Timeline.DeleteClips",
+  "object": "Timeline",
+  "reality": "Needs the Edit page and leaves linked audio items in place.",
+  "recommended": "Open the Edit page first, delete the linked audio items too, check the track lock.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L3-P-006"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "MediaPool.AppendToTimeline(trackIndex)",
+  "api_symbol": "MediaPool.AppendToTimeline",
+  "object": "MediaPool",
+  "reality": "A clipInfo trackIndex beyond the track count (or 0) lands on track 1 and still reads back as placed.",
+  "recommended": "Validate the index against GetTrackCount before the call.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.clipinfo.validate_clip_infos",
+  "lane_step": [
+   "L0-F-049",
+   "L3-R-056"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "MediaPool.AppendToTimeline(recordFrame overlap)",
+  "api_symbol": "MediaPool.AppendToTimeline",
+  "object": "MediaPool",
+  "reality": "An overlapping recordFrame silently drops the later item.",
+  "recommended": "Refuse overlapping records on one (media type, track) before the call.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.clipinfo.validate_clip_infos",
+  "lane_step": [
+   "L0-F-049",
+   "L8-R-006"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "MediaPool.AppendToTimeline(recordFrame space)",
+  "api_symbol": "MediaPool.AppendToTimeline",
+  "object": "MediaPool",
+  "reality": "recordFrame is timeline-absolute while marker frameId is timeline-relative.",
+  "recommended": "Convert through addressing.to_record_frame / to_marker_frame.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.to_record_frame",
+  "lane_step": [
+   "L0-F-017"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "MediaPool.AppendToTimeline(Subtitle clipInfo)",
+  "api_symbol": "MediaPool.AppendToTimeline",
+  "object": "MediaPool",
+  "reality": "A subtitle-type clipInfo aborts Resolve on 21.0+.",
+  "recommended": "Refuse Subtitle-type pool items; import an SRT in the UI instead.",
+  "evidence": "UP-R",
+  "build": "21.1.2",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.clipinfo.validate_clip_infos",
+  "lane_step": [
+   "L8-G-001",
+   "L0-F-049"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "MediaPool.AppendToTimeline(errored chunk)",
+  "api_symbol": "MediaPool.AppendToTimeline",
+  "object": "MediaPool",
+  "reality": "Placements from an errored chunk vanish on save; endFrame is exclusive; returned items can have empty ids.",
+  "recommended": "Save with readback.save_project_if_safe and re-enumerate the track.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.clipinfo.check_result",
+  "lane_step": [
+   "L8-R-006",
+   "L8-R-007"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Project.SetCurrentTimeline(return)",
+  "api_symbol": "Project.SetCurrentTimeline",
+  "object": "Project",
+  "reality": "Can return True without switching.",
+  "recommended": "Read GetCurrentTimeline back and compare unique ids.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.readback.set_current_timeline_checked",
+  "lane_step": [
+   "L3-R-002"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.SetCurrentTimecode(return)",
+  "api_symbol": "Timeline.SetCurrentTimecode",
+  "object": "Timeline",
+  "reality": "Can return True without moving the playhead.",
+  "recommended": "Read GetCurrentTimecode back.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.readback.seek_verified",
+  "lane_step": [
+   "L3-R-034"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.DuplicateTimeline(current)",
+  "api_symbol": "Timeline.DuplicateTimeline",
+  "object": "Timeline",
+  "reality": "Makes the copy the current timeline.",
+  "recommended": "Restore the current timeline afterwards.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.context.restoring_timeline",
+  "lane_step": [
+   "L3-R-003"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "MediaPool.ImportTimelineFromFile(name)",
+  "api_symbol": "MediaPool.ImportTimelineFromFile",
+  "object": "MediaPool",
+  "reality": "The sequence name inside the file overrides timelineName; returns None when the name already exists.",
+  "recommended": "Use unique names and look the imported timeline up by id.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L3-W-004"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.Export(constants)",
+  "api_symbol": "Timeline.Export",
+  "object": "Timeline",
+  "reality": "Needs the resolve.EXPORT_* constants and a subtype; string or hard-coded int values are rejected.",
+  "recommended": "Resolve the constants from the live handle at call time.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L3-R-001"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Graph.SetLUT(path)",
+  "api_symbol": "Graph.SetLUT",
+  "object": "Graph",
+  "reality": "Resolves the master LUT root only, not the per-user folder our installer writes to; needs RefreshLUTList.",
+  "recommended": "Install into the MCP subfolder of the master root and refresh the list.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L4-R-008"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Graph.ApplyGradeFromDRX(return)",
+  "api_symbol": "Graph.ApplyGradeFromDRX",
+  "object": "Graph",
+  "reality": "Returns True when it changed nothing, and False off the Color page.",
+  "recommended": "Open the Color page first and read the graph back.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L4-R-010"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "TimelineItem.CopyGrades(replace)",
+  "api_symbol": "TimelineItem.CopyGrades",
+  "object": "TimelineItem",
+  "reality": "Replaces the target graph wholesale and creates no version.",
+  "recommended": "Add a version first or avoid it on hand-graded clips.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L4-R-009"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "TimelineItem.ExportLUT(page)",
+  "api_symbol": "TimelineItem.ExportLUT",
+  "object": "TimelineItem",
+  "reality": "Gated to the Color page.",
+  "recommended": "Switch page and name the requirement in the error.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L4-P-007"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "GalleryStillAlbum.ExportStills(panel)",
+  "api_symbol": "GalleryStillAlbum.ExportStills",
+  "object": "GalleryStillAlbum",
+  "reality": "Needs the Gallery panel open.",
+  "recommended": "Name the requirement in the error; poll for the file.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L4-R-022"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "TimelineItem.GetNodeGraph(bool)",
+  "api_symbol": "TimelineItem.GetNodeGraph",
+  "object": "TimelineItem",
+  "reality": "GetNodeGraph(True/False) returns False.",
+  "recommended": "Call GetNodeGraph() with no argument or with a layer index.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L4-R-001"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Graph.AddNode",
+  "api_symbol": "Graph.AddNode",
+  "object": "Graph",
+  "reality": "Absent: no node creation on any build.",
+  "recommended": "Template route (DRX) in lane L4.",
+  "evidence": "LIVE 21.0.0b.20",
+  "build": "21.0.0b.20",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L4-R-034"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Graph.SetNodeKeyOutputGain",
+  "api_symbol": "Graph.SetNodeKeyOutputGain",
+  "object": "Graph",
+  "reality": "Absent: no API.",
+  "recommended": "None.",
+  "evidence": "LIVE 21.0.0b.20",
+  "build": "21.0.0b.20",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L4-R-003"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.ApplyGradeFromDRX",
+  "api_symbol": "Timeline.ApplyGradeFromDRX",
+  "object": "Timeline",
+  "reality": "Absent on Timeline; only Graph.ApplyGradeFromDRX exists.",
+  "recommended": "Use the timeline Graph from GetNodeGraph().",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L4-R-010"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "TimelineItem.ApplyGradeFromStill",
+  "api_symbol": "TimelineItem.ApplyGradeFromStill",
+  "object": "TimelineItem",
+  "reality": "Absent: not in the 21.2.1 stub.",
+  "recommended": "Export the still as DRX and apply it with Graph.ApplyGradeFromDRX.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L4-R-010"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.SetSetting(audioTrackNVolume)",
+  "api_symbol": "Timeline.SetSetting",
+  "object": "Timeline",
+  "reality": "Phantom key: no document lists it; GetSetting reads back ''.",
+  "recommended": "Item-level gain through TimelineItem properties (lane L6).",
+  "evidence": "LIVE 21.0.0b.20",
+  "build": "21.0.0b.20",
+  "scope": "api",
+  "status": "phantom",
+  "guard": "doc",
+  "lane_step": [
+   "L6-R-002"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "TimelineItem.EnableVoiceIsolationState",
+  "api_symbol": "TimelineItem.EnableVoiceIsolationState",
+  "object": "TimelineItem",
+  "reality": "Phantom name: the real call is SetVoiceIsolationState (20.1).",
+  "recommended": "Use Timeline.SetVoiceIsolationState or TimelineItem.SetVoiceIsolationState.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L6-P-003"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "TimelineItem.SetProperty(Volume)",
+  "api_symbol": "TimelineItem.SetProperty",
+  "object": "TimelineItem",
+  "reality": "SetProperty Volume, Level, Gain and AudioVolume return False on 21.0.0; Pan is the video key.",
+  "recommended": "Use native audio properties on 21.1+ (lane L6).",
+  "evidence": "LIVE 21.0.0",
+  "build": "21.0.0",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "doc",
+  "lane_step": [
+   "L6-P-006"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Project.GenerateSpeech(return)",
+  "api_symbol": "Project.GenerateSpeech",
+  "object": "Project",
+  "reality": "Returns a string on failure instead of False.",
+  "recommended": "Never bool() the return; treat a str as the reason.",
+  "evidence": "UP-R",
+  "build": "unspecified",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.readback.ai_result",
+  "lane_step": [
+   "L0-F-005"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Project.GetRenderSettings",
+  "api_symbol": "Project.GetRenderSettings",
+  "object": "Project",
+  "reality": "Absent on every build.",
+  "recommended": "Read settings back from a queued job (GetRenderJobList).",
+  "evidence": "LIVE 21.0.0b.20",
+  "build": "21.0.0b.20",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L1-R-022"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.AddTransition",
+  "api_symbol": "Timeline.AddTransition",
+  "object": "Timeline",
+  "reality": "Absent: only TimelineItem.AddTransition exists (21.1).",
+  "recommended": "Use TimelineItem.AddTransition on 21.1+.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L3-P-018"
+  ],
+  "source": "ours"
+ }
+]

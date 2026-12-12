@@ -1,0 +1,87 @@
+{
+  "bare_hasattr_on_resolve": {
+    "tools/gallery.py": 1
+  },
+  "deprecated_conventions": {
+    "cutmaster/analysis/shot_metadata_stamper.py": 2,
+    "cutmaster/core/execute.py": 7,
+    "cutmaster/core/pipeline.py": 3,
+    "cutmaster/media/frame_math.py": 2,
+    "cutmaster/media/source_resolver.py": 2,
+    "cutmaster/resolve_ops/source_mapper.py": 2,
+    "cutmaster/resolve_ops/subclips.py": 1,
+    "http/routes/cutmaster/info.py": 1,
+    "intelligence/timeline_critique.py": 2,
+    "tools/fairlight.py": 1,
+    "tools/media_pool.py": 2,
+    "tools/media_storage.py": 1,
+    "tools/project.py": 16,
+    "tools/timeline_edit.py": 11,
+    "tools/timeline_mgmt.py": 2,
+    "workflows/assembly.py": 3,
+    "workflows/conform.py": 3,
+    "workflows/grade.py": 1,
+    "workflows/ingest.py": 3
+  },
+  "discarded_returns": {
+    "cutmaster/analysis/shot_metadata_stamper.py": 1,
+    "cutmaster/core/execute.py": 5,
+    "readback.py": 1,
+    "safety/versioning.py": 1,
+    "tools/fairlight.py": 1,
+    "tools/timeline_edit.py": 1,
+    "tools/timeline_native_ai.py": 1,
+    "workflows/assembly.py": 2,
+    "workflows/chroma_key.py": 1,
+    "workflows/conform.py": 1,
+    "workflows/delivery.py": 2,
+    "workflows/grade.py": 2,
+    "workflows/ingest.py": 1
+  },
+  "error_literal_returns": {
+    "cutmaster/media/ffmpeg_audio.py": 1,
+    "cutmaster/media/frame_math.py": 2,
+    "cutmaster/resolve_ops/source_mapper.py": 2,
+    "intelligence/color_assist.py": 5,
+    "intelligence/timeline_critique.py": 1,
+    "intelligence/vision.py": 5,
+    "tools/clip_ai.py": 4,
+    "tools/fairlight.py": 2,
+    "tools/fusion.py": 3,
+    "tools/gallery.py": 9,
+    "tools/interchange.py": 1,
+    "tools/layout.py": 10,
+    "tools/lut_registry.py": 3,
+    "tools/media_pool.py": 1,
+    "tools/media_storage.py": 11,
+    "tools/native_transcription.py": 1,
+    "tools/project.py": 39,
+    "tools/render.py": 2,
+    "tools/scripting.py": 4,
+    "tools/timeline_mgmt.py": 2,
+    "workflows/assembly.py": 7,
+    "workflows/chroma_key.py": 4,
+    "workflows/conform.py": 5,
+    "workflows/delivery.py": 5,
+    "workflows/grade.py": 9,
+    "workflows/ingest.py": 6
+  },
+  "ffmpeg_without_nostdin": {
+    "cutmaster/media/ffmpeg_audio.py": 2,
+    "cutmaster/stt/per_clip.py": 3
+  },
+  "jobstatus_string_compares": {},
+  "keyword_args_on_resolve_calls": {},
+  "stdout_prints": {
+    "http/app.py": 1,
+    "__init__.py": 2
+  },
+  "subprocess_without_stdin": {
+    "cutmaster/analysis/audio_cues.py": 2,
+    "cutmaster/media/ffmpeg_audio.py": 1,
+    "cutmaster/media/ffmpeg_frames.py": 1,
+    "cutmaster/media/vfr.py": 1,
+    "cutmaster/stt/per_clip.py": 4,
+    "utils/proc.py": 2
+  }
+}

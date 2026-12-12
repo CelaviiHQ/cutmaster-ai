@@ -1,0 +1,2290 @@
+{
+  "cutmaster_add_clip_marker": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_add_clips_to_track": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_add_fusion_comp": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_add_group_graph_node": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_add_item_flag": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_add_item_marker": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_add_node": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_add_render_job": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_add_timeline_marker": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_add_track": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_add_version": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_analyze_frame": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_append_clips_to_timeline": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_append_subclips_with_ranges": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_apply_dctl_to_node": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_apply_fairlight_preset": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_apply_grade_from_drx": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "timeline"
+  },
+  "cutmaster_archive_project": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": true,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_assembly_from_bin": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_assign_to_color_group": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_auto_sync_audio": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_batch_apply_lut": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_batch_deliver": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_browse_storage": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_chroma_key": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_clear_clip_color": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_clear_clip_transcription": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_clear_item_flags": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_close_project": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_color_assist": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_compare_frames": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_conform_timeline": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "project"
+  },
+  "cutmaster_copy_grade_to_all": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": true,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "timeline"
+  },
+  "cutmaster_copy_grades": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": true,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "timeline"
+  },
+  "cutmaster_create_bin": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_create_color_group": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_create_compound_clip": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_create_fusion_clip": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_create_magic_mask": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_create_project": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_create_project_folder": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_create_subtitles_from_audio": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_create_timeline": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_create_timeline_from_clips": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_delete_all_render_jobs": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": true,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_delete_bins": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "project"
+  },
+  "cutmaster_delete_clips": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "project"
+  },
+  "cutmaster_delete_color_group": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "timeline"
+  },
+  "cutmaster_delete_fusion_comp": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "timeline"
+  },
+  "cutmaster_delete_item_marker_at_frame": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_delete_item_markers_by_color": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_delete_layout_preset": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_delete_project": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": true,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_delete_project_folder": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_delete_render_job": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_delete_stills": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_delete_timeline_marker_at_frame": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_delete_timeline_markers_by_color": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_delete_timelines": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": true,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "project"
+  },
+  "cutmaster_delete_track": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "timeline"
+  },
+  "cutmaster_delete_version": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "timeline"
+  },
+  "cutmaster_describe_shot": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_detect_scene_cuts": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_detect_vfr": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_duplicate_timeline": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_execute_lua": {
+    "class": "destructive",
+    "code_exec": true,
+    "confirm": true,
+    "destructive": true,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_execute_python": {
+    "class": "destructive",
+    "code_exec": true,
+    "confirm": true,
+    "destructive": true,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_export_aaf": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_export_burn_in_preset": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_export_csv": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_export_edl": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_export_fcpxml": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_export_fusion_comp": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_export_layout_preset": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_export_metadata": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_export_otio": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_export_project": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_export_render_preset": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_export_stills": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_export_timeline": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_extract_timeline_audio": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_finalize_take": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "timeline"
+  },
+  "cutmaster_frame_info": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_frame_to_seconds": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_add_tool": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_boundary_report": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_check_render_safe": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_connect": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_delete_tool": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "timeline"
+  },
+  "cutmaster_fusion_end_undo": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_find_tool": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_get_comp_info": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_get_input": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_get_tool_list": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_list_animated_inputs": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_probe_comp": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_render": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_set_input": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_fusion_undo": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_audio_track_info": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_cdl": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_clip_info": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_clip_markers": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_color_group_clips": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_current_album": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_current_bin": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_current_database": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_current_project": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_current_timeline": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_current_video_item": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_dctl_search_paths": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_fairlight_presets": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_fuse_search_paths": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_fusion_comp_count": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_item_flags": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_item_markers": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_item_property": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_keyframe_mode": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_lut": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_lut_install_guide": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_node_graph": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_playhead_position": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_post_clip_graph": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_pre_clip_graph": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_project_setting": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_render_codecs": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_render_format_and_codec": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_render_formats": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_render_job_status": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_render_jobs": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_render_resolutions": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_render_settings": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_timeline_markers": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_track_count": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_track_name": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_get_version": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_goto_parent_folder": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_goto_root_folder": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_grab_still": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_import_burn_in_preset": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_import_from_storage": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_import_fusion_comp": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_import_layout_preset": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_import_media": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_import_project": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_import_render_preset": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_import_stills": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_import_timeline": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_import_timeline_file": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_ingest_media": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_ingest_with_bins": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_insert_audio_at_playhead": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_insert_fusion_comp_into_timeline": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_insert_fusion_generator": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_insert_fusion_title": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_insert_generator": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_insert_title": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_install_dctl": {
+    "class": "write",
+    "code_exec": true,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_install_fuse": {
+    "class": "write",
+    "code_exec": true,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_install_lut_file": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_is_rendering": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_job_status": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_link_proxy_media": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_bins": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_clips": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_color_groups": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_cst_luts": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_databases": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_dctl_templates": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_dctls": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_files_in_storage": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_fuse_templates": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_fuses": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_gallery_albums": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_jobs": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_power_grade_albums": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_project_folders": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_projects": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_render_presets": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_stills": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_takes": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_timeline_items": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_timelines": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_versions": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_list_volumes": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_load_fusion_comp": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_load_layout_preset": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_load_render_preset": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_load_version": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_lut_library_status": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_match_to_reference": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_move_bins": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_move_clips": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_ocr_frame": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_open_project": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_open_project_folder": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_quick_assembly": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_quick_deliver": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_quick_grade": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_read_dctl": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_read_fuse": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_refresh_bins": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_refresh_fuses": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_refresh_lut_list": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_regenerate_magic_mask": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_relink_clips": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "project"
+  },
+  "cutmaster_relink_offline_clips": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "project"
+  },
+  "cutmaster_remove_dctl": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_remove_fuse": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_rename_fusion_comp": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_rename_version": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_render_dctl_template": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_render_fuse_template": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_render_status": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_replace_clip": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": true,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "project"
+  },
+  "cutmaster_reset_clip_grade": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "timeline"
+  },
+  "cutmaster_resolve_timeline_time_to_source": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_restore_project": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": true,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_reveal_in_storage": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_save_layout_preset": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_save_project": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_save_render_preset": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_scan_lut_folder": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_search_clips": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_seconds_to_frame": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_select_take": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_audio_track_volume": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_cache_mode": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_cdl": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_clip_color": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_clip_enabled": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_clip_metadata": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_clip_property": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_color_science_mode": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_color_space": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_composite_mode": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_crop": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_current_album": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_current_bin": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_current_timeline": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_group_graph_lut": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_item_clip_color": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_item_property": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_keyframe_mode": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_lut": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_node_cache_mode": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_node_enabled": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_node_label": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_opacity": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_optimized_media_mode": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_playhead_position": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_project_setting": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_proxy_mode": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_render_format_and_codec": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_render_settings": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_speed": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_still_label": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_superscale_settings": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_timeline_format": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_timeline_name": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_track_enabled": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_track_lock": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_track_name": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_set_transform": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_setup_log_grade": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_smart_reframe": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_snapshot_project": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_stabilize": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_start_render": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_stop_render": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_suggest_markers": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_switch_database": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_switch_page": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_timeline_critique": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_transcribe_clip": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_transcribe_folder": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_transcribe_timeline": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_unlink_clips": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "project"
+  },
+  "cutmaster_unlink_proxy_media": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_update_layout_preset": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_update_timeline_marker_custom_data": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_validate_dctl_source": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_validate_fuse_source": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_verify_timeline_media": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_visual_continuity_check": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_voice_isolation": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  }
+}

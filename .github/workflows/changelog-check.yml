@@ -1,7 +1,9 @@
 name: CHANGELOG check
 
 # Requires PRs that modify src/ to also add an entry under `## [Unreleased]`
-# in CHANGELOG.md. Prevents "oops, I forgot to update the changelog" merges.
+# in CHANGELOG.md, or a fragment `changelog.d/<lane>-<slug>.md` (L0-F-036;
+# assembled into CHANGELOG.md at each phase gate by scripts/assemble_changelog.py).
+# Prevents "oops, I forgot to update the changelog" merges.
 
 on:
   pull_request:
@@ -36,9 +38,18 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Require CHANGELOG [Unreleased] update
+      - name: Require CHANGELOG [Unreleased] update or a changelog.d fragment
         if: steps.src.outputs.changed == 'true'
         run: |
+          # A new or changed non-empty fragment satisfies the check.
+          FRAGMENTS=$(git diff --name-only --diff-filter=AM "${{ steps.base.outputs.sha }}"...HEAD -- 'changelog.d/*.md' || true)
+          for f in $FRAGMENTS; do
+            if [ -s "$f" ] && [ -n "$(sed '/^[[:space:]]*$/d' "$f")" ]; then
+              echo "Fragment $f has content — check passes."
+              exit 0
+            fi
+          done
+
           # Extract the body of the "## [Unreleased]" section — everything
           # between that heading and the next "## [" heading or EOF.
           UNRELEASED=$(awk '

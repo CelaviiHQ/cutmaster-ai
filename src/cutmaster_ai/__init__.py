@@ -7,6 +7,22 @@ from .config import mcp  # noqa: F401 — re-export for entry points
 
 def main():
     """Console script entry point."""
+    import sys
+
+    args = sys.argv[1:]
+    if args and args[0] == "doctor":
+        from .doctor import main as _doctor_main
+
+        raise SystemExit(_doctor_main(args[1:]))
+    if args and args[0] in ("--version", "-V"):
+        print(__version__)
+        return
+    if args and args[0] in ("-h", "--help"):
+        print(
+            "usage: cutmaster-ai [doctor [--json] | --version]\n"
+            "No argument starts the MCP server on stdio."
+        )
+        return
     mcp.run()
 
 
@@ -65,6 +81,21 @@ from .cutmaster.analysis import themes as cutmaster_themes  # noqa: F401, E402
 from .cutmaster.data import presets as cutmaster_presets  # noqa: F401, E402
 from .intelligence import llm as cutmaster_llm  # noqa: F401, E402
 from .tools import lut_registry  # noqa: F401, E402
+
+# v7 module stubs (L0-F-039) — empty until the owning lane fills them.
+from .tools import jobs  # noqa: F401, E402 — L0 (F-043)
+from .tools import lut_files  # noqa: F401, E402 — L4
+from .tools import fusion_anim  # noqa: F401, E402 — L5
+from .tools import script_plugins  # noqa: F401, E402 — L5
+from .tools import fusion_group  # noqa: F401, E402 — L5 (Phase 7)
+from .tools import audio_qc  # noqa: F401, E402 — L6
+from .tools import knowledge  # noqa: F401, E402 — L0 (Phase 7, O-014)
+from .workflows import delivery_targets  # noqa: F401, E402 — L1
+from .workflows import project_setup  # noqa: F401, E402 — L1
+from .workflows import grade_qc  # noqa: F401, E402 — L4
+from .workflows import titles  # noqa: F401, E402 — L5
+from .workflows import mix  # noqa: F401, E402 — L6
+from . import prompts  # noqa: F401, E402 — L0 (Phase 7, O-013)
 from . import resources  # noqa: F401, E402
 
 # Third-party MCP tool plugins — run last so OSS tools register first.

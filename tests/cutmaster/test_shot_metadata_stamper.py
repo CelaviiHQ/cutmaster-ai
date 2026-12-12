@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from cutmaster_ai.cutmaster.analysis import shot_metadata_stamper, shot_tagger
+from cutmaster_ai.cutmaster.analysis import shot_tagger
 from cutmaster_ai.cutmaster.analysis.shot_metadata_stamper import (
     CM_NAMESPACE,
     MARKER_COLOR,
@@ -117,12 +117,10 @@ def _patch_world(
     samples_by_item: dict[int, list[FakeSample]],
     tags_by_sample: dict[tuple[str, float], shot_tagger.ShotTag | None],
 ) -> None:
-    monkeypatch.setattr(
-        shot_metadata_stamper,
-        "_boilerplate",
-        lambda: (None, object(), None),
-        raising=False,
-    )
+    from cutmaster_ai import resolve as resolve_mod
+
+    # The stamper imports _boilerplate inside the function, so patch the source module.
+    monkeypatch.setattr(resolve_mod, "_boilerplate", lambda: (None, object(), None))
     from cutmaster_ai.cutmaster.core import pipeline as pipeline_mod
 
     monkeypatch.setattr(pipeline_mod, "_find_timeline_by_name", lambda project, name: timeline)
@@ -340,12 +338,9 @@ def test_clear_only_removes_cm_markers(monkeypatch: pytest.MonkeyPatch) -> None:
         "customData": "editor-flag",
     }
     tl = FakeTimeline([item])
-    monkeypatch.setattr(
-        shot_metadata_stamper,
-        "_boilerplate",
-        lambda: (None, object(), None),
-        raising=False,
-    )
+    from cutmaster_ai import resolve as resolve_mod
+
+    monkeypatch.setattr(resolve_mod, "_boilerplate", lambda: (None, object(), None))
     from cutmaster_ai.cutmaster.core import pipeline as pipeline_mod
 
     monkeypatch.setattr(pipeline_mod, "_find_timeline_by_name", lambda project, name: tl)
@@ -358,12 +353,9 @@ def test_clear_only_removes_cm_markers(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_timeline_not_found_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        shot_metadata_stamper,
-        "_boilerplate",
-        lambda: (None, object(), None),
-        raising=False,
-    )
+    from cutmaster_ai import resolve as resolve_mod
+
+    monkeypatch.setattr(resolve_mod, "_boilerplate", lambda: (None, object(), None))
     from cutmaster_ai.cutmaster.core import pipeline as pipeline_mod
 
     monkeypatch.setattr(pipeline_mod, "_find_timeline_by_name", lambda *a, **k: None)

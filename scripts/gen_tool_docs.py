@@ -4,14 +4,19 @@
 Walks every `@mcp.tool`-decorated function, groups by module, and emits a
 markdown catalogue. Run from the repo root:
 
-    python scripts/gen_tool_docs.py
+    python scripts/gen_tool_docs.py            # write docs/MCP_TOOLS.md
+    python scripts/gen_tool_docs.py --check    # exit 1 when the committed file differs
 
-Output: docs/MCP_TOOLS.md (overwritten).
+Columns: the tool, its safety class (``safety/classes.json``), the Resolve version floor of the
+symbols it touches (``ledger/floors.py`` through ``ledger/tool_map.py``; blank when none is known)
+and the first sentence of its description. L10 owns the generated file and commits the
+regenerated version at each phase gate (L0-F-047).
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -30,6 +35,24 @@ def _first_sentence(doc: str | None) -> str:
     return line.rstrip(".") + "." if line else ""
 
 
+def _classes() -> dict:
+    path = ROOT / "src" / "cutmaster_ai" / "safety" / "classes.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def _floor(tool_name: str) -> str:
+    """Highest dated floor among the ledger symbols the tool touches, or blank."""
+    from cutmaster_ai.errors import compare_builds
+    from cutmaster_ai.ledger import floors, tool_map
+
+    best = ""
+    for symbol in tool_map.symbols_for(tool_name):
+        row = floors.floor_for(symbol)
+        if row and row.floor and (not best or compare_builds(row.floor, best) > 0):
+            best = row.floor
+    return best
+
+
 def _module_label(module: str) -> str:
     """Turn ``cutmaster_ai.tools.color`` → ``tools/color.py``."""
     parts = module.split(".")
@@ -38,14 +61,16 @@ def _module_label(module: str) -> str:
     return "/".join(parts) + ".py"
 
 
-async def main() -> None:
+async def render() -> str:
     tools = await mcp.list_tools()
+    classes = _classes()
 
-    by_module: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    by_module: dict[str, list[tuple[str, str, str, str]]] = defaultdict(list)
     for tool in tools:
         module = getattr(tool, "module", None) or getattr(tool.fn, "__module__", "unknown")
         doc = _first_sentence(getattr(tool, "description", None) or tool.fn.__doc__)
-        by_module[module].append((tool.name, doc))
+        cls = classes.get(tool.name, {}).get("class", "")
+        by_module[module].append((tool.name, cls, _floor(tool.name), doc))
 
     lines: list[str] = []
     lines.append("# MCP Tool Catalogue")
@@ -56,23 +81,39 @@ async def main() -> None:
         "Every tool is prefixed `cutmaster_` and returns a string "
         "(error text or JSON / success message). Tools are grouped by the module "
         "that registers them — see [ARCHITECTURE.md](ARCHITECTURE.md) for the "
-        "responsibility model."
+        "responsibility model. *Class* is read, write or destructive; *Floor* is the lowest "
+        "Resolve version the tool needs, where the ledger knows one."
     )
     lines.append("")
 
     for module in sorted(by_module):
         lines.append(f"## `{_module_label(module)}`")
         lines.append("")
-        lines.append("| Tool | Description |")
-        lines.append("|---|---|")
-        for name, doc in sorted(by_module[module]):
-            lines.append(f"| `{name}` | {doc} |")
+        lines.append("| Tool | Class | Floor | Description |")
+        lines.append("|---|---|---|---|")
+        for name, cls, floor, doc in sorted(by_module[module]):
+            lines.append(f"| `{name}` | {cls} | {floor} | {doc} |")
         lines.append("")
+    return "\n".join(lines) + "\n"
 
+
+async def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    text = await render()
     out = ROOT / "docs" / "MCP_TOOLS.md"
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"wrote {out} — {len(tools)} tools across {len(by_module)} modules")
+    if "--check" in argv:
+        if not out.exists() or out.read_text(encoding="utf-8") != text:
+            print(
+                "::error::docs/MCP_TOOLS.md is out of date: run `python scripts/gen_tool_docs.py`",
+                file=sys.stderr,
+            )
+            return 1
+        print("docs/MCP_TOOLS.md is current")
+        return 0
+    out.write_text(text, encoding="utf-8")
+    print(f"wrote {out}")
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))

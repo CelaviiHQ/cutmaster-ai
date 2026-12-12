@@ -174,11 +174,10 @@ def test_any_plugin_flips_tier_to_standard(monkeypatch):
 
 def test_pro_status_endpoint_shape():
     """The /pro/status response must contain both group names even when empty."""
-    from fastapi.testclient import TestClient
 
-    from cutmaster_ai.http.app import create_app
+    from _panel_client import make_client
 
-    client = TestClient(create_app())
+    client = make_client()
     resp = client.get("/pro/status")
     assert resp.status_code == 200
     body = resp.json()
@@ -193,7 +192,6 @@ def test_pro_status_endpoint_shape():
 def test_panel_plugin_routes_register_on_app(monkeypatch):
     """A panel_routes plugin can include_router onto the app during create_app()."""
     from fastapi import APIRouter
-    from fastapi.testclient import TestClient
 
     def register_routes(app):
         router = APIRouter(prefix="/plugins/fake")
@@ -209,9 +207,9 @@ def test_panel_plugin_routes_register_on_app(monkeypatch):
         {plugins.PANEL_ROUTES_GROUP: [_FakeEntryPoint("fake_plugin", register_routes)]},
     )
 
-    from cutmaster_ai.http.app import create_app
+    from _panel_client import make_client
 
-    client = TestClient(create_app())
+    client = make_client()
     resp = client.get("/plugins/fake/hello")
     assert resp.status_code == 200
     assert resp.json() == {"ok": True, "from": "fake-plugin"}

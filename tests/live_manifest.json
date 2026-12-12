@@ -1,0 +1,13 @@
+{
+  "_classes": {
+    "nothing": "reads Resolve-wide facts only (version, dir()); touches no project",
+    "scratch-project": "writes, but only inside the CutMaster-v7-Test project",
+    "open-project-read": "reads whatever project is open; never writes",
+    "unreviewed": "not classified yet; a test fails until someone classifies it"
+  },
+  "scripts": {
+    "tests/live/test_live_connection.py": "nothing",
+    "tests/live/test_live_dir_probe.py": "nothing",
+    "tests/live/test_live_callable_truth_table.py": "nothing"
+  }
+}

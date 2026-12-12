@@ -85,6 +85,12 @@ class TestCaptionEnums:
 class TestCaptionsValidation:
     """Validation runs before any Resolve call — ValueErrors should round-trip via @safe_resolve_call."""
 
+    @pytest.fixture(autouse=True)
+    def _studio(self, monkeypatch):
+        # The Studio check runs first and needs a connection; the offline guard (conftest)
+        # forbids one, so stub only that check.
+        monkeypatch.setattr(timeline_native_ai, "_require_studio", lambda *_a, **_k: None)
+
     def test_invalid_language_returns_string(self):
         out = timeline_native_ai.cutmaster_create_subtitles_from_audio(language="klingon")
         assert isinstance(out, str)

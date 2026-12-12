@@ -1,0 +1,6 @@
+{
+  "_comment": "Phase 1 budget for tools/list. Raise deliberately per phase (L0-F-031); baseline measured 2026-12-12: 286 tools, 167514 bytes.",
+  "phase": "1",
+  "tools": 300,
+  "bytes": 185000
+}

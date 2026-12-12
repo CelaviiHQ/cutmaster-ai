@@ -565,6 +565,85 @@
       }
     },
     {
+      "description": "Apply a DCTL to a specific colour-graph node via ``Graph.SetLUT``.\n\nResolves the DCTL by name across user + system search dirs, then\ncalls ``Graph.SetLUT(node_index, relative_dctl_path)``. The path\nResolve expects is relative to its LUT-discovery roots, so we hand\nit the absolute path and let Resolve match.",
+      "name": "cutmaster_apply_dctl_to_node",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "dctl_name": {
+            "description": "DCTL filename (with or without ``.dctl``). Searched\nrecursively under user + system DCTL dirs.",
+            "type": "string"
+          },
+          "item_index": {
+            "default": 0,
+            "type": "integer"
+          },
+          "layer_index": {
+            "default": 1,
+            "type": "integer"
+          },
+          "node_index": {
+            "description": "1-based node index on the clip's colour graph.",
+            "type": "integer"
+          },
+          "track_index": {
+            "default": 1,
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_index",
+          "dctl_name"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Apply a Fairlight mix preset to the current timeline (Resolve \u226520.2.2).",
+      "name": "cutmaster_apply_fairlight_preset",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "preset_name": {
+            "description": "Name of an installed preset (case-sensitive). List\navailable names with ``cutmaster_get_fairlight_presets``.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preset_name"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Apply a grade from a .drx file to timeline items.",
       "name": "cutmaster_apply_grade_from_drx",
       "output_schema": {
@@ -624,7 +703,7 @@
       }
     },
     {
-      "description": "Archive a project to a .dra file with optional media.",
+      "description": "Archive a project to a .dra file with optional media.\n\nWARNING: archiving with source or proxy media crashed Resolve 21.1.0.14\n(4 of 4 upstream measurements), losing unsaved work. Blackmagic's 21.1.2\nchangelog reports the ArchiveProject issues fixed, but 21.2.1 is unmeasured.\nAll media flags therefore default to False, and source/proxy media are\nrefused unless acknowledge_trap=True. The project to archive must not be the\nopen one (close it first with cutmaster_close_project); the open project is\nsaved first.",
       "name": "cutmaster_archive_project",
       "output_schema": {
         "properties": {
@@ -641,9 +720,14 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "acknowledge_trap": {
+            "default": false,
+            "description": "Accept the crash risk of archiving source/proxy media.",
+            "type": "boolean"
+          },
           "archive_proxy_media": {
             "default": false,
-            "description": "Include proxy media.",
+            "description": "Include proxy media (needs acknowledge_trap).",
             "type": "boolean"
           },
           "archive_render_cache": {
@@ -652,12 +736,12 @@
             "type": "boolean"
           },
           "archive_src_media": {
-            "default": true,
-            "description": "Include source media files.",
+            "default": false,
+            "description": "Include source media files (needs acknowledge_trap).",
             "type": "boolean"
           },
           "name": {
-            "description": "Project name to archive.",
+            "description": "Project name to archive (must not be the open project).",
             "type": "string"
           },
           "path": {
@@ -753,6 +837,65 @@
         },
         "required": [
           "group_name"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Sync audio across a list of media-pool clips.\n\nWraps ``MediaPool.AutoSyncAudio([items], {audioSyncSettings})``\n(README line 254). The list must contain at least one video clip and\none audio clip, and a minimum of two items total.",
+      "name": "cutmaster_auto_sync_audio",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "default": "auto",
+            "description": "For waveform mode, which audio channel to compare on.\n``auto`` (default), ``mix``, or a positive int (1-based\nchannel offset). Ignored in timecode mode."
+          },
+          "clip_names": {
+            "description": "Names of media-pool clips (exact match, e.g.\n``[\"cam_a.mp4\", \"lavalier.wav\"]``). The walker is depth-first\nacross all bins; first match per name wins.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "retain_embedded_audio": {
+            "default": false,
+            "description": "Keep the embedded audio on the video\nclip after sync (default False \u2014 embedded audio is removed\nafter replacement).",
+            "type": "boolean"
+          },
+          "retain_video_metadata": {
+            "default": false,
+            "description": "Carry the source video's metadata onto\nthe sync result (default False).",
+            "type": "boolean"
+          },
+          "sync_mode": {
+            "default": "timecode",
+            "description": "``timecode`` (default \u2014 matches by source TC) or\n``waveform`` (matches audio waveforms).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "clip_names"
         ],
         "type": "object"
       }
@@ -1004,6 +1147,35 @@
         "properties": {
           "clip_name": {
             "description": "Clip name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "clip_name"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Clear Resolve's transcription from a media-pool clip (Studio).",
+      "name": "cutmaster_clear_clip_transcription",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "clip_name": {
+            "description": "Exact name of the media-pool clip.",
             "type": "string"
           }
         },
@@ -1460,6 +1632,48 @@
       }
     },
     {
+      "description": "Create a Magic Mask on a timeline item (Resolve Studio).",
+      "name": "cutmaster_create_magic_mask",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "item_index": {
+            "default": 0,
+            "description": "0-based item index within the track.",
+            "type": "integer"
+          },
+          "mode": {
+            "default": "F",
+            "description": "Tracking direction. ``F`` (forward \u2014 default), ``B`` (backward),\nor ``BI`` (bidirectional). Friendly names ``forward`` /\n``backward`` / ``bidirectional`` accepted.",
+            "type": "string"
+          },
+          "track_index": {
+            "default": 1,
+            "description": "1-based track index.",
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "description": "``video`` (typical) / ``audio`` / ``subtitle``.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
       "description": "Create a new project with the given name.",
       "name": "cutmaster_create_project",
       "output_schema": {
@@ -1512,6 +1726,53 @@
         "required": [
           "name"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Generate a subtitle track on the current timeline via Resolve's AI.",
+      "name": "cutmaster_create_subtitles_from_audio",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "caption_preset": {
+            "default": "default",
+            "description": "``default`` (Subtitle Default) / ``teletext`` /\n``netflix``. Netflix forces 16 chars-per-line if you don't\noverride; default is 42.",
+            "type": "string"
+          },
+          "chars_per_line": {
+            "default": 0,
+            "description": "1\u201360. ``0`` = use Resolve's default for the\nchosen preset.",
+            "type": "integer"
+          },
+          "gap_frames": {
+            "default": 0,
+            "description": "0\u201310. ``0`` = no gap between cues.",
+            "type": "integer"
+          },
+          "language": {
+            "default": "auto",
+            "description": "``auto`` (Resolve detects), or one of: ``english`` /\n``spanish`` / ``french`` / ``german`` / ``italian`` /\n``portuguese`` / ``japanese`` / ``korean`` /\n``mandarin`` (simplified) / ``mandarin-traditional`` /\n``russian`` / ``dutch`` / ``danish`` / ``swedish`` /\n``norwegian``.",
+            "type": "string"
+          },
+          "line_break": {
+            "default": "single",
+            "description": "``single`` (one line per caption) or ``double``.",
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },
@@ -2152,6 +2413,33 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "Run Resolve's AI scene-cut detector on a timeline.",
+      "name": "cutmaster_detect_scene_cuts",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "timeline_name": {
+            "default": "",
+            "description": "Timeline to operate on. Empty = current timeline.",
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },
@@ -2921,6 +3209,86 @@
       }
     },
     {
+      "description": "Summarise a Fusion comp before any mutation.\n\nReturns counts + sources + the output tool name + render range. Useful\nas a pre-flight check before `cutmaster_fusion_add_tool` or\n`cutmaster_fusion_render` so the agent can spot \"this comp has 3\nMediaOuts, my AddTool will go nowhere\" before making a mess.",
+      "name": "cutmaster_fusion_boundary_report",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "comp_index": {
+            "default": 1,
+            "description": "1-based comp index (most items have 1).",
+            "type": "integer"
+          },
+          "item_index": {
+            "default": 0,
+            "description": "0-based item index.",
+            "type": "integer"
+          },
+          "track_index": {
+            "default": 1,
+            "description": "1-based track index.",
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "description": "``video`` (typical) / ``audio`` / ``subtitle``.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Boolean check + reasons: is this comp safe to render right now?\n\nReturns ``{\"safe\": bool, \"reasons\": [...]}``. Reasons populated when:\n\n- Comp has zero output tools (no `MediaOut`/`Saver`).\n- Comp has zero input tools (nothing to render).\n- Comp has zero tools.\n\nDoesn't catch every failure mode (Resolve's render path has more\nchecks), but flags the structural ones an agent can fix before\ntriggering a render that's guaranteed to fail.",
+      "name": "cutmaster_fusion_check_render_safe",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "comp_index": {
+            "default": 1,
+            "type": "integer"
+          },
+          "item_index": {
+            "default": 0,
+            "type": "integer"
+          },
+          "track_index": {
+            "default": 1,
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
       "description": "Connect two tools in a Fusion composition.",
       "name": "cutmaster_fusion_connect",
       "output_schema": {
@@ -3215,6 +3583,92 @@
           },
           "item_index": {
             "default": 0,
+            "type": "integer"
+          },
+          "track_index": {
+            "default": 1,
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "List inputs that have a keyframe / bezier / expression modifier attached.\n\nWalks every tool's input list and reports the ones with a modifier\n(Resolve marks animated inputs via ``GetExpression()`` returning a\nnon-empty string or ``GetConnectedOutput()`` returning a BezierSpline\n/modifier tool). Useful as a \"what's animated in this comp\" overview\nbefore editing values.\n\nBest-effort: ``GetExpression`` is not on every Resolve build; we fall\nback to a connected-output check.",
+      "name": "cutmaster_fusion_list_animated_inputs",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "comp_index": {
+            "default": 1,
+            "type": "integer"
+          },
+          "item_index": {
+            "default": 0,
+            "type": "integer"
+          },
+          "track_index": {
+            "default": 1,
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Walk every tool in a Fusion comp; paginated for deep graphs.\n\nReturns each tool's name, id, and input list (input IDs only \u2014 values\naren't expanded to keep payload small). Pass back the ``next_cursor``\nfield in subsequent calls to continue.",
+      "name": "cutmaster_fusion_probe_comp",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "comp_index": {
+            "default": 1,
+            "type": "integer"
+          },
+          "cursor": {
+            "default": "",
+            "description": "opaque cursor from a prior call. Empty for first page.",
+            "type": "string"
+          },
+          "item_index": {
+            "default": 0,
+            "type": "integer"
+          },
+          "limit": {
+            "default": 100,
+            "description": "max tools per page (1..500, default 100). Use larger pages\nfor fast surveys, smaller for memory-conscious clients.",
             "type": "integer"
           },
           "track_index": {
@@ -3616,6 +4070,69 @@
     {
       "description": "Get the timeline item currently under the playhead.",
       "name": "cutmaster_get_current_video_item",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "Return the user + system DCTL directories for the current platform.",
+      "name": "cutmaster_get_dctl_search_paths",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "List installed Fairlight audio mix presets (Resolve \u226520.2.2).\n\nReturns the list of preset names available on this Resolve install.\nUse the returned names with ``cutmaster_apply_fairlight_preset``.",
+      "name": "cutmaster_get_fairlight_presets",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "Return the user + system Fuse directories for the current platform.",
+      "name": "cutmaster_get_fuse_search_paths",
       "output_schema": {
         "properties": {
           "result": {
@@ -4963,6 +5480,79 @@
       }
     },
     {
+      "description": "Copy a ``.dctl`` from disk into the user-level LUT directory.",
+      "name": "cutmaster_install_dctl",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "default": "",
+            "description": "Destination filename without ``.dctl``. Empty = source stem.",
+            "type": "string"
+          },
+          "source_path": {
+            "description": "Absolute path to the source ``.dctl``.",
+            "type": "string"
+          },
+          "subfolder": {
+            "default": "",
+            "description": "Optional subdirectory under the user LUT dir\n(e.g. ``Custom``). Must not contain ``..``.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_path"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Copy a ``.fuse`` from disk into the user-level Fuses directory.",
+      "name": "cutmaster_install_fuse",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "default": "",
+            "description": "Destination filename (without ``.fuse``). Empty = reuse the\nsource filename.",
+            "type": "string"
+          },
+          "source_path": {
+            "description": "Absolute path to the ``.fuse`` to install.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_path"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Install a downloaded LUT file into the CutMaster LUT library.\n\nUse this after downloading a manufacturer LUT. The file will be\ncopied to the correct location and automatically picked up by\ncutmaster_setup_log_grade next time you use it.",
       "name": "cutmaster_install_lut_file",
       "output_schema": {
@@ -5014,6 +5604,35 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "Get the state and result of a background job started by a long-running tool.",
+      "name": "cutmaster_job_status",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "description": "Id returned by the tool that started the job.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
         "type": "object"
       }
     },
@@ -5163,6 +5782,48 @@
       }
     },
     {
+      "description": "List the bundled DCTL scaffolds you can render via ``render_dctl_template``.",
+      "name": "cutmaster_list_dctl_templates",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "List every ``.dctl`` in the user + system search paths (recursive).",
+      "name": "cutmaster_list_dctls",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
       "description": "List files in a media storage path.",
       "name": "cutmaster_list_files_in_storage",
       "output_schema": {
@@ -5192,8 +5853,71 @@
       }
     },
     {
+      "description": "List the bundled Fuse scaffolds you can render via ``render_fuse_template``.",
+      "name": "cutmaster_list_fuse_templates",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "List every ``.fuse`` in the user + system search paths.",
+      "name": "cutmaster_list_fuses",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
       "description": "List all still albums in the gallery.",
       "name": "cutmaster_list_gallery_albums",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "List background jobs (newest first) with their state and elapsed time.",
+      "name": "cutmaster_list_jobs",
       "output_schema": {
         "properties": {
           "result": {
@@ -6029,8 +6753,85 @@
       }
     },
     {
+      "description": "Return the C source of a DCTL by name.\n\nLooks in user dir then system dir. Supports nested filenames via\n``subfolder/name`` \u2014 but no ``..`` traversal.",
+      "name": "cutmaster_read_dctl",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Return the Lua source of a Fuse by name.\n\nLooks in the user dir first, then the system dir. ``name`` may omit the\n``.fuse`` extension.",
+      "name": "cutmaster_read_fuse",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Refresh the media pool folder structure.",
       "name": "cutmaster_refresh_bins",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "Re-list user-level Fuses \u2014 useful after an install/remove.\n\nResolve hot-loads Fuses when a comp is reopened; this tool doesn't\n*trigger* the reload, it just confirms the on-disk state.",
+      "name": "cutmaster_refresh_fuses",
       "output_schema": {
         "properties": {
           "result": {
@@ -6067,6 +6868,40 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "description": "Regenerate an existing Magic Mask on a timeline item (Resolve Studio).\n\nRe-runs the AI tracker on the existing mask. Useful after the user has\nnudged a tracking point in the inspector. No-op if no mask exists on\nthe clip.",
+      "name": "cutmaster_regenerate_magic_mask",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "item_index": {
+            "default": 0,
+            "type": "integer"
+          },
+          "track_index": {
+            "default": 1,
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },
@@ -6137,6 +6972,66 @@
         },
         "required": [
           "media_path"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Remove a user-level DCTL. System DCTLs are untouchable.",
+      "name": "cutmaster_remove_dctl",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "subfolder": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Remove a Fuse from the user-level Fuses directory.\n\nRefuses to touch the system directory. ``name`` may omit ``.fuse``.",
+      "name": "cutmaster_remove_fuse",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       }
@@ -6239,6 +7134,93 @@
       }
     },
     {
+      "description": "Render a bundled DCTL scaffold with ``params`` substituted in.\n\nMost templates take zero ``params``; ``identity`` accepts an\noptional ``UI_PARAMS`` substitution if you want to declare custom\nsliders on top of the pass-through.",
+      "name": "cutmaster_render_dctl_template",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "output_path": {
+            "default": "",
+            "description": "Optional absolute path. Empty = return source only.",
+            "type": "string"
+          },
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Substitution dict (empty for most templates)."
+          },
+          "template_id": {
+            "description": "``identity`` / ``lift_gamma_gain`` /\n``single_axis_curve`` / ``false_color`` / ``gamut_clip``.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Render a bundled Fuse scaffold with ``params`` substituted in.",
+      "name": "cutmaster_render_fuse_template",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "output_path": {
+            "default": "",
+            "description": "Optional absolute path to write to. Empty = return\nsource only. Tip: pair with ``cutmaster_install_fuse`` when\nyou've vetted the rendered source.",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": true,
+            "description": "Dict of ``{{TOKEN}}`` substitutions. ``NAME`` / ``CLASS_ID`` /\n``CATEGORY`` / ``DESCRIPTION`` are required on every template;\nsome templates require extras.",
+            "type": "object"
+          },
+          "template_id": {
+            "description": "One of ``pass_through`` / ``single_input_image_op`` /\n``dual_input_blend`` / ``time_modulator``. List the full\nparam set via ``cutmaster_list_fuse_templates``.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template_id",
+          "params"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Check the status of all render jobs in the queue.\n\nReturns each job's completion percentage, status, and timing.",
       "name": "cutmaster_render_status",
       "output_schema": {
@@ -6290,6 +7272,48 @@
           "clip_name",
           "new_path"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Reset every node's grade on a single timeline-item's color graph.\n\nSnapshots the project *before* mutating (rollback via existing snapshot\ntooling). Calls ``item.GetNodeGraph(layer_index).ResetAllGrades()``\nunderneath \u2014 the canonical Resolve scripting path (verified live on\nResolve 21.0.0b.20; see api_verification.md).",
+      "name": "cutmaster_reset_clip_grade",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "item_index": {
+            "default": 0,
+            "description": "0-based item index within the track.",
+            "type": "integer"
+          },
+          "layer_index": {
+            "default": 1,
+            "description": "1-based node-stack layer (Resolve defaults to 1). Range\nis 1..``project.GetSetting(\"nodeStackLayers\")``.",
+            "type": "integer"
+          },
+          "track_index": {
+            "default": 1,
+            "description": "1-based track index.",
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "description": "``video`` / ``audio`` / ``subtitle`` \u2014 usually ``video``.",
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },
@@ -6420,7 +7444,7 @@
       }
     },
     {
-      "description": "Save the current project.",
+      "description": "Save the current project (ProjectManager.SaveProject).\n\nRefuses a never-saved 'Untitled Project'; use cutmaster_export_project there.\nReturns JSON: {saved, project[, error]}.",
       "name": "cutmaster_save_project",
       "output_schema": {
         "properties": {
@@ -6624,6 +7648,35 @@
         "required": [
           "track_index",
           "volume"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Set the project's render-cache mode.",
+      "name": "cutmaster_set_cache_mode",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "description": "One of ``none``, ``smart``, ``user``. ``smart`` lets Resolve\ndecide what to cache; ``user`` caches only explicitly-flagged\nclips/sections; ``none`` disables the render cache.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
         ],
         "type": "object"
       }
@@ -6856,6 +7909,81 @@
           "key",
           "value"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Set the project's color science mode.",
+      "name": "cutmaster_set_color_science_mode",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "description": "One of ``davinciYRGB`` / ``davinciYRGBColorManaged`` / ``acescct``\n/ ``acescc``. Aliases ``yrgb`` (\u2192 ``davinciYRGB``) and ``managed``\n(\u2192 ``davinciYRGBColorManaged``) accepted for convenience.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Set per-project input / timeline / output color spaces (and gammas).\n\nEach argument is optional \u2014 pass only the ones you want to change. Values\nare the exact Resolve labels (e.g. ``Rec.709 (Scene)``, ``Rec.2020``,\n``DaVinci Wide Gamut``, ``ACES AP1``). Gamma examples: ``Rec.709``,\n``Gamma 2.4``, ``Linear``.",
+      "name": "cutmaster_set_color_space",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "input_gamma": {
+            "default": "",
+            "type": "string"
+          },
+          "input_space": {
+            "default": "",
+            "type": "string"
+          },
+          "output_gamma": {
+            "default": "",
+            "type": "string"
+          },
+          "output_space": {
+            "default": "",
+            "type": "string"
+          },
+          "timeline_gamma": {
+            "default": "",
+            "type": "string"
+          },
+          "timeline_space": {
+            "default": "",
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },
@@ -7495,6 +8623,34 @@
       }
     },
     {
+      "description": "Enable or disable optimized-media playback for the project.\n\nWhen enabled, Resolve plays back from optimized media when available and\nfalls back to source otherwise. Optimized media is generated separately\nvia the Media page; this setter only flips the playback-preference.",
+      "name": "cutmaster_set_optimized_media_mode",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Set the playhead to a specific timecode.",
       "name": "cutmaster_set_playhead_position",
       "output_schema": {
@@ -7553,6 +8709,35 @@
         "required": [
           "key",
           "value"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Toggle the project's proxy-media playback mode.",
+      "name": "cutmaster_set_proxy_mode",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "description": "One of ``off``, ``prefer_camera_originals``, ``prefer_proxies``.\nAliases ``0`` / ``1`` / ``2`` accepted for compatibility with raw\nResolve setting values.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
         ],
         "type": "object"
       }
@@ -7700,6 +8885,79 @@
         "required": [
           "still_index",
           "label"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Set the project's default SuperScale upscaling factor.",
+      "name": "cutmaster_set_superscale_settings",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "scale": {
+            "description": "``1`` (off, native) / ``2`` (2x) / ``3`` (3x) / ``4`` (4x).\nApplied to clips whose SuperScale property is set in the\ninspector; this setter only changes the project default.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scale"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Set the project-level timeline format defaults.",
+      "name": "cutmaster_set_timeline_format",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "fps": {
+            "description": "Frame rate (e.g. 24, 25, 29.97, 30, 60).",
+            "type": "number"
+          },
+          "height": {
+            "description": "Pixels (e.g. 1080, 1920, 2160).",
+            "type": "integer"
+          },
+          "pixel_aspect": {
+            "default": "square",
+            "description": "One of ``square``, ``16:9_anamorphic``, ``4:3_anamorphic``,\n``cinemascope``. Defaults to ``square``.",
+            "type": "string"
+          },
+          "width": {
+            "description": "Pixels (e.g. 1920, 1080, 3840).",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height",
+          "fps"
         ],
         "type": "object"
       }
@@ -8039,6 +9297,40 @@
       }
     },
     {
+      "description": "Trigger Smart Reframe on a timeline item (Resolve Studio).\n\nSmart Reframe uses Resolve's AI to track the subject and reframe the\nclip to the project's **timeline aspect ratio**. To control the target\naspect (e.g. 9:16), set the project's timeline format first via\n``cutmaster_set_timeline_format(width=1080, height=1920, fps=...)``,\nthen call this tool. Resolve does not expose a per-call target-aspect\nparameter \u2014 reframing always uses the active timeline aspect.\n\nBlocks the calling thread for the full clip duration on this Resolve\nversion (no scripting-side cancellation). Plan accordingly for long\nclips.",
+      "name": "cutmaster_smart_reframe",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "item_index": {
+            "default": 0,
+            "type": "integer"
+          },
+          "track_index": {
+            "default": 1,
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
       "description": "Export the current project to a .drp snapshot (non-destructive backup).\n\nUse before any destructive or large-scale timeline operation. If the user\nhates the result, they can re-import the .drp via Resolve's Project\nManager.",
       "name": "cutmaster_snapshot_project",
       "output_schema": {
@@ -8064,6 +9356,40 @@
           "snapshot_dir": {
             "default": "",
             "description": "Destination directory. Defaults to\n``~/Documents/cutmaster-snapshots``.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Stabilize a timeline item (Resolve Studio).\n\nRuns Resolve's stabilization analysis on the clip using whatever\nstabilization settings are currently set on the item's inspector\n(StabilizationMode, CameraLock, Zoom, Smooth, Strength, etc.).\nResolve does **not** expose those tuning parameters via scripting on\nthis version \u2014 users adjust them in the inspector before triggering.\n\nBlocks the calling thread for the full clip duration. No\nscripting-side cancellation.",
+      "name": "cutmaster_stabilize",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "item_index": {
+            "default": 0,
+            "type": "integer"
+          },
+          "track_index": {
+            "default": 1,
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
             "type": "string"
           }
         },
@@ -8250,6 +9576,114 @@
       }
     },
     {
+      "description": "Trigger Resolve's transcription on a single media-pool clip (Studio).",
+      "name": "cutmaster_transcribe_clip",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "clip_name": {
+            "description": "Exact name of the media-pool clip (e.g. ``waving.mp4``).\nThe walker is depth-first across all bins; the first match\nwins. Pass the full filename to disambiguate.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "clip_name"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Bulk-transcribe every clip in a media-pool folder (Studio).",
+      "name": "cutmaster_transcribe_folder",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "folder_name": {
+            "default": "",
+            "description": "Folder name to transcribe. Empty = root folder\n(transcribes everything in the media pool, including\nnested folders).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Transcribe an entire timeline's audio in one call.\n\nExtracts the timeline's audio to a temp WAV (via ffmpeg on source\nfiles \u2014 no Resolve render queue), then transcribes with Deepgram or\nGemini. Word-level timestamps with diarization (Deepgram) are\npreserved.",
+      "name": "cutmaster_transcribe_timeline",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "audio_track": {
+            "default": 0,
+            "description": "1-based audio track index. ``0`` = auto-pick\n(prefers dialogue-labelled tracks).",
+            "type": "integer"
+          },
+          "keep_audio": {
+            "default": false,
+            "description": "If True, leave the intermediate WAV next to the\ntranscript instead of deleting it.",
+            "type": "boolean"
+          },
+          "output_dir": {
+            "default": "",
+            "description": "Directory to write the transcript into. Empty =\n``~/Documents/resolve-exports/transcripts``.",
+            "type": "string"
+          },
+          "output_format": {
+            "default": "json",
+            "description": "``json`` | ``srt`` | ``vtt`` | ``txt``. JSON\npreserves per-word timestamps + speaker IDs + confidence.",
+            "type": "string"
+          },
+          "provider": {
+            "default": "",
+            "description": "``\"deepgram\"`` or ``\"gemini\"``. Empty = env default\n(``CUTMASTER_STT_PROVIDER``, else Deepgram if its key is set,\nelse Gemini).",
+            "type": "string"
+          },
+          "timeline_name": {
+            "default": "",
+            "description": "Timeline to transcribe. Empty = current timeline.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
       "description": "Unlink clips from their media files (make offline).",
       "name": "cutmaster_unlink_clips",
       "output_schema": {
@@ -8369,6 +9803,62 @@
         "required": [
           "frame",
           "custom_data"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Lint DCTL C source before installing.\n\nChecks: required ``transform`` function, ``__DEVICE__`` qualifier,\n``make_float3`` return, balanced braces, no ``system(`` calls.",
+      "name": "cutmaster_validate_dctl_source",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "c_source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "c_source"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Lint a Fuse Lua source string before installing.\n\nChecks: required tables/functions present, balanced braces, no banned\ncalls (``os.execute``, ``io.popen``, ``loadfile``, ``dofile``).",
+      "name": "cutmaster_validate_fuse_source",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "lua_source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "lua_source"
         ],
         "type": "object"
       }
