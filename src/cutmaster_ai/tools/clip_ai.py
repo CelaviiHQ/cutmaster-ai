@@ -91,7 +91,7 @@ def _target_item(project, track_type: str, track_index: int, item_index: int, it
     else:
         item = addressing.resolve_item(tl, (track_type, track_index, item_index))
         items = tl.GetItemListInTrack(track_type, track_index) or []
-        kind = addressing.classify_items(items, track_type)[item_index]
+        kind = addressing.classify_items(items, track_type)[item_index - 1]
     if kind != "clip":
         raise InvalidAddress(
             f"{item.GetName() or 'this item'!r} ({item.GetUniqueId()}) is {_NOT_A_CLIP.get(kind, kind)}, "
@@ -140,7 +140,7 @@ def _needs_operator(what: str, item, mode: str | None, reason: str | None) -> st
 def cutmaster_create_magic_mask(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     mode: str = "F",
     timeline_item_id: str = "",
 ) -> str:
@@ -156,7 +156,7 @@ def cutmaster_create_magic_mask(
     Args:
         track_type: ``video`` (typical) / ``audio`` / ``subtitle``.
         track_index: 1-based track index.
-        item_index: 0-based item index within the track (shifts when the track
+        item_index: 1-based item position on the track (shifts when the track
             holds transitions; prefer ``timeline_item_id``).
         mode: Tracking direction. ``F`` (forward — default), ``B`` (backward),
             or ``BI`` (bidirectional). Friendly names ``forward`` /
@@ -187,7 +187,7 @@ def cutmaster_create_magic_mask(
 def cutmaster_regenerate_magic_mask(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
 ) -> str:
     """Regenerate an existing Magic Mask on a timeline item (Resolve Studio).
@@ -199,7 +199,7 @@ def cutmaster_regenerate_magic_mask(
     Args:
         track_type: ``video`` (typical) / ``audio`` / ``subtitle``.
         track_index: 1-based track index.
-        item_index: 0-based item index within the track (prefer ``timeline_item_id``).
+        item_index: 1-based item position on the track (prefer ``timeline_item_id``).
         timeline_item_id: The item's unique id (preferred; refuses non-clips).
     """
     _require_studio("RegenerateMagicMask")
@@ -220,7 +220,7 @@ def cutmaster_regenerate_magic_mask(
 def cutmaster_smart_reframe(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     wait_seconds: float = 30.0,
 ) -> str:
@@ -244,7 +244,7 @@ def cutmaster_smart_reframe(
     Args:
         track_type: ``video`` (typical) / ``audio`` / ``subtitle``.
         track_index: 1-based track index.
-        item_index: 0-based item index within the track (prefer ``timeline_item_id``).
+        item_index: 1-based item position on the track (prefer ``timeline_item_id``).
         timeline_item_id: The item's unique id (preferred; refuses non-clips).
         wait_seconds: Seconds to wait for completion (default 30; 0 returns right after the start).
     """
@@ -294,7 +294,7 @@ def cutmaster_smart_reframe(
 def cutmaster_stabilize(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
 ) -> str:
     """Stabilize a timeline item (Resolve Studio).
@@ -311,7 +311,7 @@ def cutmaster_stabilize(
     Args:
         track_type: ``video`` (typical) / ``audio`` / ``subtitle``.
         track_index: 1-based track index.
-        item_index: 0-based item index within the track (prefer ``timeline_item_id``).
+        item_index: 1-based item position on the track (prefer ``timeline_item_id``).
         timeline_item_id: The item's unique id (preferred; refuses non-clips).
     """
     _require_studio("Stabilize")

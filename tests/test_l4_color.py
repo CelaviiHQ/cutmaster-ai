@@ -91,7 +91,7 @@ def test_a_new_graph_is_fetched_on_every_call(monkeypatch):
     assert color.resolve_graph(project, item) is not color.resolve_graph(project, item)
 
 
-def test_default_item_zero_falls_through_to_first_gradeable(monkeypatch):
+def test_default_item_one_falls_through_to_first_gradeable(monkeypatch):
     title = FakeItem("t", kind="generator")
     clip = FakeItem("c", name="clip")
     world(monkeypatch, items=[title, clip])
@@ -104,7 +104,7 @@ def test_explicit_non_gradeable_item_is_an_error_naming_the_type(monkeypatch):
     title = FakeItem("t", kind="generator")
     world(monkeypatch, items=[FakeItem("c"), title])
     with pytest.raises(InvalidAddress, match="generator"):
-        color.cutmaster_get_node_graph(item_index=1)
+        color.cutmaster_get_node_graph(item_index=2)
     with pytest.raises(InvalidAddress, match="generator"):
         color.cutmaster_get_node_graph(timeline_item_id="t")
 
@@ -362,14 +362,14 @@ def three(monkeypatch):
 def test_copy_grades_without_confirm_lists_targets_and_changes_nothing(monkeypatch):
     src, t1, t2, _ = three(monkeypatch)
     with pytest.raises(ConfirmationRequired) as exc:
-        color.cutmaster_copy_grades(target_item_indices=[1, 2])
+        color.cutmaster_copy_grades(target_item_indices=[2, 3])
     assert "t1" in str(exc.value) and "t2" in str(exc.value) and "Version 1" in str(exc.value)
     assert src.copy_calls == [] and t1.v.names == ["Version 1"]
 
 
 def test_copy_grades_backs_up_every_target_first(monkeypatch):
     src, t1, t2, resolve = three(monkeypatch)
-    out = call(color.cutmaster_copy_grades, target_item_indices=[1, 2], confirm=True)
+    out = call(color.cutmaster_copy_grades, target_item_indices=[2, 3], confirm=True)
     assert [c["id"] for c in out["copied"]] == ["t1", "t2"]
     assert all(v.startswith("pre-copy") for v in (t1.v.current, t2.v.current))
     assert out["copied"][0]["previous_version"] == "Version 1"
@@ -380,7 +380,7 @@ def test_copy_grades_backs_up_every_target_first(monkeypatch):
 def test_copy_grades_refuses_a_target_whose_backup_is_not_active(monkeypatch):
     src, t1, t2, _ = three(monkeypatch)
     t1.add_version_works = False
-    out = call(color.cutmaster_copy_grades, target_item_indices=[1, 2], confirm=True)
+    out = call(color.cutmaster_copy_grades, target_item_indices=[2, 3], confirm=True)
     assert [r["id"] for r in out["refused"]] == ["t1"] and [c["id"] for c in out["copied"]] == [
         "t2"
     ]
@@ -389,7 +389,7 @@ def test_copy_grades_refuses_a_target_whose_backup_is_not_active(monkeypatch):
 
 def test_copy_grades_is_all_or_nothing_on_bad_targets(monkeypatch):
     src, t1, _, _ = three(monkeypatch)
-    for bad in ([1, 9], [-1], [], [0]):
+    for bad in ([2, 9], [-1], [], [0]):
         with pytest.raises((InvalidAddress, Exception)):
             color.cutmaster_copy_grades(target_item_indices=bad, confirm=True)
     assert src.copy_calls == [] and t1.v.names == ["Version 1"]
@@ -399,7 +399,7 @@ def test_copy_grades_skips_items_without_a_graph(monkeypatch):
     src = FakeItem("src")
     title = FakeItem("title", kind="generator")
     world(monkeypatch, items=[src, title, FakeItem("t")])
-    out = call(color.cutmaster_copy_grades, target_item_indices=[1, 2], confirm=True)
+    out = call(color.cutmaster_copy_grades, target_item_indices=[2, 3], confirm=True)
     assert [s["id"] for s in out["skipped"]] == ["title"] and len(out["copied"]) == 1
 
 
@@ -471,7 +471,7 @@ def drx(tmp_path, name="g.drx", text="<x/>"):
 def test_apply_grade_from_drx_reports_changed_graphs(monkeypatch, tmp_path):
     item = FakeItem("a", state=GState(("Node 1",), drx_labels=TEMPLATE_LABELS))
     resolve, _, _ = world(monkeypatch, items=[item])
-    out = call(color.cutmaster_apply_grade_from_drx, drx(tmp_path), item_indices=[0])
+    out = call(color.cutmaster_apply_grade_from_drx, drx(tmp_path), item_indices=[1])
     assert out["ok"] and out["results"][0]["changed_graphs"] == ["item"]
     assert out["results"][0]["backup_version"].startswith("pre-drx")
     assert resolve.page == "edit"
@@ -483,17 +483,17 @@ def test_apply_grade_from_drx_no_change_is_an_error(monkeypatch, tmp_path):
     path = drx(tmp_path)
     item.state.luts = [path]  # applying writes the same LUT string: nothing changes
     with pytest.raises(WriteNotApplied, match="no_change"):
-        color.cutmaster_apply_grade_from_drx(path, item_indices=[0])
+        color.cutmaster_apply_grade_from_drx(path, item_indices=[1])
 
 
 def test_apply_grade_from_drx_checks_the_file_and_target(monkeypatch, tmp_path):
     world(monkeypatch)
     with pytest.raises(InvalidAddress):
-        color.cutmaster_apply_grade_from_drx(str(tmp_path / "missing.drx"), item_indices=[0])
+        color.cutmaster_apply_grade_from_drx(str(tmp_path / "missing.drx"), item_indices=[1])
     with pytest.raises(InvalidAddress):
-        color.cutmaster_apply_grade_from_drx(drx(tmp_path, "g.txt"), item_indices=[0])
+        color.cutmaster_apply_grade_from_drx(drx(tmp_path, "g.txt"), item_indices=[1])
     with pytest.raises(InvalidAddress):
-        color.cutmaster_apply_grade_from_drx(drx(tmp_path), item_indices=[0], target="nope")
+        color.cutmaster_apply_grade_from_drx(drx(tmp_path), item_indices=[1], target="nope")
     with pytest.raises(InvalidAddress):
         color.cutmaster_apply_grade_from_drx(drx(tmp_path))  # no targets
 
@@ -501,7 +501,7 @@ def test_apply_grade_from_drx_checks_the_file_and_target(monkeypatch, tmp_path):
 def test_apply_grade_from_drx_grade_index_is_a_deprecated_alias(monkeypatch, tmp_path):
     item = FakeItem("a", state=GState(("Node 1",), drx_labels=TEMPLATE_LABELS))
     world(monkeypatch, items=[item])
-    out = call(color.cutmaster_apply_grade_from_drx, drx(tmp_path), item_indices=[0], grade_index=2)
+    out = call(color.cutmaster_apply_grade_from_drx, drx(tmp_path), item_indices=[1], grade_index=2)
     assert any("deprecated" in n for n in out["notes"])
     assert item.state.apply_calls[0][1] == 2
 
@@ -532,7 +532,7 @@ def test_apply_grade_from_drx_group_target(monkeypatch, tmp_path):
 def test_apply_grade_from_drx_reset_first_clears_before_applying(monkeypatch, tmp_path):
     item = FakeItem("a", state=GState(("Keep me",), drx_labels=TEMPLATE_LABELS))
     world(monkeypatch, items=[item])
-    call(color.cutmaster_apply_grade_from_drx, drx(tmp_path), item_indices=[0], reset_first=True)
+    call(color.cutmaster_apply_grade_from_drx, drx(tmp_path), item_indices=[1], reset_first=True)
     assert item.state.labels == TEMPLATE_LABELS
 
 

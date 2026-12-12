@@ -182,12 +182,12 @@ def locate_item(
     project,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     *,
     timeline_item_id: str = "",
     timeline: str = "",
 ):
-    """The timeline item named by ``timeline_item_id``, else by track and 0-based position."""
+    """The timeline item named by ``timeline_item_id``, else by track and 1-based position."""
     tl = timeline_for(project, timeline)
     if timeline_item_id:
         return resolve_item(tl, timeline_item_id)
@@ -198,7 +198,7 @@ def resolve_comp(
     project,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     comp_index: int = 1,
     *,
     timeline_item_id: str = "",
@@ -528,14 +528,17 @@ def _lifecycle_result(item, name: str | None, **extra) -> dict:
 def cutmaster_get_fusion_comp_count(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
     """Get the number of Fusion compositions on a timeline item.
 
     Address the item by ``timeline_item_id`` (preferred), or by ``track_type`` /
-    ``track_index`` (1-based) / ``item_index`` (0-based).
+    ``track_index`` (1-based) / ``item_index`` (1-based).
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
     """
     _, project, _ = _boilerplate()
     item = locate_item(
@@ -556,7 +559,7 @@ def cutmaster_get_fusion_comp_count(
 def cutmaster_add_fusion_comp(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
@@ -566,6 +569,9 @@ def cutmaster_add_fusion_comp(
     whose MediaOut has no path from a source can fail the render job, so
     ``rooted`` says whether it is fed. Resolve before 20.0 could return the wrong
     comp object; the comp is identified by name here.
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
     """
     _, project, _ = _boilerplate()
     item = locate_item(
@@ -604,7 +610,7 @@ def cutmaster_import_fusion_comp(
     path: str,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
@@ -620,6 +626,7 @@ def cutmaster_import_fusion_comp(
     it live.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         path: Path to the .comp file.
     """
     _, project, _ = _boilerplate()
@@ -661,13 +668,14 @@ def cutmaster_export_fusion_comp(
     comp_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
     """Export a Fusion composition to a .comp file.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         path: Output file path.
         comp_index: 1-based composition index.
     """
@@ -694,13 +702,14 @@ def cutmaster_delete_fusion_comp(
     comp_name: str,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
     """Delete a Fusion composition by name. Destructive: the comp's nodes are lost.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         comp_name: Name of the composition to delete.
     """
     _, project, _ = _boilerplate()
@@ -728,7 +737,7 @@ def cutmaster_load_fusion_comp(
     comp_name: str,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
@@ -737,6 +746,7 @@ def cutmaster_load_fusion_comp(
     The reply names the comp that is now active and its 1-based index.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         comp_name: Name of the composition to load.
     """
     _, project, _ = _boilerplate()
@@ -762,13 +772,14 @@ def cutmaster_rename_fusion_comp(
     new_name: str,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
     """Rename a Fusion composition.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         old_name: Current composition name.
         new_name: New composition name.
     """
@@ -886,7 +897,7 @@ def cutmaster_fusion_add_tool(
     comp_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     name: str = "",
     timeline_item_id: str = "",
     timeline: str = "",
@@ -901,6 +912,7 @@ def cutmaster_fusion_add_tool(
     here, and values are never written under a lock.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         tool_type: Fusion tool ID (e.g. 'Blur', 'ColorCorrector', 'Transform',
                    'Background', 'TextPlus', 'Merge', 'MediaIn', 'MediaOut').
         comp_index: 1-based composition index.
@@ -922,13 +934,14 @@ def cutmaster_fusion_find_tool(
     comp_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
     """Find a tool in a Fusion composition by name.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         tool_name: Name of the tool to find.
     """
     _, project, _ = _boilerplate()
@@ -946,13 +959,14 @@ def cutmaster_fusion_delete_tool(
     comp_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
     """Delete a tool from a Fusion composition. Destructive; one undo step.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         tool_name: Name of the tool to delete.
     """
     _, project, _ = _boilerplate()
@@ -976,7 +990,7 @@ def cutmaster_fusion_connect(
     comp_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     output_name: str = "",
     timeline_item_id: str = "",
     timeline: str = "",
@@ -989,6 +1003,7 @@ def cutmaster_fusion_connect(
     None and connecting it silently disconnects.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         output_tool: Name of the tool providing output.
         input_tool: Name of the tool receiving input.
         input_name: Input id on the receiving tool (default 'Input').
@@ -1013,7 +1028,7 @@ def cutmaster_fusion_set_input(
     comp_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
@@ -1038,6 +1053,7 @@ def cutmaster_fusion_set_input(
     set.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         tool_name: Tool name.
         input_name: Input id (the ``ID`` column of the tool reference).
         value: Value as a string.
@@ -1060,7 +1076,7 @@ def cutmaster_fusion_get_input(
     comp_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
@@ -1070,6 +1086,7 @@ def cutmaster_fusion_get_input(
     exist is an error (Fusion would answer None).
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         tool_name: Tool name.
         input_name: Input id.
     """
@@ -1100,13 +1117,16 @@ def cutmaster_fusion_get_tool_list(
     comp_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
     """List all tools in a Fusion composition as ``{index, name, id}``.
 
     Every ``name`` works with ``cutmaster_fusion_find_tool``.
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
     """
     _, project, _ = _boilerplate()
     _, comp = comp_target(
@@ -1127,11 +1147,15 @@ def cutmaster_fusion_get_comp_info(
     comp_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
-    """Get information about a Fusion composition (frame range, current time)."""
+    """Get information about a Fusion composition (frame range, current time).
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+    """
     _, project, _ = _boilerplate()
     _, comp = comp_target(
         project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
@@ -1153,7 +1177,7 @@ def cutmaster_fusion_render(
     comp_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     wait: bool = True,
     timeline_item_id: str = "",
     timeline: str = "",
@@ -1168,6 +1192,7 @@ def cutmaster_fusion_render(
     ``cutmaster_fusion_get_input``.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         comp_index: 1-based composition index.
         wait: If True, wait for render to complete.
     """
@@ -1207,7 +1232,7 @@ def cutmaster_fusion_undo(
     comp_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
@@ -1215,6 +1240,9 @@ def cutmaster_fusion_undo(
 
     Every mutating tool here is already one undo step; use this only to group
     several calls, and close it with ``cutmaster_fusion_end_undo``.
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
     """
     _, project, _ = _boilerplate()
     item, comp = comp_target(
@@ -1232,11 +1260,15 @@ def cutmaster_fusion_end_undo(
     comp_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
-    """End an undo group started by ``cutmaster_fusion_undo``; safe with none open."""
+    """End an undo group started by ``cutmaster_fusion_undo``; safe with none open.
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+    """
     _, project, _ = _boilerplate()
     item, comp = comp_target(
         project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline

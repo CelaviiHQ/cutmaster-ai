@@ -187,17 +187,21 @@ def item_timeline():
 
 def test_resolve_item_by_tuple_bounds_and_negatives():
     t = item_timeline()
-    assert ad.resolve_item(t, ("video", 1, 1)).GetUniqueId() == "i1"
+    assert ad.resolve_item(t, ("video", 1, 1)).GetUniqueId() == "i0"
+    assert ad.resolve_item(t, ("video", 1, 2)).GetUniqueId() == "i1"
+    with pytest.raises(AddressNotFound, match=r"1-based.*timeline_item_id"):
+        ad.resolve_item(t, ("video", 1, 0))
     for bad in [
-        ("video", 1, 2),
+        ("video", 1, 3),
+        ("video", 1, 0),
         ("video", 1, -1),
-        ("video", 0, 0),
-        ("video", 2, 0),
-        ("audio", 2, 0),
+        ("video", 0, 1),
+        ("video", 2, 1),
+        ("audio", 2, 1),
     ]:
         with pytest.raises(AddressNotFound):
             ad.resolve_item(t, bad)
-    for bad in [("film", 1, 0), ("video", "1", 0), ("video", 1), 5, None]:
+    for bad in [("film", 1, 1), ("video", "1", 1), ("video", 1), 5, None]:
         with pytest.raises(InvalidAddress):
             ad.resolve_item(t, bad)
 

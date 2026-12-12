@@ -520,7 +520,7 @@ def cutmaster_apply_dctl_to_node(
     dctl_name: str,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     layer_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
@@ -539,6 +539,7 @@ def cutmaster_apply_dctl_to_node(
     plugin.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         node_index: 1-based node index on the clip's colour graph.
         dctl_name: DCTL filename (with or without ``.dctl``), or a relative path.
         track_type / track_index / item_index / layer_index: target clip

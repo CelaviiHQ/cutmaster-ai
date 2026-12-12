@@ -198,7 +198,8 @@
         "additionalProperties": false,
         "properties": {
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -458,7 +459,8 @@
             "default": null
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "layer_index": {
@@ -883,7 +885,8 @@
             "type": "string"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "layer_index": {
@@ -1049,7 +1052,7 @@
               }
             ],
             "default": null,
-            "description": "0-based indices of target items."
+            "description": "1-based item positions of the target items on the track."
           },
           "layer_index": {
             "default": 1,
@@ -1430,7 +1433,7 @@
               }
             ],
             "default": null,
-            "description": "0-based indices of items. Applies to all clips if omitted."
+            "description": "1-based item positions on the track. Applies to all clips if omitted."
           },
           "lut_path": {
             "description": "Path to the LUT file.",
@@ -1617,8 +1620,8 @@
             "type": "number"
           },
           "item_index": {
-            "default": 0,
-            "description": "0-based clip index (ignored when apply_to_all=True or\n``timeline_item_id`` is given).",
+            "default": 1,
+            "description": "1-based item position on the track (ignored when apply_to_all=True or\n``timeline_item_id`` is given).",
             "type": "integer"
           },
           "key_color": {
@@ -1923,7 +1926,7 @@
               }
             ],
             "default": null,
-            "description": "0-based item index. Leave unset to target the clip under the playhead."
+            "description": "1-based item position on the track. Leave unset to target the clip under the playhead."
           },
           "node": {
             "default": "auto",
@@ -2117,8 +2120,8 @@
             "type": "string"
           },
           "source_item_index": {
-            "default": 0,
-            "description": "0-based index of the source clip.",
+            "default": 1,
+            "description": "1-based item position of the source clip on the track.",
             "type": "integer"
           },
           "track_index": {
@@ -2174,8 +2177,8 @@
             "type": "string"
           },
           "source_item_index": {
-            "default": 0,
-            "description": "Source 0-based item index.",
+            "default": 1,
+            "description": "Source 1-based item position on the track (ignored with source_item_id).",
             "type": "integer"
           },
           "source_track_index": {
@@ -2216,7 +2219,7 @@
               }
             ],
             "default": null,
-            "description": "0-based indices of target items."
+            "description": "1-based item positions of the targets on the target track."
           },
           "target_track_index": {
             "default": 1,
@@ -2518,8 +2521,8 @@
         "additionalProperties": false,
         "properties": {
           "item_index": {
-            "default": 0,
-            "description": "0-based item index within the track (shifts when the track\nholds transitions; prefer ``timeline_item_id``).",
+            "default": 1,
+            "description": "1-based item position on the track (shifts when the track\nholds transitions; prefer ``timeline_item_id``).",
             "type": "integer"
           },
           "mode": {
@@ -3043,7 +3046,8 @@
             "type": "string"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -4201,7 +4205,8 @@
             "type": "integer"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "path": {
@@ -4837,7 +4842,8 @@
             "type": "integer"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "name": {
@@ -4905,8 +4911,8 @@
             "type": "integer"
           },
           "item_index": {
-            "default": 0,
-            "description": "0-based item index (or pass ``timeline_item_id``).",
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -4963,7 +4969,8 @@
             "type": "integer"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -5028,7 +5035,8 @@
             "type": "string"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "output_name": {
@@ -5097,7 +5105,8 @@
             "type": "integer"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -5160,7 +5169,8 @@
             "type": "integer"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -5215,7 +5225,8 @@
             "type": "integer"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -5277,7 +5288,8 @@
             "type": "integer"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -5336,7 +5348,8 @@
             "type": "string"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -5399,7 +5412,8 @@
             "type": "integer"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -5454,7 +5468,8 @@
             "type": "integer"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -5514,7 +5529,8 @@
             "type": "string"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "limit": {
@@ -5576,7 +5592,8 @@
             "type": "integer"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -5641,7 +5658,8 @@
             "type": "string"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -5710,7 +5728,8 @@
             "type": "integer"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -5797,7 +5816,8 @@
         "additionalProperties": false,
         "properties": {
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "node_index": {
@@ -6236,7 +6256,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Get the number of Fusion compositions on a timeline item.\n\nAddress the item by ``timeline_item_id`` (preferred), or by ``track_type`` /\n``track_index`` (1-based) / ``item_index`` (0-based).",
+      "description": "Get the number of Fusion compositions on a timeline item.\n\nAddress the item by ``timeline_item_id`` (preferred), or by ``track_type`` /\n``track_index`` (1-based) / ``item_index`` (1-based).",
       "name": "cutmaster_get_fusion_comp_count",
       "output_schema": {
         "properties": {
@@ -6254,7 +6274,8 @@
         "additionalProperties": false,
         "properties": {
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -6519,7 +6540,8 @@
             "default": null
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "layer_index": {
@@ -6641,7 +6663,8 @@
             "type": "boolean"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "layer_index": {
@@ -7437,7 +7460,8 @@
         "additionalProperties": false,
         "properties": {
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "path": {
@@ -9291,7 +9315,8 @@
             "type": "string"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "timeline": {
@@ -9537,7 +9562,7 @@
               }
             ],
             "default": null,
-            "description": "0-based item index. Leave unset to target the clip under the playhead."
+            "description": "1-based item position on the track. Leave unset to target the clip under the playhead."
           },
           "reference_path": {
             "description": "Path to the reference image (jpg, png, tif, webp; up to 20 MB).",
@@ -9999,8 +10024,8 @@
             "type": "boolean"
           },
           "item_index": {
-            "default": 0,
-            "description": "0-based item index.",
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "lut_path": {
@@ -10273,8 +10298,8 @@
         "additionalProperties": false,
         "properties": {
           "item_index": {
-            "default": 0,
-            "description": "0-based item index within the track (prefer ``timeline_item_id``).",
+            "default": 1,
+            "description": "1-based item position on the track (prefer ``timeline_item_id``).",
             "type": "integer"
           },
           "timeline_item_id": {
@@ -10521,7 +10546,8 @@
         "additionalProperties": false,
         "properties": {
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "new_name": {
@@ -10843,7 +10869,8 @@
         "additionalProperties": false,
         "properties": {
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "layer_index": {
@@ -11410,7 +11437,8 @@
         "additionalProperties": false,
         "properties": {
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "node_index": {
@@ -12378,7 +12406,8 @@
             "default": null
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "layer_index": {
@@ -12457,7 +12486,8 @@
             "default": null
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "layer_index": {
@@ -12540,7 +12570,8 @@
             "type": "boolean"
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "layer_index": {
@@ -12615,7 +12646,8 @@
             "default": null
           },
           "item_index": {
-            "default": 0,
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
             "type": "integer"
           },
           "label": {
@@ -13822,8 +13854,8 @@
             "type": "string"
           },
           "item_index": {
-            "default": 0,
-            "description": "0-based clip index (ignored when apply_to_all=True).",
+            "default": 1,
+            "description": "1-based item position on the track (ignored when apply_to_all=True).",
             "type": "integer"
           },
           "look_lut": {
@@ -13894,8 +13926,8 @@
         "additionalProperties": false,
         "properties": {
           "item_index": {
-            "default": 0,
-            "description": "0-based item index within the track (prefer ``timeline_item_id``).",
+            "default": 1,
+            "description": "1-based item position on the track (prefer ``timeline_item_id``).",
             "type": "integer"
           },
           "timeline_item_id": {
@@ -13993,8 +14025,8 @@
         "additionalProperties": false,
         "properties": {
           "item_index": {
-            "default": 0,
-            "description": "0-based item index within the track (prefer ``timeline_item_id``).",
+            "default": 1,
+            "description": "1-based item position on the track (prefer ``timeline_item_id``).",
             "type": "integer"
           },
           "timeline_item_id": {

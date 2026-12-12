@@ -8,10 +8,10 @@ Tool-facing, **both indexes are 1-based**: ``item_index=1`` is the first item on
 the track.  Unique ids are the stable address: on Resolve 21.1+ item lists can
 include transitions, so a position shifts when one is added.
 
-``_get_timeline_item`` is imported by other lanes (colour, Fusion, DCTL, clip
-AI) and keeps its original **0-based** ``item_index`` unless it is called with
-``one_based=True``.  A lane that moves its tools to the 1-based convention
-passes ``one_based=True`` and changes its default to 1.
+The colour, Fusion, DCTL, clip-AI, grade and intelligence tools are 1-based too: they
+address by position through ``addressing.resolve_item`` and refuse 0 with the same
+message (``addressing.item_index_below_one``).  The legacy ``_get_timeline_item`` is not
+tool-facing and keeps its **0-based** ``item_index`` unless called with ``one_based=True``.
 """
 
 import contextlib
@@ -72,13 +72,9 @@ def _pick_item(
         raise InvalidAddress(f"item_index must be a whole number, got {item_index!r}")
     first = 1 if one_based else 0
     if item_index < first:
-        hint = (
-            " item_index is 1-based (1 = the first item on the track); "
-            "pass timeline_item_id to address by id."
-            if one_based
-            else ""
-        )
-        raise _ItemIndexError(f"Item index {item_index} is below {first}.{hint}")
+        if one_based:
+            raise _ItemIndexError(addressing.item_index_below_one(item_index))
+        raise _ItemIndexError(f"Item index {item_index} is below {first}.")
     items = tl.GetItemListInTrack(track_type, track_index) or []
     if not items:
         raise _ItemIndexError(f"No items on {track_type} track {track_index}.")

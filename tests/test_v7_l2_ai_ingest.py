@@ -300,14 +300,14 @@ def ai(monkeypatch):
 def test_every_magic_mask_spelling_reaches_resolve_as_a_code(ai, spelling, code):
     ai["setup"]()
     clip_a = ai["items"][0]
-    clip_ai.cutmaster_create_magic_mask(item_index=0, mode=spelling)
+    clip_ai.cutmaster_create_magic_mask(item_index=1, mode=spelling)
     assert clip_a.calls == [("CreateMagicMask", code)]
 
 
 def test_magic_mask_false_is_the_operator_message_not_an_error(ai):
     ai["setup"]()
     ai["items"][0].mask = False
-    out = json.loads(clip_ai.cutmaster_create_magic_mask(item_index=0))
+    out = json.loads(clip_ai.cutmaster_create_magic_mask(item_index=1))
     assert out["created"] is False and out["needs_operator"] is True
     assert any("Magic Mask palette" in s for s in out["steps"])
     assert "Unable to load project" in out["message"]
@@ -316,13 +316,13 @@ def test_magic_mask_false_is_the_operator_message_not_an_error(ai):
 def test_magic_mask_resolve_text_is_passed_on(ai):
     ai["setup"]()
     ai["items"][0].mask = "Requires the Magic Mask Extras pack"
-    out = json.loads(clip_ai.cutmaster_create_magic_mask(item_index=0))
+    out = json.loads(clip_ai.cutmaster_create_magic_mask(item_index=1))
     assert out["created"] is False and "Extras pack" in out["resolve_said"]
 
 
 def test_item_index_at_a_transition_is_refused_with_the_reason(ai):
     ai["setup"]()
-    text = err(clip_ai.cutmaster_create_magic_mask, item_index=1)
+    text = err(clip_ai.cutmaster_create_magic_mask, item_index=2)
     assert "INVALID_ADDRESS" in text and "transition" in text and "not a clip" in text
     assert ai["items"][1].calls == []
 
@@ -339,14 +339,14 @@ def test_generator_by_id_is_refused_and_clip_by_id_works(ai):
 def test_stabilize_false_is_an_error_and_the_page_is_restored(ai):
     ai["setup"]()
     ai["items"][0].mask = False
-    assert "WRITE_NOT_APPLIED" in err(clip_ai.cutmaster_stabilize, item_index=0)
+    assert "WRITE_NOT_APPLIED" in err(clip_ai.cutmaster_stabilize, item_index=1)
     assert ai["resolve"].page == "edit"
 
 
 def test_regenerate_without_a_mask_says_what_to_do(ai):
     ai["setup"]()
     ai["items"][0].mask = False
-    out = json.loads(clip_ai.cutmaster_regenerate_magic_mask(item_index=0))
+    out = json.loads(clip_ai.cutmaster_regenerate_magic_mask(item_index=1))
     assert out["needs_operator"] is True
 
 
@@ -365,17 +365,17 @@ def test_smart_reframe_polls_to_complete_and_reports_changed_properties(ai):
 
 def test_smart_reframe_busy_failed_and_timeout(ai):
     ai["setup"]([{"JobStatus": "Analyzing"}])
-    assert err(clip_ai.cutmaster_smart_reframe, item_index=0).startswith("RESOLVE_BUSY")
+    assert err(clip_ai.cutmaster_smart_reframe, item_index=1).startswith("RESOLVE_BUSY")
     ai["setup"]([{"JobStatus": "Inactive"}, {"JobStatus": "Failed"}])
-    assert "WRITE_NOT_APPLIED" in err(clip_ai.cutmaster_smart_reframe, item_index=0)
+    assert "WRITE_NOT_APPLIED" in err(clip_ai.cutmaster_smart_reframe, item_index=1)
     ai["setup"]([{"JobStatus": "Inactive"}, {"JobStatus": "Initializing"}])
-    out = json.loads(clip_ai.cutmaster_smart_reframe(item_index=0, wait_seconds=0.1))
+    out = json.loads(clip_ai.cutmaster_smart_reframe(item_index=1, wait_seconds=0.1))
     assert out["done"] is False and out["status"]["JobStatus"] == "Initializing"
 
 
 def test_smart_reframe_below_21_1_1_blocks_and_is_final(ai):
     ai["setup"](None)
-    out = json.loads(clip_ai.cutmaster_smart_reframe(item_index=0))
+    out = json.loads(clip_ai.cutmaster_smart_reframe(item_index=1))
     assert out["state"] == "blocking-build" and out["done"] is True
 
 

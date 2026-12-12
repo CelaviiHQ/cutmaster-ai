@@ -79,7 +79,7 @@ def _decode_cursor(cursor: str | None) -> int:
 def cutmaster_fusion_boundary_report(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     comp_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
@@ -94,7 +94,7 @@ def cutmaster_fusion_boundary_report(
     Args:
         track_type: ``video`` (typical) / ``audio`` / ``subtitle``.
         track_index: 1-based track index.
-        item_index: 0-based item index (or pass ``timeline_item_id``).
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         comp_index: 1-based comp index (most items have 1).
     """
     _, project, _ = _boilerplate()
@@ -129,7 +129,7 @@ def cutmaster_fusion_boundary_report(
 def cutmaster_fusion_probe_comp(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     comp_index: int = 1,
     cursor: str = "",
     limit: int = 100,
@@ -143,6 +143,7 @@ def cutmaster_fusion_probe_comp(
     to continue.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         track_type / track_index / item_index / comp_index: target comp.
         cursor: opaque cursor from a prior call. Empty for first page.
         limit: max tools per page (1..500, default 100). Use larger pages
@@ -184,7 +185,7 @@ def cutmaster_fusion_probe_comp(
 def cutmaster_fusion_list_animated_inputs(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     comp_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
@@ -196,6 +197,9 @@ def cutmaster_fusion_list_animated_inputs(
     is not an image or mask input but has a connected output. A plain image link
     such as ``Blur.Input`` fed by ``MediaIn`` is not animation. Spline-driven
     inputs also list their ``keyframes``.
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
     """
     _, project, _ = _boilerplate()
     _, comp = comp_target(
@@ -245,7 +249,7 @@ def cutmaster_fusion_list_animated_inputs(
 def cutmaster_fusion_check_render_safe(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     comp_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
@@ -264,6 +268,9 @@ def cutmaster_fusion_check_render_safe(
     A title or generator comp has no ``MediaIn``; ``TextPlus`` or ``Background``
     counts as its source. This is structural only: an invalid value (misspelled
     FuID, missing font) still renders nothing, so confirm with a captured frame.
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
     """
     _, project, _ = _boilerplate()
     item, comp = comp_target(

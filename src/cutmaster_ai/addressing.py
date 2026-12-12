@@ -24,8 +24,9 @@ Timecode (F-041)
     ``timeline_drop_frame``
 
 Item indexes in ``(track_type, track_index, item_index)`` tuples are the
-position in ``GetItemListInTrack`` and are 0-based, matching the existing
-``timeline_edit._get_timeline_item`` this replaces; track indexes are 1-based.
+position in ``GetItemListInTrack`` and are **1-based** like every tool-facing
+index (``item_index=1`` is the first item on the track); ``0`` is refused with
+``item_index_below_one``'s message.  Track indexes are 1-based too.
 """
 
 from __future__ import annotations
@@ -414,12 +415,20 @@ def resolve_items(timeline, refs: Sequence[str], track_type: str | None = None) 
     return result
 
 
+def item_index_below_one(item_index) -> str:
+    """The refusal text for a tool-facing item index under 1 (the one message every tool uses)."""
+    return (
+        f"Item index {item_index} is below 1. item_index is 1-based "
+        "(1 = the first item on the track); pass timeline_item_id to address by id."
+    )
+
+
 def resolve_item(timeline, ref):
     """One timeline item by unique id or ``(track_type, track_index, item_index)``.
 
-    The tuple uses a 1-based track index and a 0-based item position (matching
-    ``timeline_edit._get_timeline_item``), with bounds checks and no negative
-    indexes.
+    The tuple uses a 1-based track index and a 1-based item position, with
+    bounds checks.  An item index below 1 is refused with
+    ``item_index_below_one``'s message.
     """
     if isinstance(ref, str):
         return resolve_items(timeline, [ref])[0]
@@ -441,15 +450,17 @@ def resolve_item(timeline, ref):
                 unresolved=[ref],
             )
         items = timeline.GetItemListInTrack(track_type, track_index) or []
-        if item_index < 0 or item_index >= len(items):
+        if item_index < 1:
+            raise AddressNotFound(item_index_below_one(item_index), unresolved=[ref])
+        if item_index > len(items):
             raise AddressNotFound(
-                f"item index {item_index} out of range (0..{len(items) - 1}) on "
+                f"item index {item_index} out of range (1..{len(items)}) on "
                 f"{track_type} track {track_index}"
                 if items
                 else f"no items on {track_type} track {track_index}",
                 unresolved=[ref],
             )
-        return items[item_index]
+        return items[item_index - 1]
     raise InvalidAddress(
         "item reference must be a unique id or a (track_type, track_index, item_index) tuple"
     )

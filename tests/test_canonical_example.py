@@ -94,7 +94,7 @@ def test_core_writes_and_reports_the_readback_record(world):
 
 def test_core_does_not_leave_a_different_timeline_current(world):
     resolve, project, _ = world
-    ex.rename_item_core(resolve, project, "tlB", ("video", 1, 0), "new")
+    ex.rename_item_core(resolve, project, "tlB", ("video", 1, 1), "new")
     assert project.current.GetUniqueId() == "tlA"
 
 
@@ -102,15 +102,15 @@ def test_a_write_resolve_acknowledged_but_did_not_apply_raises(world):
     resolve, project, item = world
     item._applies = False
     with pytest.raises(WriteNotApplied):
-        ex.rename_item_core(resolve, project, "tlB", ("video", 1, 0), "new")
+        ex.rename_item_core(resolve, project, "tlB", ("video", 1, 1), "new")
 
 
 def test_bad_arguments_raise_typed_errors(world):
     resolve, project, _ = world
     with pytest.raises(InvalidAddress):
-        ex.rename_item_core(resolve, project, "tlB", ("video", 1, 0), "   ")
+        ex.rename_item_core(resolve, project, "tlB", ("video", 1, 1), "   ")
     with pytest.raises(AddressNotFound):
-        ex.rename_item_core(resolve, project, "no-such-timeline", ("video", 1, 0), "x")
+        ex.rename_item_core(resolve, project, "no-such-timeline", ("video", 1, 1), "x")
 
 
 def test_tool_runs_through_the_mcp_client_and_returns_json_str(world, monkeypatch):

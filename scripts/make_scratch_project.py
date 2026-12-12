@@ -192,7 +192,7 @@ def import_into(pool, folder, paths: list[Path]) -> list:
     pool.SetCurrentFolder(folder)
     have = {c.GetName() for c in folder.GetClipList() or []}
     todo = [p for p in paths if p.name not in have]
-    return (pool.ImportMedia([{"FilePath": str(p)} for p in todo]) or []) if todo else []
+    return (pool.ImportMedia([str(p) for p in todo]) or []) if todo else []
 
 
 def clip_named(folder, name):

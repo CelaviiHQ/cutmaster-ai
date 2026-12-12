@@ -284,7 +284,7 @@ def cutmaster_quick_grade(
     grab_still: bool = False,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     node_index: int = 1,
     timeline_item_id: str = "",
 ) -> str:
@@ -309,7 +309,7 @@ def cutmaster_quick_grade(
         grab_still: Grab a still of the result to the gallery.
         track_type: Track type.
         track_index: 1-based track index.
-        item_index: 0-based item index.
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         node_index: 1-based node the LUT, CDL and label go to.
         timeline_item_id: Unique id of the clip (wins over the track/index).
     """
@@ -391,7 +391,7 @@ def cutmaster_batch_apply_lut(
         lut_path: Path to the LUT file.
         track_type: Track type.
         track_index: 1-based track index.
-        item_indices: 0-based indices of items. Applies to all clips if omitted.
+        item_indices: 1-based item positions on the track. Applies to all clips if omitted.
         node_index: 1-based node index to apply the LUT to.
         item_ids: Unique ids of items (used instead of the indices).
     """
@@ -433,7 +433,7 @@ def cutmaster_batch_apply_lut(
 @mcp.tool
 @safe_resolve_call
 def cutmaster_copy_grade_to_all(
-    source_item_index: int = 0,
+    source_item_index: int = 1,
     track_type: str = "video",
     track_index: int = 1,
     confirm: bool = False,
@@ -446,7 +446,7 @@ def cutmaster_copy_grade_to_all(
     gets a backup version ("pre-copy <time>"); items with no node graph are skipped.
 
     Args:
-        source_item_index: 0-based index of the source clip.
+        source_item_index: 1-based item position of the source clip on the track.
         track_type: Track type.
         track_index: 1-based track index.
         confirm: Must be True to write.
@@ -707,7 +707,7 @@ def cutmaster_setup_log_grade(
     apply_to_all: bool = False,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     set_color_management: bool = True,
     timeline_item_id: str = "",
     stay_on_color_page: bool = False,
@@ -768,7 +768,7 @@ def cutmaster_setup_log_grade(
         apply_to_all: True to apply to every clip on the track.
         track_type: Track type ('video').
         track_index: 1-based track index.
-        item_index: 0-based clip index (ignored when apply_to_all=True).
+        item_index: 1-based item position on the track (ignored when apply_to_all=True).
         set_color_management: Set project timeline + output color space to Rec.709-A
                   (read back and reported in `color_management`).
         timeline_item_id: Unique id of the clip (wins over the track/index).

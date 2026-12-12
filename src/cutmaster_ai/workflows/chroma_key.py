@@ -239,7 +239,7 @@ def cutmaster_chroma_key(
     apply_to_all: bool = False,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
 ) -> str:
@@ -278,7 +278,7 @@ def cutmaster_chroma_key(
             other non-clips are skipped).
         track_type: Track type.
         track_index: 1-based track index.
-        item_index: 0-based clip index (ignored when apply_to_all=True or
+        item_index: 1-based item position on the track (ignored when apply_to_all=True or
             ``timeline_item_id`` is given).
         timeline_item_id: Unique id of one timeline item (preferred).
         timeline: Timeline id or name; empty is the current timeline.

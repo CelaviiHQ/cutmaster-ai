@@ -1,0 +1,9 @@
+### Changed
+
+- **Breaking:** every tool that takes a timeline item position now counts from 1, like track and node indexes: `item_index=1` is the first item on the track (it was `0`), and `0` is refused with "Item index 0 is below 1. item_index is 1-based ...". The default moved from 0 to 1, so a call that relied on the default still hits the first item; a call that passed `item_index=N` now selects the item after the one it did before, and a call with `item_index=0` is refused. Address items with `timeline_item_id` (the `unique_id` from `cutmaster_list_timeline_items`) to be immune. Timeline-lane tools were already 1-based; this moves the rest:
+  - colour: `cutmaster_get_cdl`, `cutmaster_set_cdl`, `cutmaster_get_node_graph`, `cutmaster_add_node`, `cutmaster_set_node_label`, `cutmaster_set_node_enabled`, `cutmaster_set_lut`, `cutmaster_get_lut`, `cutmaster_set_node_cache_mode`, `cutmaster_reset_clip_grade`, `cutmaster_copy_grades` (`source_item_index`, `target_item_indices`), `cutmaster_apply_grade_from_drx` (`item_indices`);
+  - grade workflows: `cutmaster_quick_grade`, `cutmaster_setup_log_grade`, `cutmaster_batch_apply_lut` (`item_indices`), `cutmaster_copy_grade_to_all` (`source_item_index`);
+  - Fusion and DCTL: every `cutmaster_*fusion_comp*` and `cutmaster_fusion_*` item tool, `cutmaster_apply_dctl_to_node`, `cutmaster_chroma_key`;
+  - clip AI: `cutmaster_create_magic_mask`, `cutmaster_regenerate_magic_mask`, `cutmaster_smart_reframe`, `cutmaster_stabilize`;
+  - intelligence: `cutmaster_color_assist`, `cutmaster_match_to_reference` (`item_index`, unset still means the clip under the playhead).
+- `addressing.resolve_item((track_type, track_index, item_index))` takes a 1-based item index and refuses an index below 1 with the shared message; `cutmaster_list_timeline_items` rows already report a 1-based `index`, so an index read from it can be passed to any item tool.

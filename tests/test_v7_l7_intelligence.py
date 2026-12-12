@@ -285,7 +285,7 @@ def test_without_apply_nothing_is_written_and_no_playhead_is_needed(grade):
 def test_explicit_track_and_item_indexes_are_kept(grade):
     clips, tl = _three_clips(under=3)
     grade["install"](tl)
-    out = json.loads(color_assist.cutmaster_color_assist(apply=True, track_index=1, item_index=0))
+    out = json.loads(color_assist.cutmaster_color_assist(apply=True, track_index=1, item_index=1))
     assert out["target_item"]["id"] == "c1" and clips[0].set_calls
 
 

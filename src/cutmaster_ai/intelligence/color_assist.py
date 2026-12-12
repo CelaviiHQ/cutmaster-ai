@@ -150,7 +150,7 @@ def _target_item(tl, track_type: str, track_index: int | None, item_index: int |
             (
                 track_type,
                 1 if track_index is None else track_index,
-                0 if item_index is None else item_index,
+                1 if item_index is None else item_index,
             ),
         )
     item = tl.GetCurrentVideoItem() if api_has(tl, "GetCurrentVideoItem") else None
@@ -209,7 +209,7 @@ def cutmaster_color_assist(
                        tailored to each node's role rather than a single CDL.
         track_type: Track type of the target clip (only with track_index/item_index).
         track_index: 1-based track index. Leave unset to target the clip under the playhead.
-        item_index: 0-based item index. Leave unset to target the clip under the playhead.
+        item_index: 1-based item position on the track. Leave unset to target the clip under the playhead.
     """
     llm.require_gemini("AI color tools", KEY_FREE_HINT)
 
@@ -322,7 +322,7 @@ def cutmaster_match_to_reference(
         apply: If True, apply the suggested CDL values.
         track_type: Track type (only with track_index/item_index).
         track_index: 1-based track index. Leave unset to target the clip under the playhead.
-        item_index: 0-based item index. Leave unset to target the clip under the playhead.
+        item_index: 1-based item position on the track. Leave unset to target the clip under the playhead.
     """
     llm.require_gemini("AI color tools", KEY_FREE_HINT)
     ref_bytes, ref_mime = _load_reference(reference_path)

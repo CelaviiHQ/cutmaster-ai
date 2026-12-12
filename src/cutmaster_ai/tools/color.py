@@ -108,7 +108,7 @@ def _node_stack_layers(project) -> int:
         return 1
 
 
-def get_item(project, track_type="video", track_index=1, item_index=0, timeline_item_id=""):
+def get_item(project, track_type="video", track_index=1, item_index=1, timeline_item_id=""):
     """``(timeline, item)`` by unique id (wins when given) or ``(track, index)``.
 
     Item indexes shift on 21.1+ (transitions are listed); the id does not.
@@ -126,28 +126,28 @@ def is_gradeable(item, track_type=None) -> bool:
     return addressing.classify_item(item, track_type=track_type) == "clip"
 
 
-def pick_gradeable_item(project, track_type="video", track_index=1, item_index=0, item_id=""):
+def pick_gradeable_item(project, track_type="video", track_index=1, item_index=1, item_id=""):
     """``(timeline, item, note)``: the addressed item, or the first gradeable one by default.
 
-    An explicit id or non-zero index naming a title, generator or transition is an error
-    that names the item type.  The default (index 0) falls through to the first gradeable
-    item on the track and the note says which one was used.
+    An explicit id or an index other than the default (1) naming a title, generator or
+    transition is an error that names the item type.  The default (index 1) falls through to
+    the first gradeable item on the track and the note says which one was used.
     """
     tl, item = get_item(project, track_type, track_index, item_index, item_id)
     if is_gradeable(item, track_type):
         return tl, item, None
     kind = addressing.classify_item(item, track_type=track_type)
-    if item_id or item_index != 0:
+    if item_id or item_index != 1:
         raise InvalidAddress(
             f"The item is a {kind}; it has no node graph. Address a clip (video with media)."
         )
-    for pos, other in enumerate(tl.GetItemListInTrack(track_type, track_index) or []):
+    for pos, other in enumerate(tl.GetItemListInTrack(track_type, track_index) or [], 1):
         if is_gradeable(other, track_type):
             name = other.GetName() if api_has(other, "GetName") else ""
             return (
                 tl,
                 other,
-                f"item 0 is a {kind}; used the first gradeable item (index {pos}: {name})",
+                f"item 1 is a {kind}; used the first gradeable item (index {pos}: {name})",
             )
     raise InvalidAddress(f"No gradeable clip on {track_type} track {track_index}.")
 
@@ -418,7 +418,7 @@ def set_cdl_checked(item, node_index, slope, offset, power, saturation=1.0) -> d
 def cutmaster_get_cdl(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     node_index: int = 1,
     timeline_item_id: str = "",
 ) -> str:
@@ -430,6 +430,7 @@ def cutmaster_get_cdl(
     Before 21.2 a CDL can be written but not read.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         node_index: 1-based node index.
         timeline_item_id: Unique id of the item (wins over the track/index).
     """
@@ -461,7 +462,7 @@ def cutmaster_get_cdl(
 def cutmaster_set_cdl(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     slope_r: float = 1.0,
     slope_g: float = 1.0,
     slope_b: float = 1.0,
@@ -484,6 +485,7 @@ def cutmaster_set_cdl(
     the grade on a rendered frame when it matters.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         slope_r/g/b: Slope (gain) for each channel.
         offset_r/g/b: Offset for each channel.
         power_r/g/b: Power (gamma) for each channel.
@@ -516,7 +518,7 @@ def cutmaster_set_cdl(
 def cutmaster_get_node_graph(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     clip_level: bool | None = None,
     layer_index: int = 1,
     timeline_graph: bool = False,
@@ -531,6 +533,7 @@ def cutmaster_get_node_graph(
     under-report nodes that hold only an OFX plugin, so neither proves a node exists.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         layer_index: 1-based node-stack layer (1..nodeStackLayers).
         timeline_graph: Read the timeline's graph instead of an item's.
         timeline_item_id: Unique id of the item (wins over the track/index).
@@ -564,7 +567,7 @@ def cutmaster_get_node_graph(
 def cutmaster_add_node(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     clip_level: bool | None = None,
     layer_index: int = 1,
     timeline_graph: bool = False,
@@ -576,6 +579,9 @@ def cutmaster_add_node(
     release and raises that error (deprecated, to be removed). Use
     ``cutmaster_apply_grade_from_drx`` with a node-structure .drx, or
     ``cutmaster_setup_log_grade`` for the six-node log tree.
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
     """
     resolve, project, _ = _boilerplate()
     graph, _, _ = _graph_target(
@@ -603,7 +609,7 @@ def cutmaster_set_node_label(
     label: str,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     clip_level: bool | None = None,
     layer_index: int = 1,
     timeline_graph: bool = False,
@@ -614,6 +620,7 @@ def cutmaster_set_node_label(
     Labels are cleared by ``ResetAllGrades``. Returns ``{requested, readback, verified}``.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         node_index: 1-based node index.
         label: Label text.
     """
@@ -648,7 +655,7 @@ def cutmaster_set_node_enabled(
     enabled: bool,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     clip_level: bool | None = None,
     layer_index: int = 1,
     timeline_graph: bool = False,
@@ -660,6 +667,7 @@ def cutmaster_set_node_enabled(
     is no getter, so ``verified`` is null and the only proof is a rendered frame.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         node_index: 1-based node index.
         enabled: True to enable, False to disable.
     """
@@ -700,7 +708,7 @@ def cutmaster_set_lut(
     lut_path: str,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     clip_level: bool | None = None,
     layer_index: int = 1,
     timeline_graph: bool = False,
@@ -714,6 +722,7 @@ def cutmaster_set_lut(
     Resolve reports. The target is the clip's own graph unless ``timeline_graph`` is set.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         node_index: 1-based node index.
         lut_path: Path to the LUT (.cube, .3dl, ...): absolute, or relative to the master LUT folder.
     """
@@ -747,7 +756,7 @@ def cutmaster_get_lut(
     node_index: int,
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     clip_level: bool | None = None,
     layer_index: int = 1,
     timeline_graph: bool = False,
@@ -756,6 +765,7 @@ def cutmaster_get_lut(
     """Get the LUT applied to a node: Resolve's master-relative path and, when found, the file.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         node_index: 1-based node index.
     """
     _, project, _ = _boilerplate()
@@ -788,7 +798,7 @@ def cutmaster_set_node_cache_mode(
     mode: str = "Smart",
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     clip_level: bool | None = None,
     layer_index: int = 1,
     timeline_graph: bool = False,
@@ -797,6 +807,7 @@ def cutmaster_set_node_cache_mode(
     """Set the cache mode on a color node and read it back.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         node_index: 1-based node index.
         mode: 'None' (CACHE_DISABLED), 'Smart' (CACHE_AUTO_ENABLED) or 'On' (CACHE_ENABLED);
             'disabled', 'auto' and 'enabled' are accepted too.
@@ -925,7 +936,7 @@ def _confirm_text(source, targets) -> str:
 def cutmaster_copy_grades(
     source_track_type: str = "video",
     source_track_index: int = 1,
-    source_item_index: int = 0,
+    source_item_index: int = 1,
     target_item_indices: list[int] | None = None,
     target_track_type: str = "video",
     target_track_index: int = 1,
@@ -944,8 +955,8 @@ def cutmaster_copy_grades(
     Args:
         source_track_type: Source track type.
         source_track_index: Source 1-based track index.
-        source_item_index: Source 0-based item index.
-        target_item_indices: 0-based indices of target items.
+        source_item_index: Source 1-based item position on the track (ignored with source_item_id).
+        target_item_indices: 1-based item positions of the targets on the target track.
         target_track_type: Target track type.
         target_track_index: Target 1-based track index.
         confirm: Must be True to write.
@@ -1215,7 +1226,7 @@ def cutmaster_apply_grade_from_drx(
         grade_mode: 0 no keyframes, 1 source timecode aligned, 2 start frames aligned.
         track_type: Track type of the targets.
         track_index: 1-based track index.
-        item_indices: 0-based indices of target items.
+        item_indices: 1-based item positions of the target items on the track.
         grade_index: Deprecated alias of grade_mode (it was never an index in the file).
         item_ids: Unique ids of target items (used instead of the indices).
         target: 'item', 'timeline', 'group_pre' or 'group_post'.
@@ -1332,7 +1343,7 @@ def cutmaster_apply_grade_from_drx(
 def cutmaster_reset_clip_grade(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     layer_index: int = 1,
     timeline_item_id: str = "",
     restore_labels: bool = False,
@@ -1349,6 +1360,7 @@ def cutmaster_reset_clip_grade(
     labels are set back and read back.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         layer_index: 1-based node-stack layer (1..nodeStackLayers).
         timeline_item_id: Unique id of the item (wins over the track/index).
         restore_labels: Re-apply the labels that the reset cleared.
