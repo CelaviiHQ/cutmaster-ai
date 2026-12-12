@@ -22,8 +22,8 @@ Error codes (on ``InvalidClipInfo.code``): ``EMPTY_BATCH``, ``INVALID_ROW``,
 ``MISSING_MEDIA_POOL_ITEM``, ``UNKNOWN_KEY``, ``INVALID_TRACK_INDEX``,
 ``TRACK_INDEX_OUT_OF_RANGE``, ``TRACK_LOCKED``, ``INVALID_MEDIA_TYPE``,
 ``INVALID_FRAME``, ``INVALID_RANGE``, ``RECORD_FRAME_BEFORE_START``,
-``OVERLAP``, ``SUBTITLE_REFUSED``, ``RANGE_UNSUPPORTED_ON_BUILD``,
-``CLIP_NOT_IN_CURRENT_FOLDER``.
+``OVERLAP``, ``SUBTITLE_REFUSED``, ``RANGE_UNSUPPORTED_ON_BUILD``.  ``CLIP_NOT_IN_CURRENT_FOLDER`` is a warning, not an error:
+CreateTimelineFromClips accepted clips from any bin on 21.2.1.7.
 """
 
 from __future__ import annotations
@@ -278,7 +278,7 @@ def validate_clip_infos(
                             n,
                             "OVERLAP",
                             f"overlaps row {other} on {_TYPE_NAMES[t]} track {track} "
-                            f"([{lo}, {hi}) vs [{span[0]}, {span[1]})); the later clip is dropped silently",
+                            f"([{lo}, {hi}) vs [{span[0]}, {span[1]})); Resolve trims the later clip to the part that does not overlap",
                         )
                 occupied[(t, track)].append(span)
 
@@ -322,11 +322,13 @@ def validate_clip_infos(
             except Exception:
                 mid = None
             if mid is not None and mid not in folder_ids:
-                raise _fail(
-                    n,
-                    "CLIP_NOT_IN_CURRENT_FOLDER",
-                    "CreateTimelineFromClips reads clips from the current media-pool folder; "
-                    "set the current folder to the clips' bin first (context.restoring_folder)",
+                # Research said CreateTimelineFromClips reads the *current* bin and returns None
+                # for clips elsewhere.  Measured on 21.2.1.7 (L0-G-005 follow-up): it builds the
+                # timeline from clips in any bin, whatever the current folder is, so this is a
+                # warning for builds that were not re-measured, not an error.
+                warn.append(
+                    f"row {n}: the clip is not in the current media-pool folder; "
+                    "CreateTimelineFromClips accepted that on 21.2.1.7"
                 )
         out.append(row)
     return out

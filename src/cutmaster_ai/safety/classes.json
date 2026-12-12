@@ -1128,12 +1128,12 @@
     "snapshot": "none"
   },
   "cutmaster_import_fusion_comp": {
-    "class": "write",
+    "class": "destructive",
     "code_exec": false,
     "confirm": false,
-    "destructive": false,
+    "destructive": true,
     "open_world": false,
-    "snapshot": "none"
+    "snapshot": "timeline"
   },
   "cutmaster_import_layout_preset": {
     "class": "write",

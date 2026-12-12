@@ -10,3 +10,4 @@
 - `cutmaster_insert_audio_at_playhead`: `start_offset` and `duration` are samples, not frames. It switches to the Fairlight page for the call and restores the page, and verifies by counting audio items.
 - `cutmaster_get_audio_track_info`: audio cross-fades are no longer counted in `clip_count` (new `transition_count`); adds `sub_type`, `voice_isolation` and `include_items`.
 - `cutmaster_get_fairlight_presets` accepts the empty dict Resolve 21.2.1.7 returns and says so.
+- `cutmaster_voice_isolation` with `enabled=False` and an `amount` no longer raises on a correct write: Resolve does not store an amount for a disabled track (it reads back 0), so only `isEnabled` is verified and the result carries a note.

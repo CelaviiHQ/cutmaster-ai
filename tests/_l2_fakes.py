@@ -150,6 +150,7 @@ class FPool:
         self.current = root
         self.fail_add = False
         self.lie_delete = False
+        self.refuse: set = set()  # base names Resolve will not import (an unreadable file)
         self.refresh_result = False
         self.calls: list = []
         self.import_forms: list = []
@@ -170,13 +171,18 @@ class FPool:
         if self.fail_add:
             return None
         self._n += 1
-        return parent.add(FFolder(name, uid=f"new-{self._n}-{name}"))
+        new = parent.add(FFolder(name, uid=f"new-{self._n}-{name}"))
+        self.current = new  # measured 21.2.1.7: AddSubFolder makes the new bin current
+        return new
 
     def DeleteFolders(self, folders):
         self.calls.append(("DeleteFolders", folders))
         if not self.lie_delete:
             for f in folders:
                 f.parent.subs.remove(f)
+        if folders:
+            # measured 21.2.1.7: DeleteFolders makes the deleted bin's parent current
+            self.current = folders[-1].parent
         return True
 
     def MoveFolders(self, folders, target):
@@ -218,6 +224,8 @@ class FPool:
         items = []
         for entry in arg:
             path = entry["FilePath"] if isinstance(entry, dict) else entry
+            if os.path.basename(path) in self.refuse:
+                continue
             self._n += 1
             clip = FClip(f"imp-{self._n}", os.path.basename(path), path=path)
             self.current.put(clip)

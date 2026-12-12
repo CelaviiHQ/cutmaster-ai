@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from ..core.director import CutSegment
 from ..media.frame_math import _source_fps, _timeline_fps, _timeline_start_frame
-from .source_mapper import _item_clip_speed, item_source_in_frame
+from .source_mapper import _item_clip_speed, item_source_in_frame, source_span_frames
 
 
 class ResolvedCutSegment(BaseModel):
@@ -134,7 +134,17 @@ def resolve_segments(
                     "source in-point unreadable (not a media-backed item)"
                 )
                 continue
-            readable.append((item, mp_item, tl_in, tl_out, in_frame))
+            speed = _item_clip_speed(item, mp_item)
+            if speed <= 0:
+                # A freeze reads 0%, a reverse is negative, and a nested timeline item reads
+                # 0% too (measured on 21.2.1.7): none is a forward source range.
+                skip_warnings.append(
+                    f"skipped item '{item.GetName()}' at [{item.GetStart()}, {item.GetEnd()}] — "
+                    f"speed reads {speed * 100:g}% (freeze, reverse or nested timeline); "
+                    "it cannot be cut as a source range"
+                )
+                continue
+            readable.append((item, mp_item, tl_in, tl_out, in_frame, speed))
         if not readable:
             extra = f" ({'; '.join(skip_warnings)})" if skip_warnings else ""
             raise ValueError(
@@ -143,11 +153,9 @@ def resolve_segments(
             )
 
         part_total = len(readable)
-        for i, (item, mp_item, tl_in, tl_out, left_offset) in enumerate(readable):
+        for i, (item, mp_item, tl_in, tl_out, left_offset, speed) in enumerate(readable):
             offset_in_item = tl_in - item.GetStart()  # timeline-frames
             duration = tl_out - tl_in  # timeline-frames
-            speed = _item_clip_speed(item, mp_item)
-
             # Source-vs-timeline fps: AppendToTimeline wants startFrame/endFrame
             # in source-media frames. A 30 fps clip on a 24 fps timeline needs
             # its timeline-frame offsets scaled by source_fps / tl_fps, else
@@ -157,7 +165,13 @@ def resolve_segments(
             fps_ratio = (src_fps / fps) if fps > 0 else 1.0
 
             src_in = left_offset + int(round(offset_in_item * fps_ratio * speed))
-            src_out = left_offset + int(round((offset_in_item + duration) * fps_ratio * speed))
+            if speed == 1.0:
+                # Resolve floors a ranged append's duration when the media rate differs from
+                # the timeline's (floor(N * tl_fps / src_fps), measured live), so the range is
+                # sized to land on ``duration`` exactly, not on the nearest source frame.
+                src_out = src_in + source_span_frames(duration, src_fps, fps)
+            else:
+                src_out = left_offset + int(round((offset_in_item + duration) * fps_ratio * speed))
 
             piece_start_s = (tl_in - tl_start) / fps
             piece_end_s = (tl_out - tl_start) / fps

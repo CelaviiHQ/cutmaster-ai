@@ -31,7 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _resolve_conn import _MAC_API as _API_DEFAULT  # noqa: E402
-from _resolve_conn import PROBE_DIR, SURFACES_DIR, connect, safe  # noqa: E402
+from _resolve_conn import PROBE_DIR, SCRATCH_PROJECT, SURFACES_DIR, connect, safe  # noqa: E402
 
 CONST_PREFIXES = (
     "EXPORT_",
@@ -131,10 +131,67 @@ def truth_table(objs: dict) -> dict:
     return table
 
 
+def scratch_objects(resolve, project, objs: dict, cap: dict) -> list:
+    """Reach the classes that need something to exist: a colour group (and its two graphs) and an
+    ``Effect``. Only in ``CutMaster-v7-Test``; everything made here is removed at the end of
+    :func:`capture` through the returned cleanup list.
+    """
+    cleanup: list = []
+    pool = project.GetMediaPool()
+    if "ColorGroup" not in objs:
+        group = project.AddColorGroup("L0-G001")
+        if group:
+            objs["ColorGroup"] = group
+            cleanup.append(lambda group=group: project.DeleteColorGroup(group))
+    group = objs.get("ColorGroup")
+    if group:
+        for which in ("GetPreClipNodeGraph", "GetPostClipNodeGraph"):
+            fn = getattr(group, which, None)
+            g = fn() if callable(fn) else None
+            cap["notes"][f"ColorGroup.{which}"] = (
+                f"{type(g).__name__}: {len(names(g))} names" if g else repr(g)
+            )
+            if g and objs.get("Graph") is not None:
+                cap["notes"][f"ColorGroup.{which}_names_equal_Graph"] = names(g) == names(
+                    objs["Graph"]
+                )
+    red = next(
+        (
+            c
+            for f in [pool.GetRootFolder(), *(pool.GetRootFolder().GetSubFolderList() or [])]
+            for c in f.GetClipList() or []
+            if c.GetName() == "red_24.mov"
+        ),
+        None,
+    )
+    if red and "Effect" not in objs:
+        tl = pool.CreateTimelineFromClips("L0-G001-tmp", [{"mediaPoolItem": red}])
+        if tl:
+            cleanup.append(lambda tl=tl: pool.DeleteTimelines([tl]))
+            project.SetCurrentTimeline(tl)
+            item = (tl.GetItemListInTrack("video", 1) or [None])[0]
+            listed = resolve.GetEffectsList() or []
+            cap["notes"]["effects_listed"] = len(listed)
+            for category in ("fusion", "ofx", "audio"):
+                pick = next((e for e in listed if e.get("category") == category), None)
+                if pick and item:
+                    eff = item.AddEffect(category, pick["id"])
+                    cap["notes"][f"AddEffect({category})"] = (
+                        type(eff).__name__ if eff else repr(eff),
+                        pick.get("name"),
+                    )
+                    if eff and "Effect" not in objs:
+                        objs["Effect"] = eff
+                        cleanup.append(lambda item=item, eff=eff: item.DeleteEffects([eff]))
+                    break
+    return cleanup
+
+
 def capture(resolve) -> tuple[dict, dict]:
     """Return (full capture, objects walked)."""
     cap: dict = {"classes": {}, "not_callable": {}, "notes": {}}
     objs: dict = {}
+    temp: list = []
     cap["constants_before_pool"] = constants(resolve)
 
     cap["version_list"] = safe(resolve.GetVersion)
@@ -198,6 +255,8 @@ def capture(resolve) -> tuple[dict, dict]:
                     g = fn()
                     if g and "Graph" not in objs:
                         objs["Graph"] = g
+        if project.GetName() == SCRATCH_PROJECT:
+            temp = scratch_objects(resolve, project, objs, cap)
         effects = (
             safe(resolve.GetEffectsList)
             if callable(getattr(resolve, "GetEffectsList", None))
@@ -252,6 +311,8 @@ def capture(resolve) -> tuple[dict, dict]:
         - set(objs)
     )
     cap["truth_table"] = truth_table(objs)
+    for undo in reversed(temp):
+        safe(undo)
     cap["fusion_dir_incomplete"] = (
         True  # Fusion Tool/Composition dir() omits real methods; not walked.
     )
@@ -374,8 +435,17 @@ def main() -> int:
         print(json.dumps(python_matrix(), indent=2))
         return 0
 
-    resolve = connect()
-    cap, _ = capture(resolve)
+    from cutmaster_ai.resolve_gate import hold
+
+    with hold("probe:G-001", timeout=900, deadline=300):
+        resolve = connect()
+        project = resolve.GetProjectManager().GetCurrentProject()
+        start_tl = project.GetCurrentTimeline() if project else None
+        try:
+            cap, _ = capture(resolve)
+        finally:
+            if start_tl:
+                safe(project.SetCurrentTimeline, start_tl)
     scope = out_of_scope(cap["classes"])
     surface = surface_file(cap, scope)
     summary = {

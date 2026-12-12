@@ -83,6 +83,31 @@ def test_set_settings_stringifies_numbers():
     assert o.calls == [("SetSettings", {"timelineResolutionWidth": "3840"})]
 
 
+def test_set_settings_sends_numbers_where_resolve_reports_numbers():
+    """Measured 21.2.1.7: ``superScale`` is an int and ``timelineFrameRate`` a float; a string
+    for either is refused (``SetSettings({"superScale": "2"})`` is False)."""
+
+    class Typed(Canon):
+        def GetSettings(self):
+            return {"superScale": 1, "timelineFrameRate": 23.976, "timelineResolutionWidth": "1920"}
+
+    o = Typed()
+    assert compat.set_settings(
+        o, {"superScale": "2", "timelineFrameRate": "25", "timelineResolutionWidth": 1280}
+    )
+    assert o.calls == [
+        (
+            "SetSettings",
+            {"superScale": 2, "timelineFrameRate": 25.0, "timelineResolutionWidth": "1280"},
+        )
+    ]
+    assert isinstance(o.calls[0][1]["superScale"], int)
+    with pytest.raises(InvalidAddress, match="not a number"):
+        compat.set_settings(Typed(), {"superScale": "two"})
+    with pytest.raises(InvalidAddress):
+        compat.set_settings(Typed(), {"superScale": True})
+
+
 def test_set_settings_fallback_stops_at_first_false_and_names_key():
     o = Legacy()
     r = compat.set_settings(o, {"ok": "1", "bad": "2", "never": "3"})
@@ -190,15 +215,20 @@ def test_import_media_and_storage_forms():
 
     p = Pool()
     assert compat.import_media(p, ["/a.mov"]) == ["clip"]
-    assert p.arg == [{"FilePath": "/a.mov"}]
+    assert p.arg == ["/a.mov"]  # string list first: the dict form returns None live (21.2.1.7)
 
-    class OldPool:
+    class DictOnlyPool:
         def ImportMedia(self, arg):
-            if arg and isinstance(arg[0], dict):
+            if arg and isinstance(arg[0], str):
                 return None
-            return ["old"]
+            return ["new"]
 
-    assert compat.import_media(OldPool(), ["/a.mov"]) == ["old"]
+    assert compat.import_media(DictOnlyPool(), ["/a.mov"]) == ["new"]
+
+    seq = {"FilePath": "/s/seq_%03d.png", "StartIndex": 1, "EndIndex": 24}
+    p = Pool()
+    compat.import_media(p, [seq, "/b.mov"])
+    assert p.arg == [seq, {"FilePath": "/b.mov"}]  # a dict entry is passed through
 
     class Storage:
         def AddItemListToMediaPool(self, arg):
@@ -207,7 +237,7 @@ def test_import_media_and_storage_forms():
 
     s = Storage()
     compat.add_item_list_to_media_pool(s, ["/a"])
-    assert s.arg == [{"media": "/a"}]
+    assert s.arg == [{"media": "/a"}]  # both forms work live; dict stays first
 
 
 def test_append_and_create_convert_to_canonical_dicts():

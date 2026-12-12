@@ -265,6 +265,9 @@ class FakeFusionItem:
         return comp
 
     def ImportFusionComp(self, path):
+        if getattr(self, "import_replaces_active", False) and self.comps:
+            # Measured on 21.2.1.7: the file replaces the active comp, nothing is added.
+            return next(iter(self.comps.values()))
         comp = FakeComp()
         self.comps[f"Imported {len(self.comps) + 1}"] = comp
         return comp
@@ -275,6 +278,8 @@ class FakeFusionItem:
         return True
 
     def DeleteFusionCompByName(self, name):
+        if getattr(self, "active", None) == name:
+            return False  # Measured on 21.2.1.7: the active comp cannot be deleted
         return self.comps.pop(name, None) is not None
 
     def LoadFusionCompByName(self, name):

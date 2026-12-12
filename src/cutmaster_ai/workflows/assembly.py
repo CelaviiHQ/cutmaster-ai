@@ -41,6 +41,26 @@ def _clip_frames(clip) -> int | None:
     return n if n > 0 else None
 
 
+def _without_timelines(clips, notes: list[str]) -> list:
+    """A bin's clips minus the pool items that are timelines.
+
+    Resolve stores a new timeline's pool item in the media pool's current folder, and
+    ``CreateTimelineFromClips`` needs the clips' bin to be that folder, so bins that
+    were assembled from earlier hold their timelines (measured on 21.2.1.7).  Taking
+    those as footage would nest every earlier timeline.
+    """
+    kept, skipped = [], 0
+    for c in clips:
+        ptype = compat.get_clip_property(c, "Type")
+        if isinstance(ptype, str) and ptype.strip().lower() == "timeline":
+            skipped += 1
+        else:
+            kept.append(c)
+    if skipped:
+        notes.append(f"skipped {skipped} timeline pool item(s) in the bin; they are not footage")
+    return kept
+
+
 def _new_timeline(project, mp, name: str):
     if name in _existing_names(project):
         raise InvalidAddress(f"a timeline named {name!r} already exists; choose another name")
@@ -93,6 +113,7 @@ def cutmaster_quick_assembly(
         raise InvalidAddress(f"a timeline named {timeline_name!r} already exists")
 
     not_found: list[str] = []
+    folder_notes: list[str] = []
     if clip_names:
         clips = []
         for ref in clip_names:
@@ -112,7 +133,7 @@ def cutmaster_quick_assembly(
             if bin_path
             else (mp.GetCurrentFolder() or mp.GetRootFolder())
         )
-        clips = list(folder.GetClipList() or [])
+        clips = _without_timelines(list(folder.GetClipList() or []), folder_notes)
     if not clips:
         return json.dumps(
             {"timeline": timeline_name, "created": False, "reason": "no clips to add"}, indent=2
@@ -129,7 +150,7 @@ def cutmaster_quick_assembly(
             row["endFrame"] = frames  # exclusive
         rows.append(row)
 
-    warnings: list[str] = []
+    warnings: list[str] = list(folder_notes)
     guard = contextlib.nullcontext() if make_current else context.restoring_timeline(project)
     with guard:
         tl = _new_timeline(project, mp, timeline_name)
@@ -175,6 +196,8 @@ def cutmaster_assembly_from_bin(
        are stereo)
     3. Names the newly added tracks (all tracks with ``rename_tracks``)
 
+    Timeline pool items in the bin are skipped (Resolve files a new timeline in the
+    current bin, so a bin that was assembled from holds them).
     ``CreateTimelineFromClips`` has no track or media-type field, so every clip lands
     where Resolve puts it and the extra tracks are empty.  The caller's current
     timeline is restored unless ``make_current``.
@@ -198,11 +221,12 @@ def cutmaster_assembly_from_bin(
     if timeline_name in _existing_names(project):
         raise InvalidAddress(f"a timeline named {timeline_name!r} already exists")
     folder = addressing.resolve_bin(mp, bin_path)
-    clips = list(folder.GetClipList() or [])
+    folder_notes: list[str] = []
+    clips = _without_timelines(list(folder.GetClipList() or []), folder_notes)
     if not clips:
         raise AddressNotFound(f"No clips in bin '{bin_path}'.", unresolved=[bin_path])
 
-    warnings: list[str] = []
+    warnings: list[str] = list(folder_notes)
     rows = clipinfo.validate_clip_infos(
         None,
         [{"mediaPoolItem": c} for c in clips],

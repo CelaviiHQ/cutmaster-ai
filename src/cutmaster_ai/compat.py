@@ -118,8 +118,33 @@ def get_setting(obj, name: str):
     return res if called else None
 
 
+def _native(key: str, value: Any, current: Any) -> Any:
+    """``value`` in the type Resolve reports for ``key`` (measured on 21.2.1.7, L0-G-013).
+
+    ``GetSettings()`` returns every setting as a string except ``superScale`` (an ``int``) and
+    ``timelineFrameRate`` (a ``float``), and ``SetSettings`` refuses the wrong type for those two
+    (``{"superScale": "2"}`` and ``{"superScale": 2.5}`` come back ``False``; ``{"superScale": 2}``
+    and ``{"timelineFrameRate": 25.0}`` take).  A numeric string or a number is converted to the
+    reported type; a setting whose current value is unknown, or a string, is sent as a string.
+    """
+    if isinstance(current, bool) or not isinstance(current, int | float):
+        return _stringify(key, value)
+    if isinstance(value, bool) or not isinstance(value, str | int | float):
+        raise InvalidAddress(f"setting {key!r}: value must be a number, got {type(value).__name__}")
+    try:
+        number = float(value)
+    except ValueError:
+        raise InvalidAddress(f"setting {key!r} is numeric; {value!r} is not a number") from None
+    if isinstance(current, int):
+        return int(number) if number.is_integer() else number
+    return number
+
+
 def set_settings(obj, mapping: Mapping[str, Any]) -> WriteResult:
-    """Apply settings.  Values are stringified (an int is refused where ``"3840"`` works).
+    """Apply settings.  Values go in the type Resolve reports for each key (see :func:`_native`).
+
+    Most settings are strings, so a number is stringified (an int is refused where ``"3840"``
+    works); ``superScale`` and ``timelineFrameRate`` are numbers and are sent as numbers.
 
     Canonical: ``SetSettings({...})``.  Fallback: one ``SetSetting(k, v)`` per
     key, stopping at the first False and naming it.
@@ -127,7 +152,8 @@ def set_settings(obj, mapping: Mapping[str, Any]) -> WriteResult:
     if not mapping:
         raise InvalidAddress("set_settings needs at least one setting")
     _check_settings_names(mapping)
-    values = {k: _stringify(k, v) for k, v in mapping.items()}
+    current = get_settings(obj)
+    values = {k: _native(k, v, current.get(k)) for k, v in mapping.items()}
     called, res = _try(obj, "SetSettings", values)
     if called and res is not None:
         return WriteResult(bool(res), None if res else next(iter(values)), "canonical")
@@ -195,13 +221,22 @@ def set_properties(item, mapping: Mapping[str, Any]) -> WriteResult:
 def get_clip_property(mpi, name: str | None = None, skip_empty: bool = False):
     """``GetClipProperty()`` then index; ``name=None`` returns the whole dict.
 
-    ``skip_empty`` drops empty values client-side (identical to 21.2.1's native
-    ``skipEmpty`` option, whose exact argument position is not yet measured
-    live).  Falls back to ``GetClipProperty(name)`` when the whole-dict form
-    yields nothing.
+    ``skip_empty`` asks Resolve for ``GetClipProperty(None, {"skipEmpty": True})``, which
+    returns only the non-empty properties (measured on 21.2.1.7: 41 of 263, equal to
+    filtering the full dict client-side; the dict as the only argument returns ``None``), and
+    filters client-side as well, so a build that ignores the option gives the same answer.
+    Falls back to ``GetClipProperty(name)`` when the whole-dict form yields nothing.
     """
-    called, res = _try(mpi, "GetClipProperty")
-    if called and isinstance(res, dict):
+    res = None
+    if skip_empty:
+        called, res = _try(mpi, "GetClipProperty", None, {"skipEmpty": True})
+        if not (called and isinstance(res, dict)):
+            res = None
+    if res is None:
+        called, res = _try(mpi, "GetClipProperty")
+        if not (called and isinstance(res, dict)):
+            res = None
+    if res is not None:
         if skip_empty:
             res = {k: v for k, v in res.items() if v not in ("", None)}
         return res if name is None else res.get(name)
@@ -270,15 +305,31 @@ def create_timeline_from_clips(media_pool, name: str, clips):
     return media_pool.CreateTimelineFromClips(name, clipinfo.normalize_create(clips))
 
 
-def import_media(media_pool, paths: Sequence[str]):
-    """``ImportMedia([{"FilePath": p}, ...])``, else ``ImportMedia(paths)``."""
-    paths = list(paths)
-    called, res = _try(media_pool, "ImportMedia", [{"FilePath": p} for p in paths])
+def import_media(media_pool, paths: Sequence[str | Mapping[str, Any]]):
+    """``ImportMedia([path, ...])``; a dict entry is passed through as given.
+
+    Measured on 21.2.1.7 (L0-G-013): the string-list form imports an ordinary file and
+    returns the items (a second import of the same file returns the existing item), while
+    ``ImportMedia([{"FilePath": p}])`` returns ``None`` for an ordinary file and imports
+    nothing.  The dict form is only for entries that need keys of their own, such as an
+    image sequence (``FilePath`` pattern with ``StartIndex``/``EndIndex``), so strings go
+    first and the dict form is the second try for a build where the list form is refused.
+    A call that returned ``None`` imported nothing, so the second try cannot duplicate.
+    """
+    entries = list(paths)
+    if any(isinstance(p, Mapping) for p in entries):
+        called, res = _try(media_pool, "ImportMedia", [_as_import_row(p) for p in entries])
+        return res if called else None
+    called, res = _try(media_pool, "ImportMedia", entries)
     if called and res is not None:
         return res
-    _note_fallback("ImportMedia([paths])")
-    called, res = _try(media_pool, "ImportMedia", paths)
+    _note_fallback("ImportMedia([{'FilePath': p}])")
+    called, res = _try(media_pool, "ImportMedia", [{"FilePath": p} for p in entries])
     return res if called else None
+
+
+def _as_import_row(entry) -> dict:
+    return dict(entry) if isinstance(entry, Mapping) else {"FilePath": entry}
 
 
 def add_item_list_to_media_pool(storage, paths: Sequence[str]):

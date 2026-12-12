@@ -18,6 +18,7 @@ from typing import NamedTuple
 from .errors import (
     NoDatabaseAttached,
     ProjectNotOpen,
+    ResolveHung,
     ResolveLaunchStalled,
     ResolveNotRunning,
     ResolveVersionTooOld,
@@ -423,6 +424,55 @@ def known_build_string() -> str | None:
     return _version_cache if _resolve is not None else None
 
 
+_PROBE_SRC = (
+    "import os, sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "if sys.argv[2]:\n"
+    "    os.environ.setdefault('RESOLVE_SCRIPT_LIB', sys.argv[2])\n"
+    "os.environ.setdefault('RESOLVE_SCRIPT_API', os.path.dirname(sys.argv[1]))\n"
+    "import DaVinciResolveScript as dvr\n"
+    "r = dvr.scriptapp('Resolve')\n"
+    "print(r.GetVersionString() if r else 'NONE')\n"
+)
+
+
+def probe_responsive(timeout: float = 8.0) -> dict:
+    """Ask Resolve for its version from a *child process* that is killed after ``timeout``.
+
+    A hung Resolve blocks ``scriptapp()`` and every call after it inside native code, where
+    neither ``SIGALRM`` nor a Python timeout can interrupt the calling thread (measured
+    2026-12-12: a deadlock in Resolve's Fusion settings sync).  Only a parent process can give
+    up, so this is the one safe way to ask whether Resolve answers.
+
+    Returns ``{"responsive": True|False|None, "hung": bool, "seconds": float, "build": str|None,
+    "error": str|None}``; ``responsive`` is ``None`` when the probe could not be set up (offline
+    test mode, no scripting module).  ``hung`` is True only when the child had to be killed.
+    """
+    out: dict = {"responsive": None, "hung": False, "seconds": 0.0, "build": None, "error": None}
+    if os.environ.get("CUTMASTER_OFFLINE") == "1":
+        out["error"] = "offline test mode"
+        return out
+    mod = _resolve_module_path()
+    if mod is None:
+        out["error"] = "the Resolve scripting modules were not found"
+        return out
+    from .utils.proc import safe_run
+
+    res = safe_run(
+        [sys.executable, "-I", "-c", _PROBE_SRC, mod, _resolve_lib_path() or ""], timeout
+    )
+    out["seconds"] = round(res.elapsed, 2)
+    if res.timed_out:
+        out.update(responsive=False, hung=True, error=f"no answer within {timeout:g} s")
+        return out
+    text = (res.stdout or "").strip()
+    if res.returncode == 0 and text and text != "NONE":
+        out.update(responsive=True, build=text)
+    else:
+        out.update(responsive=False, error=(res.stderr or text or "no answer").strip()[-200:])
+    return out
+
+
 def _probe_live(handle) -> bool:
     """Cheap proof that ``handle`` still reaches a running Resolve."""
     global _live_at, _version_cache
@@ -435,6 +485,32 @@ def _probe_live(handle) -> bool:
     _version_cache = ver
     _live_at = time.monotonic()
     return True
+
+
+def _connect_probe() -> Exception | None:
+    """``ResolveHung`` when a running Resolve does not answer a child-process probe, else None.
+
+    Runs before an in-process ``scriptapp()``: against a hung Resolve that call never returns
+    and nothing in this process can interrupt it.  Skipped in offline test mode, when no Resolve
+    process is known to run, and when ``CUTMASTER_CONNECT_PROBE=0``.
+    """
+    if (
+        os.environ.get("CUTMASTER_OFFLINE") == "1"
+        or os.environ.get("CUTMASTER_CONNECT_PROBE") == "0"
+    ):
+        return None
+    if resolve_process_state().running is not True:
+        return None
+    try:
+        timeout = float(os.environ.get("CUTMASTER_PROBE_TIMEOUT", "10"))
+    except ValueError:
+        timeout = 10.0
+    probe = probe_responsive(timeout)
+    if probe["hung"]:
+        return ResolveHung(
+            f"Resolve is running but did not answer a scripting probe within {timeout:g} s."
+        )
+    return None
 
 
 def _drop_handle() -> None:
@@ -543,6 +619,10 @@ def get_resolve():
     from . import resolve_gate
 
     with resolve_gate.hold("connect"):
+        hung = _connect_probe()
+        if hung is not None:
+            _last_failure = hung
+            return None
         if _try_connect():
             _last_failure = None
             _check_edition(_resolve)
@@ -590,7 +670,7 @@ def _boilerplate():
     resolve = get_resolve()
     if not resolve:
         failure = last_failure()
-        if isinstance(failure, ResolveNotRunning | ScriptingUnavailable):
+        if isinstance(failure, ResolveNotRunning | ScriptingUnavailable | ResolveHung):
             raise failure
         raise ResolveNotRunning("DaVinci Resolve is not running or not reachable.")
 
@@ -953,7 +1033,14 @@ def _is_within(path: str, root: str) -> bool:
 
 
 def resolve_safe_dir_ex(path: str) -> tuple[str, str | None]:
-    """Like ``_resolve_safe_dir`` but also returns a note when the path was redirected."""
+    """Like ``_resolve_safe_dir`` but also returns a note when the path was redirected.
+
+    The redirect is a precaution: on 21.2.1.7 (L0-F-025 V3) ``Timeline.Export`` (EDL, FCP7 XML,
+    OTIO, AAF, DRT), ``ExportProject``, ``ExportMetadata`` and ``ExportCurrentFrameAsStill``
+    all wrote to ``/tmp`` and the files were there, so the failure the research reported was
+    not reproduced for them.  A caller that was given a ``/tmp`` path now learns where the file
+    went from the note.
+    """
     system_temp = tempfile.gettempdir()
     _is_sandbox = False
 
@@ -970,7 +1057,10 @@ def resolve_safe_dir_ex(path: str) -> tuple[str, str | None]:
             os.path.expanduser("~"), "Documents", "resolve-exports"
         )
         os.makedirs(safe, exist_ok=True)
-        return safe, f"redirected from {path} to {safe} (Resolve cannot write to temp folders)"
+        return safe, (
+            f"redirected from {path} to {safe} (Resolve's exporters have failed silently in temp "
+            "folders on some builds)"
+        )
     return path, None
 
 

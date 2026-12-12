@@ -486,6 +486,36 @@ def test_apply_grade_from_drx_no_change_is_an_error(monkeypatch, tmp_path):
         color.cutmaster_apply_grade_from_drx(path, item_indices=[1])
 
 
+def test_apply_grade_from_drx_sees_a_primaries_only_change_on_an_item(monkeypatch, tmp_path):
+    # Measured 21.2.1.7: the DRX moved only the CDL; count, labels and LUTs were identical.
+    state = GState(("Node 1",))
+    item = FakeItem("a", state=state)
+    item.cdl = {"Slope": "1 1 1", "Offset": "0 0 0", "Power": "1 1 1", "Saturation": 1.0}
+    state.apply_noop = True
+    state.on_apply = lambda: setattr(
+        item,
+        "cdl",
+        {"Slope": "0.8 0.9 1", "Offset": "0 0 0.02", "Power": "1 1 1", "Saturation": 1.1},
+    )
+    world(monkeypatch, items=[item])
+    out = call(color.cutmaster_apply_grade_from_drx, drx(tmp_path), item_indices=[1])
+    assert out["ok"] and out["results"][0]["status"] == "applied"
+    assert out["results"][0]["changed_graphs"] == ["item"]
+
+
+def test_apply_grade_from_drx_on_a_timeline_cannot_see_primaries_so_it_does_not_fail(
+    monkeypatch, tmp_path
+):
+    _, _, tl = world(monkeypatch, items=[FakeItem("a")])
+    tl.tl_state.apply_noop = True
+    ok = (
+        "<Gallery::GyStill><pTrackVer><HasCorrection>true</HasCorrection></pTrackVer>"
+        "</Gallery::GyStill>"
+    )
+    out = call(color.cutmaster_apply_grade_from_drx, drx(tmp_path, "ok.drx", ok), target="timeline")
+    assert out["ok"] and out["results"][0]["status"] == "unverified"
+
+
 def test_apply_grade_from_drx_checks_the_file_and_target(monkeypatch, tmp_path):
     world(monkeypatch)
     with pytest.raises(InvalidAddress):
@@ -558,6 +588,15 @@ def test_reset_reports_cleared_labels_from_a_fresh_graph(monkeypatch, snapshot_s
     )
 
 
+def test_reset_names_cache_mode_by_constant_and_shows_the_reset_to_auto(monkeypatch, snapshot_stub):
+    state = GState(("WB",))
+    state.cache = [1]  # CACHE_ENABLED
+    world(monkeypatch, items=[FakeItem("a", state=state)])
+    out = call(color.cutmaster_reset_clip_grade)
+    assert out["before"]["nodes"][0]["cache_mode"] == "CACHE_ENABLED"
+    assert out["after"]["nodes"][0]["cache_mode"] == "CACHE_AUTO_ENABLED"
+
+
 def test_reset_can_restore_labels(monkeypatch, snapshot_stub):
     item = FakeItem("a", state=GState(("WB", "EXP")))
     world(monkeypatch, items=[item])
@@ -594,6 +633,26 @@ def test_grab_still_reports_the_new_index(monkeypatch):
     tl.grab_ok = False
     with pytest.raises(WriteNotApplied):
         color.cutmaster_grab_still()
+
+
+def test_grab_still_puts_the_page_back_when_the_grab_moves_it(monkeypatch):
+    # Measured 21.2.1.7: GrabStill works from Edit and itself switches Resolve to Color.
+    from _l4_fakes import FakeAlbum, FakeGallery
+
+    resolve, project, tl = world(monkeypatch)
+    album = FakeAlbum("Stills 1")
+    project.gallery = FakeGallery([album])
+    resolve.page = "edit"
+    grab = tl.GrabStill
+
+    def moving_grab():
+        resolve.page = "color"
+        return grab()
+
+    tl.GrabStill = moving_grab
+    tl.still_album = album
+    call(color.cutmaster_grab_still)
+    assert resolve.page == "edit"
 
 
 # --- V0: the whole lane's call-site rules -----------------------------------------------

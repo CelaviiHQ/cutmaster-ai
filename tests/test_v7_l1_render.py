@@ -32,6 +32,7 @@ R = _Raw()
 def world(monkeypatch):
     resolve = FakeResolve()
     install(monkeypatch, resolve, _render)
+    monkeypatch.setattr(_render, "_last_target_dir", None)  # process-wide memory, reset per test
     return resolve
 
 
@@ -154,12 +155,13 @@ def test_codecs_and_resolutions_accept_display_names(world):
 # --- R-022 get_render_settings ---------------------------------------------
 
 
-def test_get_render_settings_reads_a_queued_job_and_deletes_it(world, project):
-    project.render_settings.update({"TargetDir": "/media/out", "CustomName": "cut"})
+def test_get_render_settings_reads_a_queued_job_and_deletes_it(world, project, tmp_path):
+    project.strict_target_dir = True
+    project.render_settings.update({"CustomName": "cut"})
     project.mode = 1
     before = project.GetRenderJobList()
-    out = _out(R.cutmaster_get_render_settings())
-    assert out["source"] == "queue_readback" and out["job"]["TargetDir"] == "/media/out"
+    out = _out(R.cutmaster_get_render_settings(target_dir=str(tmp_path)))
+    assert out["source"] == "queue_readback" and out["job"]["TargetDir"] == str(tmp_path)
     assert out["render_mode"] == 1 and out["format"] == "mp4"
     assert "VideoQuality" in out["not_readable"] and "TargetDir" not in out["not_readable"]
     assert project.GetRenderJobList() == before and world.page == "edit"
@@ -168,18 +170,23 @@ def test_get_render_settings_reads_a_queued_job_and_deletes_it(world, project):
 def test_get_render_settings_without_an_output_folder_gives_format_codec_and_a_reason(
     world, project
 ):
+    project.strict_target_dir = (
+        True  # AddRenderJob here would be a modal dialog, so it is not called
+    )
     out = _out(R.cutmaster_get_render_settings())
-    assert out["job"] is None and "TargetDir" in out["reason"] and out["codec"] == "H264"
-    assert project.jobs == []
+    assert out["job"] is None and "Render Path Inaccessible" in out["reason"]
+    assert out["codec"] == "H264" and project.jobs == []
 
 
-def test_get_render_settings_leaves_nothing_behind_when_listing_fails(world, project, monkeypatch):
-    project.render_settings["TargetDir"] = "/o"
+def test_get_render_settings_leaves_nothing_behind_when_listing_fails(
+    world, project, monkeypatch, tmp_path
+):
+    project.render_settings["TargetDir"] = str(tmp_path)
     monkeypatch.setattr(
         project, "GetRenderJobList", lambda: (_ for _ in ()).throw(RuntimeError("x"))
     )
     with pytest.raises(RuntimeError):
-        R.cutmaster_get_render_settings()
+        R.cutmaster_get_render_settings(target_dir=str(tmp_path))
     assert project.jobs == []
 
 
@@ -237,7 +244,8 @@ def test_target_dir_must_exist_unless_create_dir_and_empty_name_is_refused(
 def test_marks_are_absolute_record_frames_or_relative_to_the_start(world, project):
     project.current_timeline = FakeTimeline(start=86400)
     out = _out(R.cutmaster_set_render_settings({"MarkIn": 100, "MarkOut": 200}))
-    assert out["applied"]["MarkIn"] == 100 and out["applied"]["SelectAllFrames"] is False
+    assert out["applied"]["MarkIn"] == 100 and "SelectAllFrames" not in out["applied"]
+    assert {"SelectAllFrames": False} not in project.render_log  # a lone False is refused live
     assert any("below the timeline start" in w for w in out["warnings"])
     out = _out(
         R.cutmaster_set_render_settings(
@@ -429,13 +437,18 @@ def test_start_refuses_when_busy_empty_missing_and_index_ids(world, project):
 # --- R-029 / R-030 / queue --------------------------------------------------
 
 
-def test_add_render_job_returns_the_entry_and_refuses_the_empty_id(world, project):
-    with pytest.raises(RenderError, match="TargetDir"):
+def test_add_render_job_refuses_without_a_known_folder_then_queues_with_one(
+    world, project, tmp_path
+):
+    project.strict_target_dir = True
+    with pytest.raises(RenderError, match="Render Path Inaccessible"):
         R.cutmaster_add_render_job()
-    project.render_settings.update({"TargetDir": "/out", "CustomName": "cut"})
-    out = _out(R.cutmaster_add_render_job())
-    assert out["job"]["TargetDir"] == "/out" and out["job"]["OutputFilename"] == "cut.mp4"
+    project.render_settings["CustomName"] = "cut"
+    out = _out(R.cutmaster_add_render_job(target_dir=str(tmp_path)))
+    assert out["job"]["TargetDir"] == str(tmp_path) and out["job"]["OutputFilename"] == "cut.mp4"
     assert world.page == "edit"
+    # a queued job's folder is known afterwards, so a second add needs no argument
+    assert _out(R.cutmaster_add_render_job())["job"]["TargetDir"] == str(tmp_path)
 
 
 def test_delete_jobs_are_verified_and_refuse_index_ids(world, project):
@@ -448,3 +461,17 @@ def test_delete_jobs_are_verified_and_refuse_index_ids(world, project):
     _queue(project, 2)
     assert "deleted" in R.cutmaster_delete_all_render_jobs()
     assert project.jobs == []
+
+
+def test_a_folder_set_earlier_makes_a_later_readback_safe(world, project, tmp_path):
+    project.strict_target_dir = True
+    _out(R.cutmaster_set_render_settings({"TargetDir": str(tmp_path), "CustomName": "cut"}))
+    out = _out(R.cutmaster_get_render_settings())  # no argument: the folder set above is known
+    assert out["job"]["TargetDir"] == str(tmp_path) and project.jobs == []
+
+
+def test_a_page_volatile_key_carries_a_warning(world, project):
+    out = _out(R.cutmaster_set_render_settings({"FormatWidth": 1280, "CustomName": "cut"}))
+    assert any("revert" in w and "FormatWidth" in w for w in out["warnings"])
+    out = _out(R.cutmaster_set_render_settings({"CustomName": "cut"}))
+    assert not any("revert" in w for w in out["warnings"])

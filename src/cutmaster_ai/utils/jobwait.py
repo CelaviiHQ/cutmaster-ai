@@ -6,8 +6,11 @@ the work is done; progress is read from ``Project.Get<...>Status``. The start
 call's return value is never completion.
 
 The state table below comes from Blackmagic's 21.2.1 scripting stub (names and
-status strings only; nothing is copied) and is a seed: G-014 replaces it with
-what the live build is observed to do.
+status strings only; nothing is copied).  G-014 measured the live build
+(``ledger/data/job_states.json``): every status seen is in the table.  What the
+measurement added is behaviour: a start call can return a ``str`` or ``False`` with
+the reason in the status ``Error``; a second start while one runs returns ``None``;
+and ``RenderWithQuickExport`` reports no progress at all (state ``untracked``).
 
 This module is the one place allowed to compare ``JobStatus`` strings. The strings
 are English in the stub while render status is reported localised, so ``Error`` and
@@ -22,7 +25,8 @@ Result record (always data, never a string)::
      "note": str or None}
 
 ``state`` is one of: ``complete``, ``failed``, ``cancelled``, ``running`` (only
-with ``timed_out``), ``not-started``, ``busy``, ``abandoned``, ``blocking-build``.
+with ``timed_out``), ``not-started``, ``busy``, ``abandoned``, ``blocking-build``, and
+``untracked`` (``quick_export`` only: the call was accepted, Resolve reports no progress).
 """
 
 from __future__ import annotations
@@ -280,6 +284,14 @@ def run_and_wait(
                 ret = start()
             if isinstance(ret, str) or ret is None or ret is False:
                 reason = ret if isinstance(ret, str) else f"Resolve returned {ret!r}"
+                # Measured 21.2.1.7: a start call that fails can leave the *reason* in the status
+                # (CreateSubtitlesFromAudio on a timeline with no audio returns False and the getter
+                # then says Failed with Error "Auto Caption: There is no audio ...").  Use it when
+                # the status was not already Failed before this call.
+                after = _read(getter)
+                was_failed = isinstance(before, dict) and before.get("JobStatus") in spec.failed
+                if isinstance(after, dict) and after.get("Error") and not was_failed:
+                    reason = f"{reason}: {after['Error']}"
                 return _record(
                     kind, spec, state="not-started", error=reason, elapsed=time.monotonic() - t0
                 )
@@ -332,6 +344,16 @@ def _wait(
             return rec
         if status == spec.inactive and elapsed >= grace:
             # Finished or never started. If we saw it run, it finished.
+            if not saw_active and kind == "quick_export":
+                # Measured 21.2.1.7: the render runs (the file appears 5-50 s later and grows) while
+                # GetRenderWithQuickExportStatus and IsRenderingInProgress both say Inactive and the
+                # render job list is empty.  "Never started" would be wrong; nothing here can tell.
+                rec["state"] = "untracked"
+                rec["note"] = (
+                    "RenderWithQuickExport accepted the call but reports no progress (status stays "
+                    "Inactive while the file is written); watch the output file for completion"
+                )
+                return rec
             rec["state"] = "complete" if saw_active else "not-started"
             rec["note"] = (
                 "status went Inactive after running; treated as finished"

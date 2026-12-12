@@ -48,3 +48,40 @@ def pytest_runtest_makereport(item, call):
     outcome = yield
     rep = outcome.get_result()
     setattr(item, f"rep_{rep.when}", rep)
+
+
+EVIDENCE_FILE = Path(__file__).resolve().parents[2] / ".probe" / "l0_live_rows.jsonl"
+
+
+@pytest.fixture
+def evidence(request):
+    """``evidence(step_id, **facts)``: append one measured row for ``api_verification.md``."""
+    import json
+
+    def write(step: str, **facts) -> None:
+        EVIDENCE_FILE.parent.mkdir(exist_ok=True)
+        row = {"step": step, "test": request.node.name, **facts}
+        with EVIDENCE_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, default=repr, sort_keys=True) + "\n")
+
+    return write
+
+
+@pytest.fixture
+def scratch(request):
+    """Gate held, ``CutMaster-v7-Test`` required, current timeline/folder/page restored.
+
+    Yields ``(resolve, project, pool)``; probe-owned timelines are named ``L0-<test>`` and
+    removed on exit.
+    """
+    import _resolve_conn as rc
+
+    with rc.lane_session(request.node.name[:40], deadline=300) as (resolve, project, pool):
+        rc.delete_timelines_named(project, pool, "L0-live")
+        try:
+            yield resolve, project, pool
+        finally:
+            try:
+                rc.delete_timelines_named(project, pool, "L0-live")
+            except Exception:  # noqa: BLE001 - cleanup must not mask the test failure
+                pass

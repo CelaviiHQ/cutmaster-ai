@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
 """Id lookups and what item lists contain on 21.2.1 (L0-G-015).
 
-  default     read-only part, on whatever project is open: item types per track
-              (does ``GetItemListInTrack`` include transitions, what ``GetType()`` says),
-              ``GetItemsByUniqueIds`` on the current timeline (order, unknown id, empty
-              list, duplicate, cost against a walk), ``GetTimelineFromUniqueId`` for the
-              current timeline and for unknown ids.
-  --scratch   adds what needs several timelines or writes; refuses unless
-              ``CutMaster-v7-Test`` is open: ids of other timelines (and whether the
-              lookup changes the current timeline), the id of a deleted timeline,
-              ``Get/SetLeftOffset``, ``Get/SetRightOffset``, ``SetStart``/``SetEnd`` on media,
-              Fusion comp, generator and adjustment clips, and ``DuplicateTimeline`` ids.
-              Id stability across save/close/reopen is left manual (it closes the project).
+Runs in ``CutMaster-v7-Test`` under the Resolve gate, on timelines of its own
+(``L0-G015-*``, deleted at the end): the shared ``T1``..``T3`` are not touched.
+
+Measured:
+
+* ``GetTimelineFromUniqueId`` for every timeline, an unknown id, an empty string,
+  the id of a deleted timeline, and whether it changes ``GetCurrentTimeline()``;
+* ``GetItemsByUniqueIds`` for video, audio and transition ids, a mix with an unknown
+  id, an empty list, a duplicate id, an id from another timeline, order, and its cost
+  against a walk of ``GetItemListInTrack`` on a timeline of several hundred items;
+* whether ``GetItemListInTrack`` includes transitions and what ``GetType()`` says;
+* ``Get/SetLeftOffset``, ``Get/SetRightOffset``, ``SetStart``/``SetEnd`` on a media
+  clip, a Fusion composition clip, a generator and an adjustment clip;
+* ``DuplicateTimeline`` gives the copy a new id;
+* ids across ``SaveProject`` and close/reopen (``--reopen``; it closes the project).
+
+``Timeline.GetSelectedClips()`` returning selected transitions cannot be scripted
+(selection is a UI state) and is recorded as manual.
 
 Result: ``.probe/id_lookup-<build>.json`` (``--commit`` writes ``ledger/data/id_lookup.json``).
 """
@@ -26,7 +33,19 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _resolve_conn import DATA_DIR, PROBE_DIR, connect, open_scratch, safe  # noqa: E402
+from _resolve_conn import (  # noqa: E402
+    DATA_DIR,
+    PROBE_DIR,
+    SCRATCH_PROJECT,
+    delete_timelines_named,
+    find_clip,
+    lane_session,
+    safe,
+    timelines_by_name,
+)
+
+PREFIX = "L0-G015"
+UNKNOWN = "00000000-0000-0000-0000-000000000000"
 
 
 def all_items(tl) -> list[dict]:
@@ -46,157 +65,213 @@ def all_items(tl) -> list[dict]:
     return rows
 
 
-def read_part(project) -> dict:
-    out: dict = {}
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return {"error": "no current timeline"}
-    rows = all_items(tl)
-    out["timeline"] = tl.GetName()
-    out["item_count"] = len(rows)
-    out["types_per_track"] = {
-        t: dict(Counter(r["type"] for r in rows if r["track"] == t))
-        for t in sorted({r["track"] for r in rows})
-    }
-    out["get_type_available"] = any(r["type"] is not None for r in rows)
-    ids = [r["id"] for r in rows]
-    unknown = "00000000-0000-0000-0000-000000000000"
-    got = safe(tl.GetItemsByUniqueIds, ids[:50])
-    if got["ok"]:
-        out["by_ids_order_preserved"] = [
-            x.GetUniqueId() if x else None for x in got["value"]
-        ] == ids[:50]
-    out["by_ids_with_unknown"] = (
-        [
-            x.GetUniqueId() if x else None
-            for x in (tl.GetItemsByUniqueIds([ids[0], unknown, ids[-1]]) or [])
-        ]
-        if ids
-        else None
-    )
-    out["by_ids_empty_list"] = repr(safe(tl.GetItemsByUniqueIds, []))
-    out["by_ids_duplicate"] = (
-        [x.GetUniqueId() if x else None for x in (tl.GetItemsByUniqueIds([ids[0], ids[0]]) or [])]
-        if ids
-        else None
-    )
-    t = time.perf_counter()
-    tl.GetItemsByUniqueIds(ids)
-    t_lookup = time.perf_counter() - t
-    t = time.perf_counter()
-    all_items(tl)
-    t_walk = time.perf_counter() - t
-    out["cost_s"] = {
-        "items": len(ids),
-        "by_ids": round(t_lookup, 4),
-        "walk_all_tracks": round(t_walk, 4),
-    }
-    cur = project.GetCurrentTimeline().GetUniqueId()
-    out["timeline_from_own_id_is_current"] = (
-        project.GetTimelineFromUniqueId(cur) or object()
-    ).GetUniqueId() == cur
-    out["timeline_from_unknown_id"] = repr(safe(project.GetTimelineFromUniqueId, unknown))
-    out["timeline_from_empty_string"] = repr(safe(project.GetTimelineFromUniqueId, ""))
-    sel = safe(tl.GetSelectedClips)
-    out["selected_clips"] = len(sel["value"]) if sel["ok"] and sel["value"] else sel
-    non_clip = [
-        r
-        for r in rows
-        if r["type"] and str(r["type"]).lower() not in ("video", "audio", "clip", "media")
-    ]
-    out["non_media_types_seen"] = sorted({str(r["type"]) for r in non_clip})
-    out["transition_in_ids_lookup"] = None
-    for r in non_clip:
-        if "transition" in str(r["type"]).lower():
-            back = tl.GetItemsByUniqueIds([r["id"]])
-            out["transition_in_ids_lookup"] = bool(back and back[0])
-            break
-    return out
+def lookup(tl, ids) -> list:
+    got = tl.GetItemsByUniqueIds(ids)
+    return [x.GetUniqueId() if x else None for x in got] if got is not None else None
 
 
-def scratch_part(resolve, project) -> dict:
-    out: dict = {}
-    n = project.GetTimelineCount()
-    timelines = [project.GetTimelineByIndex(i) for i in range(1, n + 1)]
-    start = project.GetCurrentTimeline()
-    ids = {t.GetName(): t.GetUniqueId() for t in timelines}
-    out["timeline_ids"] = ids
-    changes = {}
-    for t in timelines:
-        before = project.GetCurrentTimeline().GetUniqueId()
-        got = project.GetTimelineFromUniqueId(t.GetUniqueId())
-        changes[t.GetName()] = {
-            "returned": got.GetName() if got else None,
-            "current_changed": project.GetCurrentTimeline().GetUniqueId() != before,
-        }
-    out["GetTimelineFromUniqueId"] = changes
-    pool = project.GetMediaPool()
-    dup = safe(start.DuplicateTimeline, "g015-dup")
-    if dup["ok"] and dup["value"]:
-        out["duplicate_new_id"] = dup["value"].GetUniqueId() != start.GetUniqueId()
-        dead = dup["value"].GetUniqueId()
-        project.SetCurrentTimeline(start)
-        pool.DeleteTimelines([dup["value"]])
-        out["deleted_timeline_lookup"] = repr(safe(project.GetTimelineFromUniqueId, dead))
-    out["duplicate_name_conflict"] = {
-        "DuplicateTimeline_existing_name": repr(safe(start.DuplicateTimeline, start.GetName())),
-        "CreateEmptyTimeline_existing_name": repr(safe(pool.CreateEmptyTimeline, start.GetName())),
+def build(project, pool, resolve):
+    red = find_clip(pool, "Footage", "red_24.mov")
+    blue = find_clip(pool, "Footage", "blue_24.mov")
+    tone = find_clip(pool, "Audio", "tone_997.wav")
+    if not (red and blue and tone):
+        sys.exit("scratch fixtures missing: run make_scratch_project.py --confirm-switch")
+    small = pool.CreateTimelineFromClips(
+        f"{PREFIX}-small", [{"mediaPoolItem": c} for c in (red, blue)]
+    )
+    project.SetCurrentTimeline(small)
+    pool.AppendToTimeline([{"mediaPoolItem": tone, "mediaType": 2}])
+    extras = {
+        "generator": safe(small.InsertGeneratorIntoTimeline, "Solid Color"),
+        "title": safe(small.InsertTitleIntoTimeline, "Text"),
+        "adjustment": safe(small.InsertGeneratorIntoTimeline, "Adjustment Clip"),
+        "fusion_comp_clip": safe(small.InsertFusionCompositionIntoTimeline),
     }
-    project.SetCurrentTimeline(start)
-    # leftovers named like the original are listed so the operator can delete them by hand
-    out["cleanup_note"] = "delete any timeline created by the name-conflict rows above"
-    offsets = {}
-    for t in timelines:
-        project.SetCurrentTimeline(t)
-        for it in t.GetItemListInTrack("video", 1) or []:
-            kind = it.GetName()
-            offsets[f"{t.GetName()}:{kind}"] = {
-                "type": safe(it.GetType).get("value"),
-                "GetLeftOffset": repr(safe(it.GetLeftOffset)),
-                "GetRightOffset": repr(safe(it.GetRightOffset)),
-            }
-            left = safe(it.GetLeftOffset)
-            if left["ok"]:
-                offsets[f"{t.GetName()}:{kind}"]["SetLeftOffset_same"] = repr(
-                    safe(it.SetLeftOffset, left["value"])
-                )
-            right = safe(it.GetRightOffset)
-            if right["ok"]:
-                offsets[f"{t.GetName()}:{kind}"]["SetRightOffset_same"] = repr(
-                    safe(it.SetRightOffset, right["value"])
-                )
-            offsets[f"{t.GetName()}:{kind}"]["SetStart_same"] = repr(
-                safe(it.SetStart, it.GetStart())
-            )
-            offsets[f"{t.GetName()}:{kind}"]["SetEnd_same"] = repr(safe(it.SetEnd, it.GetEnd()))
-    project.SetCurrentTimeline(start)
-    out["offsets_by_item"] = offsets
-    out["manual_pending"] = ["GetUniqueId stable across save/close/reopen (closes the project)"]
-    return out
+    items = small.GetItemListInTrack("video", 1) or []
+    transition = None
+    if items:
+        transition = safe(
+            items[0].AddTransition,
+            {
+                "type": "Cross Dissolve",
+                "category": "simple",
+                "position": "end",
+                "alignment": "center",
+                "duration": 12,
+            },
+        )
+    return small, {k: v["ok"] and bool(v["value"]) for k, v in extras.items()}, transition
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("--scratch", action="store_true")
     ap.add_argument("--commit", action="store_true")
+    ap.add_argument("--reopen", action="store_true", help="also close and reopen the project")
+    ap.add_argument("--keep", action="store_true")
     args = ap.parse_args()
-    resolve = connect()
-    project = resolve.GetProjectManager().GetCurrentProject()
-    out = {
-        "build": resolve.GetVersionString(),
-        "project_read_from": project.GetName(),
-        "reads": read_part(project),
-    }
-    if args.scratch:
-        out["scratch"] = scratch_part(resolve, open_scratch(resolve))
-    else:
-        out["scratch"] = "pending: run with --scratch in CutMaster-v7-Test (G-006)"
+    out: dict = {}
+    with lane_session("G-015") as (resolve, project, pool):
+        out["build"] = resolve.GetVersionString()
+        delete_timelines_named(project, pool, PREFIX)
+        small, extras, transition = build(project, pool, resolve)
+        out["built"] = {"extras": extras, "transition": repr(transition)[:80]}
+        rows = all_items(small)
+        out["item_types"] = {
+            "count": len(rows),
+            "by_track_and_type": {
+                t: dict(Counter(str(r["type"]) for r in rows if r["track"] == t))
+                for t in sorted({r["track"] for r in rows})
+            },
+            "names": [(r["track"], r["name"], str(r["type"])) for r in rows],
+        }
+        ids = [r["id"] for r in rows]
+        video_ids = [r["id"] for r in rows if r["track"].startswith("video")]
+        audio_ids = [r["id"] for r in rows if r["track"].startswith("audio")]
+        trans_ids = [r["id"] for r in rows if "transition" in str(r["type"]).lower()]
+        by = {}
+        by["all_ids_order_preserved"] = lookup(small, ids) == ids
+        by["video_ids"] = lookup(small, video_ids) == video_ids
+        by["audio_ids"] = lookup(small, audio_ids) == audio_ids
+        by["transition_ids_resolve"] = (
+            (lookup(small, trans_ids) == trans_ids) if trans_ids else None
+        )
+        by["mixed_with_unknown"] = lookup(small, [ids[0], UNKNOWN, ids[-1]]) == [
+            ids[0],
+            None,
+            ids[-1],
+        ]
+        by["unknown_only_returns"] = repr(safe(small.GetItemsByUniqueIds, [UNKNOWN]))
+        by["empty_list_returns"] = repr(safe(small.GetItemsByUniqueIds, []))
+        by["duplicate_id"] = lookup(small, [ids[0], ids[0]])
+        by["empty_string_id"] = repr(safe(small.GetItemsByUniqueIds, [""]))
+        other = pool.CreateTimelineFromClips(
+            f"{PREFIX}-other", [{"mediaPoolItem": find_clip(pool, "Footage", "film_23976.mov")}]
+        )
+        other_ids = [i.GetUniqueId() for i in other.GetItemListInTrack("video", 1) or []]
+        by["id_from_another_timeline"] = lookup(small, other_ids)
+        project.SetCurrentTimeline(small)
+        out["GetItemsByUniqueIds"] = by
+
+        # cost against a walk, on a timeline of several hundred items
+        red = find_clip(pool, "Footage", "red_24.mov")
+        big = pool.CreateEmptyTimeline(f"{PREFIX}-big")
+        project.SetCurrentTimeline(big)
+        infos = [
+            {"mediaPoolItem": red, "startFrame": i % 100, "endFrame": (i % 100) + 4}
+            for i in range(300)
+        ]
+        appended = pool.AppendToTimeline(infos)
+        big_ids = [r["id"] for r in all_items(big)]
+        t = time.perf_counter()
+        got = big.GetItemsByUniqueIds(big_ids)
+        t_lookup = time.perf_counter() - t
+        t = time.perf_counter()
+        all_items(big)
+        t_walk = time.perf_counter() - t
+        out["cost_s"] = {
+            "items_appended": len(appended or []),
+            "items": len(big_ids),
+            "by_ids": round(t_lookup, 4),
+            "walk_all_tracks": round(t_walk, 4),
+            "lookup_complete": bool(got) and all(got),
+        }
+        project.SetCurrentTimeline(small)
+
+        # Timeline lookups
+        cur_before = project.GetCurrentTimeline().GetUniqueId()
+        tl_rows = {}
+        for name, tl in timelines_by_name(project).items():
+            got_tl = project.GetTimelineFromUniqueId(tl.GetUniqueId())
+            tl_rows[name] = {
+                "returned": got_tl.GetName() if got_tl else None,
+                "current_changed": project.GetCurrentTimeline().GetUniqueId() != cur_before,
+            }
+        out["GetTimelineFromUniqueId"] = {
+            "per_timeline": tl_rows,
+            "unknown_id": repr(safe(project.GetTimelineFromUniqueId, UNKNOWN)),
+            "empty_string": repr(safe(project.GetTimelineFromUniqueId, "")),
+        }
+        dup = safe(small.DuplicateTimeline, f"{PREFIX}-dup")
+        if dup["ok"] and dup["value"]:
+            d = dup["value"]
+            out["DuplicateTimeline"] = {
+                "new_timeline_id": d.GetUniqueId() != small.GetUniqueId(),
+                "item_ids_differ_from_original": not (
+                    set(i["id"] for i in all_items(d)) & set(ids)
+                ),
+            }
+            dead = d.GetUniqueId()
+            project.SetCurrentTimeline(small)
+            pool.DeleteTimelines([d])
+            out["GetTimelineFromUniqueId"]["deleted_timeline"] = repr(
+                safe(project.GetTimelineFromUniqueId, dead)
+            )
+
+        # offsets and SetStart/SetEnd per clip kind
+        offsets = {}
+        project.SetCurrentTimeline(small)
+        for it in all_items(small):
+            if it["track"].startswith("audio") and "tone" not in it["name"].lower():
+                continue
+            item = it["item"]
+            kind = f"{it['track']}:{it['name']}"
+            row = {"type": str(it["type"])}
+            left, right = safe(item.GetLeftOffset), safe(item.GetRightOffset)
+            row["GetLeftOffset"] = repr(left.get("value", left.get("error")))
+            row["GetRightOffset"] = repr(right.get("value", right.get("error")))
+            if left["ok"]:
+                row["SetLeftOffset_same"] = repr(safe(item.SetLeftOffset, left["value"]))
+            if right["ok"]:
+                row["SetRightOffset_same"] = repr(safe(item.SetRightOffset, right["value"]))
+            start, end = item.GetStart(), item.GetEnd()
+            row["SetStart_same"] = repr(safe(item.SetStart, start))
+            row["SetEnd_same"] = repr(safe(item.SetEnd, end))
+            row["unchanged_after"] = (item.GetStart(), item.GetEnd()) == (start, end)
+            offsets[kind] = row
+        out["offsets_by_item"] = offsets
+        out["GetSelectedClips"] = {
+            "value": repr(safe(small.GetSelectedClips)),
+            "manual": "whether selected transitions are returned needs a UI selection",
+        }
+
+        # ids across save and (optionally) close/reopen
+        before = {n: t.GetUniqueId() for n, t in timelines_by_name(project).items()}
+        item_before = ids
+        pm = resolve.GetProjectManager()
+        out["ids_after_save"] = {
+            "saved": bool(pm.SaveProject()),
+            "timeline_ids_same": {n: t.GetUniqueId() for n, t in timelines_by_name(project).items()}
+            == before,
+        }
+        if args.reopen:
+            pm.SaveProject()
+            closed = pm.CloseProject(project)
+            reopened = pm.LoadProject(SCRATCH_PROJECT)
+            after_project = pm.GetCurrentProject()
+            ok = bool(reopened) and after_project and after_project.GetName() == SCRATCH_PROJECT
+            if ok:
+                after = {n: t.GetUniqueId() for n, t in timelines_by_name(after_project).items()}
+                tl2 = timelines_by_name(after_project).get(f"{PREFIX}-small")
+                out["ids_after_reopen"] = {
+                    "closed": bool(closed),
+                    "timeline_ids_same": after == before,
+                    "item_ids_same": [r["id"] for r in all_items(tl2)] == item_before
+                    if tl2
+                    else None,
+                }
+            else:
+                out["ids_after_reopen"] = {"error": "could not reopen the scratch project"}
+            project = after_project or project
+            pool = project.GetMediaPool()
+        if not args.keep:
+            delete_timelines_named(project, pool, PREFIX)
+
     text = json.dumps(out, indent=1, default=repr) + "\n"
     PROBE_DIR.mkdir(exist_ok=True)
     (PROBE_DIR / f"id_lookup-{out['build']}.json").write_text(text)
-    if args.commit and args.scratch:
+    if args.commit:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         (DATA_DIR / "id_lookup.json").write_text(text)
     print(text)

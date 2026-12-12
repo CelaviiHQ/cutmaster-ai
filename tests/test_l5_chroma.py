@@ -91,11 +91,12 @@ def test_no_lock_and_unlocked_writes(env):
     assert all(not locked for (_n, _v, locked) in keyers(env.comp)[0].set_log)
 
 
-def test_page_is_restored(env):
+def test_page_is_not_changed(env):
+    # Measured on 21.2.1.7: the Fusion page is not needed, so the tool leaves the page alone.
     env.app.page = "edit"
     run()
     assert env.app.page == "edit"
-    assert "fusion" in env.app.calls
+    assert "fusion" not in env.app.calls
 
 
 def test_missing_media_in_is_a_failure_not_unbound_local(env):

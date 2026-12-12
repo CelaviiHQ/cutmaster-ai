@@ -137,6 +137,12 @@ class Probes:
         r = proc.safe_run(["ps", "-ww", "-o", "args=", "-p", pid], timeout=10)
         return r.stdout.strip() if r.ok else None
 
+    def responsive(self, timeout: float = 8.0) -> dict:
+        """Child-process scripting probe (``resolve.probe_responsive``)."""
+        from . import resolve
+
+        return resolve.probe_responsive(timeout)
+
     def which(self, name: str) -> str | None:
         return proc.which_tool(name)
 
@@ -362,6 +368,34 @@ def _check_scripting_mode(p: Probes, running: bool) -> Check:
     return Check("external scripting", OK, f"System.Scripting.Mode = {mode}{note}")
 
 
+def _check_responsive(p: Probes) -> list[Check]:
+    """A running Resolve that never answers scripting is hung, not misconfigured."""
+    probe = p.responsive(8.0)
+    if probe.get("responsive") is None:
+        return []
+    if probe["responsive"]:
+        return [Check("resolve answers scripting", OK, f"{probe['build']} in {probe['seconds']} s")]
+    if probe.get("hung"):
+        return [
+            Check(
+                "resolve answers scripting",
+                FAIL,
+                "Resolve is running but a scripting probe got no answer within 8 s (a dialog, "
+                "a long export, or a deadlock inside Resolve)",
+                "Dismiss any dialog and wait for a running export. If nothing changes, force-quit "
+                "Resolve, relaunch it and reopen the project.",
+            )
+        ]
+    return [
+        Check(
+            "resolve answers scripting",
+            WARN,
+            f"the probe was refused: {probe.get('error')}",
+            "See the scripting mode check above.",
+        )
+    ]
+
+
 def _check_clients(p: Probes) -> list[Check]:
     out, me = [], os.path.realpath(p.python()["executable"])
     for client, path, key in p.client_configs():
@@ -536,6 +570,8 @@ def run_checks(probes: Probes | None = None) -> list[Check]:
         proc_check, pid = _resolve_process(p)
         checks.append(proc_check)
         checks.append(_check_scripting_mode(p, pid is not None))
+        if pid is not None:
+            checks.extend(_check_responsive(p))
         for fn in (
             lambda: _check_clients(p),
             lambda: _check_tools(p),

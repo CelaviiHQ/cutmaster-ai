@@ -286,15 +286,17 @@ def ensure_bin_path(mp, parts, created: list | None = None):
 def checked_import(mp, paths, target=None) -> dict:
     """The one way this package imports files into the media pool (L2-R-005).
 
-    Existing paths are sent as ``ImportClipInfo`` rows ``{"FilePath": p}`` through
-    the compatibility helper, into ``target`` (a Folder; the current bin when
-    None), and the current bin is restored afterwards.  A path that does not
+    Existing paths go through ``compat.import_media`` into ``target`` (a Folder; the
+    current bin when None), and the current bin is restored afterwards.  On 21.2.1.7
+    the plain path list is the form that imports an ordinary file;
+    ``[{"FilePath": p}]`` returns None there (the helper tries it second).  A path that does not
     exist is reported in ``missing`` and not sent.  Each returned item's
     ``GetParentFolder()`` (21.1.2+) is compared with the destination bin.
 
     Returns ``{requested, imported, missing, items:[{name, unique_id}], bin}``,
-    plus ``misplaced`` (items that landed elsewhere) and ``not_imported`` (a
-    shortfall, only when every path is a plain file).
+    plus ``misplaced`` (items that landed elsewhere) and ``not_imported`` with
+    ``not_imported_files`` (a shortfall and the files Resolve refused, e.g. an
+    unreadable file; only when every path is a plain file).
     """
     if isinstance(paths, str) or not isinstance(paths, list | tuple) or not paths:
         raise InvalidAddress("paths must be a non-empty list of absolute file paths")
@@ -334,6 +336,10 @@ def checked_import(mp, paths, target=None) -> dict:
         result["misplaced"] = misplaced
     if not any(os.path.isdir(p) for p in existing) and len(items) < len(existing):
         result["not_imported"] = len(existing) - len(items)
+        landed = {
+            os.path.normpath(compat.get_clip_property(c).get("File Path") or "?") for c in items
+        }
+        result["not_imported_files"] = [p for p in existing if os.path.normpath(p) not in landed]
     return result
 
 
@@ -495,7 +501,8 @@ def cutmaster_create_bin(
                     },
                     indent=2,
                 )
-    new_folder = mp.AddSubFolder(parent, name)
+    with context.restoring_folder(mp):  # AddSubFolder makes the new bin current (21.2.1.7)
+        new_folder = mp.AddSubFolder(parent, name)
     if not new_folder:
         raise WriteNotApplied(f"AddSubFolder returned nothing for bin {name!r}")
     return json.dumps(
@@ -516,11 +523,14 @@ def cutmaster_delete_bins(
 ) -> str:
     """Delete bins by id or name.  The root bin is refused.
 
-    Whether ``MediaPool.DeleteFolders`` also removes the clips inside a bin is
-    not documented and has not been measured (Blackmagic: "Deletes specified
-    subfolders in the media pool").  Treat it as removing them.  The result
-    lists every bin and every clip that was inside, and reports which of those
-    clips are still in the pool afterwards, so the outcome is on record.
+    **This deletes the clips inside the bin too.**  Measured on 21.2.1.7:
+    ``MediaPool.DeleteFolders`` on a bin that held two clips removed the bin and
+    both clips from the pool (Blackmagic's text is only "Deletes specified
+    subfolders in the media pool"); timelines held in the bin go with it.  The
+    result lists every bin and every clip that was inside, and
+    ``clips_still_in_pool`` is read back afterwards.  Resolve also makes the
+    deleted bin's parent the current bin; this tool puts the previous one back
+    (unless that bin was itself deleted).
 
     Every reference is resolved before anything is deleted; one miss fails the
     whole call.
@@ -538,7 +548,8 @@ def cutmaster_delete_bins(
             inside.append(
                 {"name": clip.GetName(), "unique_id": clip.GetUniqueId(), "bin": bin_path}
             )
-    result = mp.DeleteFolders(folders)
+    with context.restoring_folder(mp):  # DeleteFolders makes the parent bin current (21.2.1.7)
+        result = mp.DeleteFolders(folders)
     remaining_bins = {row["unique_id"] for row in _bin_rows(mp)}
     gone = [b for b in removed_bins if b["unique_id"] not in remaining_bins]
     if len(gone) != len(removed_bins):

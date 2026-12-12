@@ -27,7 +27,7 @@ from typing import Any
 
 from ..media.frame_math import _source_fps, _timeline_fps
 from .segments import ResolvedCutSegment
-from .source_mapper import _item_clip_speed, item_source_in_frame
+from .source_mapper import _item_clip_speed, item_source_in_frame, source_span_frames
 from .subclips import SubclipSegment
 
 log = logging.getLogger("cutmaster-ai.cutmaster.resolve_ops.secondary_tracks")
@@ -156,7 +156,11 @@ def collect_secondary_track_overlaps(
                         continue
                     # Source-clip frame range corresponding to the overlap.
                     clip_in = left_offset + round((ovl_in - item_start) * ratio)
-                    clip_out = clip_in + round((ovl_out - ovl_in) * ratio)
+                    clip_out = clip_in + (
+                        source_span_frames(ovl_out - ovl_in, src_fps, tl_fps)
+                        if tl_fps and src_fps > 0
+                        else round((ovl_out - ovl_in) * ratio)
+                    )
                     # New-timeline position: same offset into the picked segment.
                     record_frame = new_seg_start + (ovl_in - seg_in)
 

@@ -40,6 +40,9 @@ class Fake(doctor.Probes):
     def ps_args(self, pid):
         return self.kw.get("args")
 
+    def responsive(self, timeout=8.0):
+        return self.kw.get("probe", {"responsive": None})
+
     def which(self, name):
         return self.kw.get("tools", {}).get(name)
 
@@ -89,6 +92,21 @@ def test_process_detection_and_headless():
     assert "headless, -nogui" in c["resolve process"].detail
     c = by_name(doctor.run_checks(Fake(ps=ps, args=None)))
     assert "not readable" in c["resolve process"].detail  # unknown, never False
+
+
+RUNNING = "  42 /Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/MacOS/Resolve\n"
+
+
+def test_a_running_resolve_that_never_answers_is_a_fail_with_a_way_out():
+    probe = {"responsive": False, "hung": True, "seconds": 8.0, "build": None, "error": "x"}
+    c = by_name(doctor.run_checks(Fake(ps=RUNNING, probe=probe)))
+    row = c["resolve answers scripting"]
+    assert row.status == doctor.FAIL and "force-quit" in row.fix
+    probe = {"responsive": True, "hung": False, "seconds": 0.4, "build": "21.2.1.7", "error": None}
+    c = by_name(doctor.run_checks(Fake(ps=RUNNING, probe=probe)))
+    assert c["resolve answers scripting"].status == doctor.OK
+    c = by_name(doctor.run_checks(Fake(ps="")))  # not running: no probe row
+    assert "resolve answers scripting" not in c
 
 
 def test_scripting_mode_zero_fails():

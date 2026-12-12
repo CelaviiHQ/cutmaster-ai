@@ -434,5 +434,278 @@
    "L3-P-018"
   ],
   "source": "ours"
+ },
+ {
+  "symbol": "Timeline.DeleteClips(non-current)",
+  "api_symbol": "Timeline.DeleteClips",
+  "object": "Timeline",
+  "reality": "Returns False and changes nothing unless the timeline is the current one; the same call succeeds once it is current (L0-G-005, handle B while A is current).",
+  "recommended": "Make the timeline current first (addressing.use_timeline restores the old one).",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.use_timeline",
+  "lane_step": [
+   "L0-G-005"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.DeleteTrack(non-current)",
+  "api_symbol": "Timeline.DeleteTrack",
+  "object": "Timeline",
+  "reality": "Returns False and changes nothing unless the timeline is current; succeeds with it current.",
+  "recommended": "addressing.use_timeline.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.use_timeline",
+  "lane_step": [
+   "L0-G-005"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.SetTrackEnable(non-current)",
+  "api_symbol": "Timeline.SetTrackEnable",
+  "object": "Timeline",
+  "reality": "Returns False and changes nothing unless the timeline is current.",
+  "recommended": "addressing.use_timeline.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.use_timeline",
+  "lane_step": [
+   "L0-G-005"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.SetTrackLock(non-current)",
+  "api_symbol": "Timeline.SetTrackLock",
+  "object": "Timeline",
+  "reality": "Returns False and changes nothing unless the timeline is current.",
+  "recommended": "addressing.use_timeline.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.use_timeline",
+  "lane_step": [
+   "L0-G-005"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.SetCurrentTimecode(non-current)",
+  "api_symbol": "Timeline.SetCurrentTimecode",
+  "object": "Timeline",
+  "reality": "Returns False and does not move any playhead unless the timeline is current; with it current it returns True.",
+  "recommended": "addressing.use_timeline, then readback.seek_verified.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.use_timeline",
+  "lane_step": [
+   "L0-G-005"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.GetCurrentTimecode(current)",
+  "api_symbol": "Timeline.GetCurrentTimecode",
+  "object": "Timeline",
+  "reality": "Reads the playhead of the *current* timeline whatever handle it is called on.",
+  "recommended": "Make the timeline current first.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.use_timeline",
+  "lane_step": [
+   "L0-G-005"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.InsertTitleIntoTimeline(current)",
+  "api_symbol": "Timeline.InsertTitleIntoTimeline",
+  "object": "Timeline",
+  "reality": "Inserts into the current timeline, not into the handle it is called on (like InsertGeneratorIntoTimeline and, by family, the Fusion and OFX inserts).",
+  "recommended": "addressing.use_timeline.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.use_timeline",
+  "lane_step": [
+   "L0-G-005"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.GrabStill(side effects)",
+  "api_symbol": "Timeline.GrabStill",
+  "object": "Timeline",
+  "reality": "Grabs from the handle's timeline but makes that timeline current and opens the Color page; the still lands in the current album.",
+  "recommended": "Wrap in context.restoring_timeline and restoring_page, delete test stills.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.context.restoring_timeline",
+  "lane_step": [
+   "L0-G-005"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Project.SetCurrentTimeline(during job)",
+  "api_symbol": "Project.SetCurrentTimeline",
+  "object": "Project",
+  "reality": "Returns None and does not switch while an analysis job (DetectSceneCuts) is running; the timeline changes only after it ends.",
+  "recommended": "Check the readback (readback.set_current_timeline_checked) and wait for the job.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.readback.set_current_timeline_checked",
+  "lane_step": [
+   "L0-G-014"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.DuplicateTimeline(existing name)",
+  "api_symbol": "Timeline.DuplicateTimeline",
+  "object": "Timeline",
+  "reality": "A name that already exists is refused: returns None, makes no second timeline, opens no dialog. CreateEmptyTimeline behaves the same.",
+  "recommended": "Pick the next free name (safety.versioning.next_archive_name).",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.safety.versioning.next_archive_name",
+  "lane_step": [
+   "L0-G-005"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Project.SetSettings(value type)",
+  "api_symbol": "Project.SetSettings",
+  "object": "Project",
+  "reality": "Most settings are strings, but superScale is an int and timelineFrameRate a float: SetSettings({'superScale': '2'}) and SetSetting('superScale', '2') return False, SetSettings({'superScale': 2}) takes. SetSetting with a float frame rate is refused while SetSettings with the same float is accepted.",
+  "recommended": "compat.set_settings sends each value in the type GetSettings() reports.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.compat.set_settings",
+  "lane_step": [
+   "L0-G-013"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "MediaPool.ImportMedia(dict form)",
+  "api_symbol": "MediaPool.ImportMedia",
+  "object": "MediaPool",
+  "reality": "ImportMedia([{'FilePath': p}]) returns None and imports nothing for an ordinary file; ImportMedia([p]) imports (a second import of the same file into the same bin returns the existing item). The dict form is for image sequences.",
+  "recommended": "compat.import_media sends strings first.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.compat.import_media",
+  "lane_step": [
+   "L0-G-013"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.Export(FCPXML bundle)",
+  "api_symbol": "Timeline.Export",
+  "object": "Timeline",
+  "reality": "EXPORT_FCPXML_1_10 writes a bundle directory named as given (containing Info.fcpxml), not a file; MediaPool.ImportTimelineFromFile refuses that directory (None). FCP7 XML, EDL, OTIO, CSV, TAB, AAF and DRT write plain files.",
+  "recommended": "Read the bundle's Info.fcpxml; import FCP7 XML, EDL, OTIO or DRT instead.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L3-R-011"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.SetSetting(timelineFrameRate 29.97)",
+  "api_symbol": "Timeline.SetSetting",
+  "object": "Timeline",
+  "reality": "Setting a 29.97 or 59.94 rate is refused in every form tried (string, float, exact fraction, SetSettings dict) on a new empty timeline with useCustomSettings 1; 24, 25, 30 and 23.976 take (as SetSettings floats). A 29.97 drop-frame timeline comes from importing an FCPXML whose format is 1001/30000s DF (L8).",
+  "recommended": "Create 29.97 timelines by FCPXML import.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L8-R-028"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "MediaPoolItem.AnalyzeForSlate(return)",
+  "api_symbol": "MediaPoolItem.AnalyzeForSlate",
+  "object": "MediaPoolItem",
+  "reality": "Takes a MARKER_* constant; returns a str (\"Required package 'AI Intellisearch - Faster' is not installed.\") instead of a bool when the package is missing, and the status stays Inactive.",
+  "recommended": "utils.jobwait.run_and_wait reports a str return as the reason.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.utils.jobwait.run_and_wait",
+  "lane_step": [
+   "L0-G-014"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Project.RenderWithQuickExport(progress)",
+  "api_symbol": "Project.RenderWithQuickExport",
+  "object": "Project",
+  "reality": "Returns a status dict at once ({'JobStatus': 'Inactive'}; on the Deliver page {'JobStatus': 'Render Failed', 'Error': 'Quick Export is not supported on the current page'}). The render runs 5-54 s later while the status stays Inactive, IsRenderingInProgress() is False and the render job list is empty.",
+  "recommended": "Call it on the Edit page; judge completion from the output file; jobwait reports state 'untracked'.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.utils.jobwait.run_and_wait",
+  "lane_step": [
+   "L0-G-014",
+   "L1"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Project.CreateSubtitlesFromAudio(failure)",
+  "api_symbol": "Timeline.CreateSubtitlesFromAudio",
+  "object": "Timeline",
+  "reality": "On a timeline with no audio it returns False and the status becomes Failed with the reason in Error ('Auto Caption: There is no audio from frame N to frame N to analyze.').",
+  "recommended": "jobwait.run_and_wait copies the Error into the record.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.utils.jobwait.run_and_wait",
+  "lane_step": [
+   "L0-G-014"
+  ],
+  "source": "ours"
  }
 ]

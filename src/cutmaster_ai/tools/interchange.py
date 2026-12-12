@@ -90,6 +90,16 @@ def _import_timeline(
             code="UNTITLED_PROJECT",
             category="refused",
         )
+    warnings: list[str] = []
+    if full.lower().endswith(".drt"):
+        dropped = sorted(k for k in ("timelineName", "importSourceClips") if k in opts)
+        for key in dropped:
+            opts.pop(key)
+        if dropped:
+            warnings.append(
+                f"a .drt import ignores {dropped} (measured on 21.2.1.7): the timeline keeps the "
+                "name stored in the file, and Resolve appends ' 2' when that name is taken"
+            )
     before_ids = {t.GetUniqueId(): t.GetName() for t in addressing.list_timelines(project)}
     wanted = opts.get("timelineName")
     if wanted and wanted in before_ids.values():
@@ -111,7 +121,6 @@ def _import_timeline(
     fmt_before = _timeline_format(project) if applies else None
 
     current = project.GetCurrentTimeline()
-    warnings: list[str] = []
     result = mp.ImportTimelineFromFile(full, opts) if opts else mp.ImportTimelineFromFile(full)
     if isinstance(result, list | tuple):
         warnings.append("ImportTimelineFromFile returned a list; the first timeline is used")
@@ -217,8 +226,8 @@ def cutmaster_export_aaf(output_path: str, aaf_mode: str = "new", timeline: str 
 def cutmaster_export_otio(output_path: str, timeline: str = "") -> str:
     """Export a timeline as OTIO (OpenTimelineIO).
 
-    OTIO drops timeline markers, and its source frames are timecode-absolute
-    (86400 = 01:00:00:00 at 24 fps).
+    OTIO keeps timeline and item markers (measured on 21.2.1.7), and its source
+    frames are timecode-absolute (86400 = 01:00:00:00 at 24 fps).
 
     Args:
         output_path: Output file path (should end with .otio).
@@ -264,6 +273,11 @@ def cutmaster_import_timeline_file(
     ``source_clips_folders`` when given, otherwise lands offline, and
     ``cutmaster_relink_offline_clips`` relinks them.  A ``.otio`` failure is not a
     missing-media problem: Resolve accepts OTIO only in its own document shape.
+    Measured on 21.2.1.7: an FCP7 XML exported from this project's own media came back
+    as nothing with source clips on and imported with ``import_source_clips=False``;
+    ``timeline_name`` is honoured for XML, FCPXML (a ``.fcpxmld`` bundle returned the
+    existing timeline of that name instead: pass the ``Info.fcpxml`` inside it), OTIO,
+    AAF and EDL, and ignored for DRT.
     Known importer limits: EDL/XML transitions may render inert, B-L dissolves in an
     EDL are dropped, and an XMEML ``<file>`` holding an ``<audio><channelcount>``
     block aborts the import silently.  Resolve merges media across imports by a

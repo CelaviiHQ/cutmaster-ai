@@ -100,6 +100,7 @@ _COPY_TRAP = "TimelineItem.CopyGrades"  # replaces the target graph, returns Tru
 # tools in their files.  Keys are bare names; they are stored with the prefix.
 _SEED: dict[str, DestructiveEntry] = {
     # lane corrections, Phase 2
+    "import_fusion_comp": _e("medium", "timeline"),  # replaces the active comp
     "apply_fairlight_preset": _e("high", "timeline"),
     "auto_sync_audio": _e("high", "project"),
     "update_layout_preset": _e("medium"),
@@ -385,8 +386,27 @@ def resolve_state() -> tuple[str, str]:
         return ("", "")
 
 
-def archive_before(entry: DestructiveEntry, tool: str) -> dict:
+#: Tools whose ``snapshot="project"`` must cover the project *named in the call*, not the open
+#: one: full tool name -> the argument that holds the project name.  Lanes add a row when a
+#: destructive tool takes a project name.
+PROJECT_NAME_ARGS: dict[str, str] = {"cutmaster_delete_project": "name"}
+
+
+def archive_before(entry: DestructiveEntry, tool: str, args: dict | None = None) -> dict:
     """Opt-in pre-operation archive; returns ``{archived, reason, ...}``."""
+    name_arg = PROJECT_NAME_ARGS.get(_full(tool))
+    if entry.snapshot == "project" and name_arg:
+        from ..resolve import get_resolve
+        from .versioning import snapshot_named_project
+
+        name = (args or {}).get(name_arg)
+        if not isinstance(name, str) or not name:
+            return {"archived": False, "reason": f"no project name in the call ({name_arg!r})"}
+        resolve = get_resolve()
+        if not resolve:
+            return {"archived": False, "reason": "Resolve is not reachable"}
+        return snapshot_named_project(resolve, name, f"pre_{bare(tool)}")
+
     from ..resolve import _boilerplate
 
     resolve, project, media_pool = _boilerplate()
@@ -409,6 +429,17 @@ def archive_before(entry: DestructiveEntry, tool: str) -> dict:
 # ---------------------------------------------------------------------------
 # Middleware
 # ---------------------------------------------------------------------------
+
+
+def _accepts_args(fn) -> bool:
+    """True when the archive callable takes the call's arguments as a third parameter."""
+    import inspect
+
+    try:
+        params = list(inspect.signature(fn).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    return len(params) >= 3 or any(p.kind is p.VAR_POSITIONAL for p in params)
 
 
 class SafetyMiddleware(Middleware):
@@ -462,7 +493,7 @@ class SafetyMiddleware(Middleware):
             self._auto_archive if self._auto_archive is not None else auto_archive_enabled()
         )
         if archive_on and entry.snapshot != "none":
-            res = await asyncio.to_thread(self._archive_safely, entry, name)
+            res = await asyncio.to_thread(self._archive_safely, entry, name, args)
             if not res.get("archived"):
                 self.audit.write("blocked", name, reason="archive_failed", detail=res.get("reason"))
                 raise DestructiveBlocked(
@@ -478,8 +509,10 @@ class SafetyMiddleware(Middleware):
             self.audit.write("failed", name, error=f"{type(exc).__name__}: {exc}")
             raise
 
-    def _archive_safely(self, entry, name):
+    def _archive_safely(self, entry, name, args=None):
         try:
+            if _accepts_args(self._archive):
+                return self._archive(entry, name, args)
             return self._archive(entry, name)
         except Exception as exc:  # noqa: BLE001
             return {"archived": False, "reason": f"{type(exc).__name__}: {exc}"}

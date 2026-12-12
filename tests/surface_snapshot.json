@@ -341,7 +341,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Add a marker to a timeline item (frame offset from the clip start) and read it back.",
+      "description": "Add a marker to a timeline item (frame offset from the clip start) and read it back.\n\nThe frame is counted from the start of the item's **source clip**, not from the\nitem's in point: on a trimmed item (in point 10) a marker at frame 5 is accepted and\nkeeps key 5 (measured on 21.2.1.7).  A frame past the clip's end is refused.",
       "name": "cutmaster_add_item_marker",
       "output_schema": {
         "properties": {
@@ -374,7 +374,7 @@
             "type": "integer"
           },
           "frame": {
-            "description": "Frame offset from clip start (0 = the clip's first frame).",
+            "description": "Frame offset from the source clip's start (0 = the clip's first frame).",
             "type": "integer"
           },
           "item_index": {
@@ -498,7 +498,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Add the current timeline to the render queue with the current settings.\n\nRefuses when the project has never had an output folder (``AddRenderJob``\nreturns ``''``).  Returns the queued job's entry (``TargetDir``,\n``OutputFilename``, marks, format) so the caller sees what was queued.",
+      "description": "Add the current timeline to the render queue with the current settings.\n\nResolve blocks behind a modal \"Render Path Inaccessible\" dialog when a job is\nqueued with no valid output folder (measured on 21.2.1.7; the documented ``''``\nreturn does not happen), so this refuses unless an output folder is known:\n``target_dir`` (set first; created with ``create_dir``) or the folder of a job\nalready in the queue.  Returns the queued job's entry (``TargetDir``,\n``OutputFilename``, marks, format) so the caller sees what was queued.",
       "name": "cutmaster_add_render_job",
       "output_schema": {
         "properties": {
@@ -514,7 +514,18 @@
       },
       "parameters": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "create_dir": {
+            "default": false,
+            "description": "Create ``target_dir`` when it does not exist.",
+            "type": "boolean"
+          },
+          "target_dir": {
+            "default": "",
+            "description": "Output folder to set before queuing (optional).",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "tags": [
@@ -608,7 +619,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Add a track to a timeline (at most 32 per type).\n\nAudio levels: A1 plays at source level, mono strips added as A2 to A16 play 3 dB\ndown per channel, and an audio track cloned offline without a Fairlight strip\nrenders silent.\n\n``index`` places the new track.  Blackmagic documents only the ``sub_type`` form\nof ``AddTrack``; the placing form is undocumented, so the tool checks that the\ntrack landed where asked and returns an error for ``index`` when it did not (it\nnever silently appends).",
+      "description": "Add a track to a timeline (at most 32 per type).\n\nAudio levels: A1 plays at source level, mono strips added as A2 to A16 play 3 dB\ndown per channel, and an audio track cloned offline without a Fairlight strip\nrenders silent.\n\n``index`` places the new track (existing tracks from that index up, with their\nitems, move up one).  Blackmagic documents only the ``sub_type`` form of\n``AddTrack``; the placing form ``{\"audioType\", \"index\"}`` works on 21.2.1.7\n(measured), but Resolve itself appends silently for an index of 0 or past the end,\nso the tool refuses those before calling and checks that the track landed where\nasked, returning an error when it did not.  When every track from ``index`` up is\nempty a placed and an appended track look the same: ``placement_checked`` is then\nnull and a warning says so.",
       "name": "cutmaster_add_track",
       "output_schema": {
         "properties": {
@@ -863,7 +874,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Apply a DCTL to a colour-graph node through ``Graph.SetLUT``, and read it back.\n\nResolves the DCTL by name across the user and system DCTL dirs (several\nmatches are an error: give a relative path). ``SetLUT`` is tried with the\npath as given, after ``Project.RefreshLUTList()``, and last with a byte copy\nstaged under the master LUT folder's ``MCP/`` directory (that folder may\nneed administrator rights; the error then says so and gives the copy\ncommand). The result is checked with ``GetLUT``.\n\nA DCTL applied this way runs as a LUT with its ``DEFINE_UI_PARAMS`` at their\ndefaults and no controls; the controls exist only in the ResolveFX DCTL\nplugin.",
+      "description": "Apply a DCTL to a colour-graph node through ``Graph.SetLUT``, and read it back.\n\nResolves the DCTL by name across the user and system DCTL dirs (several\nmatches are an error: give a relative path). ``SetLUT`` is tried with the\npath as given, after ``Project.RefreshLUTList()``, and last with a byte copy\nstaged under the master LUT folder's ``MCP/`` directory (that folder may\nneed administrator rights; the error then says so and gives the copy\ncommand). The result is checked with ``GetLUT``.\n\nMeasured on 21.2.1.7: ``SetLUT`` returns False for an absolute path into the\nper-user LUT folder and for a path relative to it, so the staged ``MCP/<name>``\nform is the one that applies (the staged copy stays in the master folder).\n\nA DCTL applied this way runs as a LUT with its ``DEFINE_UI_PARAMS`` at their\ndefaults and no controls; the controls exist only in the ResolveFX DCTL\nplugin.",
       "name": "cutmaster_apply_dctl_to_node",
       "output_schema": {
         "properties": {
@@ -1166,7 +1177,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Create a timeline from all clips in a bin with track configuration.\n\nThis workflow:\n1. Creates a timeline from the bin's clips (the bin is made the media pool's\n   current bin for the call and restored)\n2. Adds empty tracks up to the requested counts (at most 32 each; audio tracks\n   are stereo)\n3. Names the newly added tracks (all tracks with ``rename_tracks``)\n\n``CreateTimelineFromClips`` has no track or media-type field, so every clip lands\nwhere Resolve puts it and the extra tracks are empty.  The caller's current\ntimeline is restored unless ``make_current``.",
+      "description": "Create a timeline from all clips in a bin with track configuration.\n\nThis workflow:\n1. Creates a timeline from the bin's clips (the bin is made the media pool's\n   current bin for the call and restored)\n2. Adds empty tracks up to the requested counts (at most 32 each; audio tracks\n   are stereo)\n3. Names the newly added tracks (all tracks with ``rename_tracks``)\n\nTimeline pool items in the bin are skipped (Resolve files a new timeline in the\ncurrent bin, so a bin that was assembled from holds them).\n``CreateTimelineFromClips`` has no track or media-type field, so every clip lands\nwhere Resolve puts it and the extra tracks are empty.  The caller's current\ntimeline is restored unless ``make_current``.",
       "name": "cutmaster_assembly_from_bin",
       "output_schema": {
         "properties": {
@@ -1294,7 +1305,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Sync audio across a list of media-pool clips.\n\nWraps ``MediaPool.AutoSyncAudio([items], {audioSyncSettings})``. The list\nmust contain at least one video clip and one audio clip (judged from each\nclip's ``Type`` property), and a minimum of two items total. Every clip is\nresolved first and one miss or ambiguous name fails the whole call.\n\nResolve's return value is not trusted: the ``Synced Audio`` property of\nevery clip is read before and after, and ``synced`` is true only when a\nproperty changed. A synced pair links audio to video: the call moves audio\nlinks, so a project snapshot first is prudent.",
+      "description": "Sync audio across a list of media-pool clips.\n\nWraps ``MediaPool.AutoSyncAudio([items], {audioSyncSettings})``. The list\nmust contain at least one video clip and one audio clip (judged from each\nclip's ``Type`` property), and a minimum of two items total. Every clip is\nresolved first and one miss or ambiguous name fails the whole call.\n\nResolve's return value is not trusted: the ``Synced Audio`` property of\nevery clip is read before and after, and ``synced`` is true only when a\nproperty changed. A synced pair links audio to video: the call moves audio\nlinks, so a project snapshot first is prudent. Measured on 21.2.1.7: Resolve\nwrites the link on the video clip only (its ``Synced Audio`` becomes the\naudio file's name, ``Audio Offset`` the shift in frames) and leaves the audio\nclip's property empty, so ``linked`` and ``newly_linked`` name video clips.\nClip ``Type`` values are ``Video``, ``Audio`` and ``Video + Audio``.",
       "name": "cutmaster_auto_sync_audio",
       "output_schema": {
         "properties": {
@@ -1567,7 +1578,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Apply chroma key (green/blue screen removal) to timeline clips via Fusion DeltaKeyer.\n\nBuilds a Fusion composition with a DeltaKeyer node (named ``CM_DeltaKeyer``,\nreused on a rerun) that keys out the specified background color. Works with\nany solid-color backdrop: green screen, blue screen, or custom colors.\n\nPresets: 'green', 'blue', 'bright-green' (#00FF00), 'chroma-green'\n(studio green), 'chroma-blue' (studio blue).\n\nFor custom key colors, set key_color_r/g/b (0.0\u20131.0 range) \u2014 these\noverride the preset.\n\nThe keyer is inserted in front of ``MediaOut``: whatever fed ``MediaOut``\n(``MediaIn``, or a node already in the chain) now feeds the keyer. Every\nparameter is read back and returned under ``written``; a clip whose keyer did\nnot take them is counted under ``failed``. The Fusion page is opened for the\nwork and the previous page is restored. Refused while the timeline plays.",
+      "description": "Apply chroma key (green/blue screen removal) to timeline clips via Fusion DeltaKeyer.\n\nBuilds a Fusion composition with a DeltaKeyer node (named ``CM_DeltaKeyer``,\nreused on a rerun) that keys out the specified background color. Works with\nany solid-color backdrop: green screen, blue screen, or custom colors.\n\nPresets: 'green', 'blue', 'bright-green' (#00FF00), 'chroma-green'\n(studio green), 'chroma-blue' (studio blue).\n\nFor custom key colors, set key_color_r/g/b (0.0\u20131.0 range) \u2014 these\noverride the preset.\n\nThe keyer is inserted in front of ``MediaOut``: whatever fed ``MediaOut``\n(``MediaIn``, or a node already in the chain) now feeds the keyer. Every\nparameter is read back and returned under ``written``; a clip whose keyer did\nnot take them is counted under ``failed``. Works from any page: on 21.2.1.7\n``AddFusionComp``, ``GetFusionCompByIndex``, ``AddTool`` and the input writes\nall work from the Edit page, so the page is not changed.",
       "name": "cutmaster_chroma_key",
       "output_schema": {
         "properties": {
@@ -1847,7 +1858,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Close the current project (returns to Project Manager) and report the real state.\n\n``CloseProject`` does not save.  Closing during a render orphans the render\nand wedges Resolve until restart, so this refuses while one runs unless\n``stop_render`` is True (the render is stopped and must clear first).",
+      "description": "Close the current project and report the real state.\n\nOn 21.2.1.7 Resolve opens an empty 'Untitled Project' afterwards (``open_now``);\nthe other project tools treat that empty project as nothing to save.\n``CloseProject`` does not save.  Closing during a render orphans the render\nand wedges Resolve until restart, so this refuses while one runs unless\n``stop_render`` is True (the render is stopped and must clear first).",
       "name": "cutmaster_close_project",
       "output_schema": {
         "properties": {
@@ -2642,7 +2653,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Generate a subtitle track on a timeline via Resolve's AI.\n\nThe call returns before captions exist (non-blocking since Resolve 21.1.1).  The\ntool polls ``GetCreateSubtitlesFromAudioStatus`` until the job is ``Complete``,\n``Cancelled`` or ``Failed``, holds the target timeline until then, and counts\nsubtitle tracks before and after: the count is the verdict, since an accepted\njob can still add nothing.  A call that outlives ``wait_seconds`` returns\n``complete: false`` and the job keeps running (nothing is cancelled).  A subtitle\ntrack must be styled once in the UI before text applies.",
+      "description": "Generate a subtitle track on a timeline via Resolve's AI.\n\nThe call returns before captions exist (non-blocking since Resolve 21.1.1).  The\ntool polls ``GetCreateSubtitlesFromAudioStatus`` until the job is ``Complete``,\n``Cancelled`` or ``Failed``, holds the target timeline until then, and counts\nsubtitle tracks before and after: the count is the verdict, since an accepted\njob can still add nothing.  A call that outlives ``wait_seconds`` returns\n``complete: false`` and the job keeps running (nothing is cancelled).  A subtitle\ntrack must be styled once in the UI before text applies.  A timeline with no audio\nclips is refused (Resolve returns False for it).  The first call after Resolve\nstarts can return ``None`` and start nothing; the tool reports that as not started.",
       "name": "cutmaster_create_subtitles_from_audio",
       "output_schema": {
         "properties": {
@@ -2691,7 +2702,7 @@
           },
           "settings_form": {
             "default": "enum",
-            "description": "``enum`` (SUBTITLE_* constants as keys, the form measured on\n21.0) or ``string`` (the string keys the 21.2.1 stub documents). Which one\n21.2.1 accepts is unmeasured; a rejected form is silent.",
+            "description": "``enum`` (SUBTITLE_* constants as keys, the form measured on\n21.0) or ``string`` (the string keys the 21.2.1 stub documents). Both are\naccepted on 21.2.1.7.",
             "type": "string"
           },
           "timeline": {
@@ -2773,7 +2784,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Create a timeline populated with the specified clips.\n\nEvery name (or clip id or file path) must resolve to exactly one clip, or\nnothing is created.  ``CreateTimelineFromClips`` takes no track or media-type\nfield: clips land where Resolve puts them.  The media pool's current bin is set\nto the clips' bin for the call and restored.  Ordinary clips are checked by pool\nid after creation.  The caller's current timeline is restored unless\n``make_current``.",
+      "description": "Create a timeline populated with the specified clips.\n\nEvery name (or clip id or file path) must resolve to exactly one clip, or\nnothing is created.  ``CreateTimelineFromClips`` takes no track or media-type\nfield: clips land where Resolve puts them.  The media pool's current bin is set\nto the clips' bin for the call and restored; Resolve files the new timeline's pool\nitem in that bin (measured on 21.2.1.7), so the clips' bin ends up holding it.\nOrdinary clips are checked by pool id after creation.  The caller's current timeline is restored unless\n``make_current``.",
       "name": "cutmaster_create_timeline_from_clips",
       "output_schema": {
         "properties": {
@@ -2861,7 +2872,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Delete bins by id or name.  The root bin is refused.\n\nWhether ``MediaPool.DeleteFolders`` also removes the clips inside a bin is\nnot documented and has not been measured (Blackmagic: \"Deletes specified\nsubfolders in the media pool\").  Treat it as removing them.  The result\nlists every bin and every clip that was inside, and reports which of those\nclips are still in the pool afterwards, so the outcome is on record.\n\nEvery reference is resolved before anything is deleted; one miss fails the\nwhole call.",
+      "description": "Delete bins by id or name.  The root bin is refused.\n\n**This deletes the clips inside the bin too.**  Measured on 21.2.1.7:\n``MediaPool.DeleteFolders`` on a bin that held two clips removed the bin and\nboth clips from the pool (Blackmagic's text is only \"Deletes specified\nsubfolders in the media pool\"); timelines held in the bin go with it.  The\nresult lists every bin and every clip that was inside, and\n``clips_still_in_pool`` is read back afterwards.  Resolve also makes the\ndeleted bin's parent the current bin; this tool puts the previous one back\n(unless that bin was itself deleted).\n\nEvery reference is resolved before anything is deleted; one miss fails the\nwhole call.",
       "name": "cutmaster_delete_bins",
       "output_schema": {
         "properties": {
@@ -3024,7 +3035,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Delete a Fusion composition by name. Destructive: the comp's nodes are lost.",
+      "description": "Delete a Fusion composition by name. Destructive: the comp's nodes are lost.\n\nThe item's active composition cannot be deleted (Resolve returns False): load\nanother composition first with ``cutmaster_load_fusion_comp``.",
       "name": "cutmaster_delete_fusion_comp",
       "output_schema": {
         "properties": {
@@ -3488,7 +3499,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Delete timeline markers of one color, or every marker with 'All'.\n\n``Timeline.Export`` to OTIO drops timeline markers and ``EXPORT_DRT`` drops item\nmarkers: export before relying on them surviving.",
+      "description": "Delete timeline markers of one color, or every marker with 'All'.\n\n``EXPORT_DRT`` drops item markers; OTIO keeps timeline and item markers (measured\non 21.2.1.7).",
       "name": "cutmaster_delete_timeline_markers_by_color",
       "output_schema": {
         "properties": {
@@ -3626,7 +3637,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Delete a grade version and check it is gone.",
+      "description": "Delete a grade version and check it is gone.\n\nResolve refuses to delete the active version (``DeleteVersionByName`` returns\nFalse; measured on 21.2.1.7): load another one first with ``cutmaster_load_version``.",
       "name": "cutmaster_delete_version",
       "output_schema": {
         "properties": {
@@ -3862,7 +3873,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Execute a Lua script against the running Resolve and Fusion.\n\nNeeds Resolve 21.1 or newer, which ships the LuaJIT 5.1 ``fuscript``\ninterpreter. The script runs in a child process with ``resolve``,\n``fusion`` and ``comp`` (the Fusion page's current comp, or nil) as\nglobals. ``print()`` output comes back as ``stdout``; a final ``return``\nvalue comes back as ``result`` (as text). Lua has ``os`` and ``io``.\nDisabled when ``CUTMASTER_DISABLE_CODE_EXECUTION`` is set.\n\nWhen ``fuscript`` is not installed the script is handed to\n``Fusion.Execute`` instead. That call returns nothing and gives no\ncompletion signal, so the reply says ``\"executed\": \"unverified\"``: read the\nstate back to learn whether it ran.\n\nReturns JSON: ``{\"ok\", \"route\", \"result\", \"stdout\", \"stderr\", \"truncated\"}``.",
+      "description": "Execute a Lua script against the running Resolve and Fusion.\n\nNeeds Resolve 21.1 or newer, which ships the LuaJIT 5.1 ``fuscript``\ninterpreter. The script runs in a child process with ``resolve``,\n``fusion`` and ``comp`` (the Fusion page's current comp, or nil) as\nglobals. ``print()`` output comes back as ``stdout``; a final ``return``\nvalue comes back as ``result`` (as text). Lua has ``os`` and ``io``.\nDisabled when ``CUTMASTER_DISABLE_CODE_EXECUTION`` is set.\n\nWhen ``fuscript`` is not installed the script is handed to\n``Fusion.Execute`` instead. On 21.2.1.7 that call does run the script (a\n``SetData`` / ``GetData`` round trip reads back), but it returns nothing and\ngives no completion signal or error, so the reply says ``\"executed\":\n\"unverified\"``: read the state back to learn what it did.\n\nReturns JSON: ``{\"ok\", \"route\", \"result\", \"stdout\", \"stderr\", \"truncated\"}``.",
       "name": "cutmaster_execute_lua",
       "output_schema": {
         "properties": {
@@ -4365,7 +4376,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Export a timeline as OTIO (OpenTimelineIO).\n\nOTIO drops timeline markers, and its source frames are timecode-absolute\n(86400 = 01:00:00:00 at 24 fps).",
+      "description": "Export a timeline as OTIO (OpenTimelineIO).\n\nOTIO keeps timeline and item markers (measured on 21.2.1.7), and its source\nframes are timecode-absolute (86400 = 01:00:00:00 at 24 fps).",
       "name": "cutmaster_export_otio",
       "output_schema": {
         "properties": {
@@ -4583,7 +4594,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Export a timeline to a file and verify the file.\n\nThe project is saved first (Resolve exports the saved state).  The result is\n``{path, bytes, type, subtype, warnings}``; warnings list what the format drops\n(OTIO drops timeline markers, DRT drops item markers, EDL is video-only, ...).",
+      "description": "Export a timeline to a file and verify the file.\n\nThe project is saved first as a precaution (Resolve 21.2.1.7 exports the live state, so\nunsaved edits are included).  The result is\n``{path, bytes, type, subtype, warnings}``; warnings list what the format drops\n(DRT drops item markers, EDL is video-only, ...; OTIO keeps timeline and item markers).",
       "name": "cutmaster_export_timeline",
       "output_schema": {
         "properties": {
@@ -7061,7 +7072,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Get the current render settings by reading them back from a queued job.\n\n``Project.GetRenderSettings`` does not exist, so this adds a render job,\nreads its entry from ``GetRenderJobList()`` and deletes it again (the queue\nis left as it was).  Returns ``{source: \"queue_readback\", job: {...},\nformat, codec, render_mode, not_readable, notes}``.  If the project never had\nan output folder ``AddRenderJob`` returns ``''``: only format, codec and mode\nare returned, with a ``reason``.\n\nLimits: ``CustomName`` cannot be read back or cleared, ``TargetDir`` cannot\nbe cleared once set, and the keys in ``not_readable`` are not part of the\njob entry at all.  The user's page is restored.",
+      "description": "Get the current render settings by reading them back from a queued job.\n\n``Project.GetRenderSettings`` does not exist, so this adds a render job,\nreads its entry from ``GetRenderJobList()`` and deletes it again (the queue\nis left as it was).  Returns ``{source: \"queue_readback\", job: {...},\nformat, codec, render_mode, not_readable, notes}``.\n\n``AddRenderJob`` with no valid output folder blocks Resolve behind a modal\n\"Render Path Inaccessible\" dialog (measured on 21.2.1.7), so the job is queued\nonly when an output folder is known: ``target_dir`` (set first, created with\n``create_dir``) or the folder of a job already in the queue.  Otherwise only\nformat, codec and mode are returned, with a ``reason``.\n\nLimits: ``CustomName`` cannot be read back or cleared, ``TargetDir`` cannot\nbe cleared once set, and the keys in ``not_readable`` are not part of the\njob entry at all.  The user's page is restored.",
       "name": "cutmaster_get_render_settings",
       "output_schema": {
         "properties": {
@@ -7077,7 +7088,18 @@
       },
       "parameters": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "create_dir": {
+            "default": false,
+            "description": "Create ``target_dir`` when it does not exist.",
+            "type": "boolean"
+          },
+          "target_dir": {
+            "default": "",
+            "description": "Output folder to set before reading back (optional).",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "tags": [
@@ -7309,7 +7331,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Grab a still from the current frame in the timeline into the Gallery.\n\nEvery grab adds a still to the current album; remove it with ``cutmaster_delete_stills``.\nRefused while the playhead is moving. Returns the album name, the still counts before\nand after and the new still's index (a still has no id; the index is its address).",
+      "description": "Grab a still from the current frame in the timeline into the Gallery.\n\nEvery grab adds a still to the current album; remove it with ``cutmaster_delete_stills``.\nRefused while the playhead is moving. Returns the album name, the still counts before\nand after and the new still's index (a still has no id; the index is its address).\nMeasured on 21.2.1.7: the grab works from any page and itself switches Resolve to the\nColor page, so the starting page is put back.",
       "name": "cutmaster_grab_still",
       "output_schema": {
         "properties": {
@@ -7437,12 +7459,12 @@
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Import a Fusion composition from a .comp file.\n\nA comp file can carry Lua that Resolve runs when it renders (the\n``FrameRenderScript``, ``StartRenderScript`` and ``EndRenderScript`` inputs).\nThe file is scanned for those first: with ``CUTMASTER_DISABLE_CODE_EXECUTION``\nset an import that has them is refused; otherwise they are listed in\n``embedded_scripts``. The scan is a text check, not a sandbox, and Resolve's\n\"Automatic scripted actions\" preference decides whether they run. An imported\ncomp renders black on Resolve 19.x (it renders from a disk cache); 21 renders\nit live.",
+      "description": "Import a Fusion composition from a .comp file.\n\nOn an item that already has a composition, Resolve 21.2.1.7 puts the file's\ntools into the item's active composition, replacing what it held, and adds no\nnew comp (``replaced_active_comp: true``); the stub says it adds one. Only an\nitem with no composition gets a new one.\n\nA comp file can carry Lua that Resolve runs when it renders (the\n``FrameRenderScript``, ``StartRenderScript`` and ``EndRenderScript`` inputs).\nThe file is scanned for those first: with ``CUTMASTER_DISABLE_CODE_EXECUTION``\nset an import that has them is refused; otherwise they are listed in\n``embedded_scripts``. The scan is a text check, not a sandbox, and Resolve's\n\"Automatic scripted actions\" preference decides whether they run. An imported\ncomp renders black on Resolve 19.x (it renders from a disk cache); 21 renders\nit live.",
       "name": "cutmaster_import_fusion_comp",
       "output_schema": {
         "properties": {
@@ -7491,7 +7513,7 @@
         "type": "object"
       },
       "tags": [
-        "safety:write"
+        "safety:destructive"
       ],
       "title": "Import fusion comp"
     },
@@ -7784,7 +7806,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Import a timeline from a file (AAF, EDL, XML, FCPXML, DRT, OTIO).\n\nWhen the import fails with ``import_source_clips`` on (the normal state of an AAF\nor XML turnover whose source paths do not resolve), retry with\n``import_source_clips=False``: Resolve then links to clips in\n``source_clips_folders`` when given, otherwise lands offline, and\n``cutmaster_relink_offline_clips`` relinks them.  A ``.otio`` failure is not a\nmissing-media problem: Resolve accepts OTIO only in its own document shape.\nKnown importer limits: EDL/XML transitions may render inert, B-L dissolves in an\nEDL are dropped, and an XMEML ``<file>`` holding an ``<audio><channelcount>``\nblock aborts the import silently.  Resolve merges media across imports by a\ncoarse identity, so verify per-item paths after importing into a non-empty\nproject.  The caller's current timeline is restored unless ``make_current``.",
+      "description": "Import a timeline from a file (AAF, EDL, XML, FCPXML, DRT, OTIO).\n\nWhen the import fails with ``import_source_clips`` on (the normal state of an AAF\nor XML turnover whose source paths do not resolve), retry with\n``import_source_clips=False``: Resolve then links to clips in\n``source_clips_folders`` when given, otherwise lands offline, and\n``cutmaster_relink_offline_clips`` relinks them.  A ``.otio`` failure is not a\nmissing-media problem: Resolve accepts OTIO only in its own document shape.\nMeasured on 21.2.1.7: an FCP7 XML exported from this project's own media came back\nas nothing with source clips on and imported with ``import_source_clips=False``;\n``timeline_name`` is honoured for XML, FCPXML (a ``.fcpxmld`` bundle returned the\nexisting timeline of that name instead: pass the ``Info.fcpxml`` inside it), OTIO,\nAAF and EDL, and ignored for DRT.\nKnown importer limits: EDL/XML transitions may render inert, B-L dissolves in an\nEDL are dropped, and an XMEML ``<file>`` holding an ``<audio><channelcount>``\nblock aborts the import silently.  Resolve merges media across imports by a\ncoarse identity, so verify per-item paths after importing into a non-empty\nproject.  The caller's current timeline is restored unless ``make_current``.",
       "name": "cutmaster_import_timeline_file",
       "output_schema": {
         "properties": {
@@ -8033,7 +8055,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Insert a new Fusion composition clip into the current timeline.\n\nThe ``Insert*IntoTimeline`` calls take no track: the clip lands on the video\nsource-patch track (V1), and nothing is returned when V1 is locked. Returns the item's name, track and\ntimeline frames (``GetStart`` / ``GetEnd`` / ``GetDuration``; from 21.2.1\n``GetLeftOffset`` / ``GetRightOffset`` fail for Fusion compositions).",
+      "description": "Insert a new Fusion composition clip into the current timeline.\n\nThe ``Insert*IntoTimeline`` calls take no track: the clip lands on the video\nsource-patch track (V1) at the playhead (an item under the playhead is split\nand later items ripple; the playhead moves to the end of the new clip), and\nnothing is returned when V1 is locked. Returns the item's name, track and\ntimeline frames (``GetStart`` / ``GetEnd`` / ``GetDuration``; from 21.2.1\n``GetLeftOffset`` / ``GetRightOffset`` fail for Fusion compositions).",
       "name": "cutmaster_insert_fusion_comp_into_timeline",
       "output_schema": {
         "properties": {
@@ -12994,7 +13016,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Set render settings, one key per Resolve call, and say which keys were refused.\n\nSettings layer on top of whatever preset is loaded; pass ``from_preset`` to\nload a named preset first (validated against the preset list).  Unknown keys\nare dropped and listed in ``ignored_settings``.",
+      "description": "Set render settings, one key per Resolve call, and say which keys were refused.\n\nSettings layer on top of whatever preset is loaded; pass ``from_preset`` to\nload a named preset first (validated against the preset list).  Unknown keys\nare dropped and listed in ``ignored_settings``.  FormatWidth, FormatHeight,\nFrameRate and AudioBitDepth revert to the timeline's values when the page leaves\nDeliver (measured on 21.2.1.7), so they do not carry into a job queued by a later call.",
       "name": "cutmaster_set_render_settings",
       "output_schema": {
         "properties": {
@@ -13023,7 +13045,7 @@
           },
           "marks_relative_to_timeline_start": {
             "default": false,
-            "description": "MarkIn/MarkOut are absolute record frames\n(Resolve clamps below ``Timeline.GetStartFrame()``).  True adds the\nstart frame, so a range read from ``GetMarkInOut`` can be passed as is.\nGiving marks sets SelectAllFrames False; giving none sets it True.",
+            "description": "MarkIn/MarkOut are absolute record frames\n(Resolve clamps below ``Timeline.GetStartFrame()``).  True adds the\nstart frame, so a range read from ``GetMarkInOut`` can be passed as is.\nGiving marks selects that range (writing the marks is the switch: a lone\n``SelectAllFrames=False`` is refused on 21.2.1.7); giving none sets SelectAllFrames True.",
             "type": "boolean"
           },
           "settings": {
@@ -13061,7 +13083,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Set the playback speed of a video timeline item (Resolve 21.1 and later).\n\n``SetSpeed`` is the only speed write; on an earlier build the tool says so and\nchanges nothing.  ``speed`` 0 is a freeze frame.  Retime quality\n(``retime_process``, ``motion_estimation``) is written first as constants.\nThe result reports ``GetSpeed()``.  Audio speed is not promised: an audio\ntimemap can read back retimed and still render at 100%.",
+      "description": "Set the playback speed of a video timeline item (Resolve 21.1 and later).\n\n``SetSpeed`` is the only speed write; on an earlier build the tool says so and\nchanges nothing.  ``speed`` 0 is a freeze frame.  Retime quality\n(``retime_process``, ``motion_estimation``) is written first as constants.\nThe result reports ``GetSpeed()``.  Audio speed is not promised: an audio\ntimemap can read back retimed and still render at 100%.  Without ``ripple`` the\nitem keeps its start: slowing to 50% keeps its length and uses half the source\n(a 143-frame item reads source 0 to 71), speeding up to 200% shortens it and leaves\na gap (measured on 21.2.1.7); with ``ripple`` the length follows the speed.",
       "name": "cutmaster_set_speed",
       "output_schema": {
         "properties": {
@@ -14322,7 +14344,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Trigger Resolve's transcription on a single media-pool clip (Studio).\n\nSince Resolve 21.1.1 the call only queues the job, so this tool polls\n``Project.GetTranscribeAudioStatus()`` for up to ``wait_seconds`` and then\nchecks the clip itself (``Transcription Status`` and, on builds that have\nit, ``GetTranscription()``).  When the wait runs out the result is\n``{done: false, status}`` and the job keeps running in Resolve.  A second\ntranscription while one is in progress is refused (the status is project\nwide).  Below 21.1.1 the call blocks and its result is final.\n\nThere is no language argument: the language is the project's Speech\nRecognition setting.  Extended language models need an Extras download;\nwithout it Resolve uses its built-in models.",
+      "description": "Trigger Resolve's transcription on a single media-pool clip (Studio).\n\nSince Resolve 21.1.1 the call only queues the job, so this tool polls\n``Project.GetTranscribeAudioStatus()`` for up to ``wait_seconds`` and then\nchecks the clip itself (``Transcription Status`` and, on builds that have\nit, ``GetTranscription()``).  When the wait runs out the result is\n``{done: false, status}`` and the job keeps running in Resolve.  A second\ntranscription while one is in progress is refused (the status is project\nwide).  Below 21.1.1 the call blocks and its result is final.  On 21.2.1.7 the\nstatus goes ``Initializing`` (already there when the call returns), ``Analyzing``,\n``Complete`` and then stays ``Complete`` until the next job; it never returns to\n``Inactive``, so ``Complete`` means idle, not \"this clip is done\" (the clip's own\n``Transcription Status`` and ``GetTranscription()`` decide that).\n\nThere is no language argument: the language is the project's Speech\nRecognition setting.  Extended language models need an Extras download;\nwithout it Resolve uses its built-in models.",
       "name": "cutmaster_transcribe_clip",
       "output_schema": {
         "properties": {
@@ -14371,7 +14393,7 @@
               }
             ],
             "default": null,
-            "description": "Identify speakers (Resolve 21.0+); omitted = Resolve's default."
+            "description": "Identify speakers (Resolve 21.0+).  Omitted sends nothing and\nResolve's default is ON (21.2.1.7: omitted and True both label segments\n'Speaker 1', 'Speaker 2'; False gives one segment with no speaker)."
           },
           "wait_seconds": {
             "default": 30.0,
@@ -14442,7 +14464,7 @@
               }
             ],
             "default": null,
-            "description": "Identify speakers (Resolve 21.0+)."
+            "description": "Identify speakers (Resolve 21.0+); omitted = on (see\n``cutmaster_transcribe_clip``)."
           },
           "wait_seconds": {
             "default": 30.0,

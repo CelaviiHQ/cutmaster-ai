@@ -134,11 +134,63 @@ FIXTURE_SPECS: dict[str, list[str]] = {
 }
 
 
+SPEECH_TEXT = (
+    "Hello. This is a short test of the cut master transcription. "
+    "The quick brown fox jumps over the lazy dog. Thank you for listening."
+)
+
+
+def make_speech_fixtures(ffmpeg: str) -> list[Path]:
+    """``speech.wav`` (macOS ``say``, 7.6 s) and ``av_speech.mov`` (gray video + that speech).
+
+    The transcription, slate, subtitle and smart-reframe probes (L0-G-014) need real speech;
+    a sine tone transcribes to nothing. Skipped quietly where ``say`` is not installed.
+    """
+    say = shutil.which("say")
+    wav, mov = FIXTURES / "speech.wav", FIXTURES / "av_speech.mov"
+    if wav.exists() and mov.exists():
+        return [wav, mov]
+    if not say:
+        return []
+    FIXTURES.mkdir(parents=True, exist_ok=True)
+    aiff = FIXTURES / "speech.aiff"
+    subprocess.run([say, "-o", str(aiff), SPEECH_TEXT], check=True)
+    subprocess.run(
+        [ffmpeg, "-y", "-loglevel", "error", "-i", str(aiff), "-ar", "48000", "-ac", "1", str(wav)],
+        check=True,
+    )
+    aiff.unlink()
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=gray:size=640x360:rate=24:duration=12",
+            "-i",
+            str(wav),
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(mov),
+        ],
+        check=True,
+    )
+    return [wav, mov]
+
+
 def make_fixtures() -> list[Path]:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         sys.exit("ffmpeg not found on PATH")
-    made = []
+    made = make_speech_fixtures(ffmpeg)
     for rel, args in FIXTURE_SPECS.items():
         out = FIXTURES / rel
         probe = out if "%" not in rel else FIXTURES / "seq" / "seq_001.png"
@@ -300,12 +352,23 @@ def main() -> int:
     print(f"{len(files)} fixture files under {FIXTURES.relative_to(ROOT)}")
     if args.fixtures_only:
         return 0
-    resolve = connect()
-    pm, project, plan = ensure_project(resolve, args.confirm_switch)
-    if project is None:
-        return 0
-    report = build(project)
-    pm.SaveProject()
+    from cutmaster_ai.resolve_gate import hold
+
+    with hold("make_scratch_project", timeout=900, deadline=300):
+        resolve = connect()
+        pm, project, plan = ensure_project(resolve, args.confirm_switch)
+        if project is None:
+            return 0
+        pool = project.GetMediaPool()
+        folder, timeline = pool.GetCurrentFolder(), project.GetCurrentTimeline()
+        report = build(project)
+        # the build moves the current bin and timeline; put them back for whoever is working
+        for restore in (
+            lambda: folder and pool.SetCurrentFolder(folder),
+            lambda: timeline and project.SetCurrentTimeline(timeline),
+        ):
+            safe(restore)
+        pm.SaveProject()
     print(json.dumps({"plan": plan, "report": report}, indent=1, default=str))
     print(
         "\nGUI-only items left for the operator:\n"

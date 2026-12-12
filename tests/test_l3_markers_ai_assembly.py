@@ -173,6 +173,14 @@ class TestItemAndClipMarkers:
         with pytest.raises(WriteNotApplied):
             raw(mk.cutmaster_add_item_marker)(9)
 
+    def test_item_marker_past_the_clip_end_is_refused_and_the_clamped_marker_removed(self, mworld):
+        item = mworld[1].current.tracks["video"][0].items[0]
+        item.clip_frames = 100  # Resolve clamps frame 5000 to 99 and still returns True
+        with pytest.raises(WriteNotApplied, match="past the end.*clamped it to frame 99"):
+            raw(mk.cutmaster_add_item_marker)(5000)
+        assert item.markers == {}
+        assert call(mk.cutmaster_add_item_marker, 99)["verified"]  # the last frame is fine
+
     def test_clip_markers_use_unambiguous_clip_addressing(self, monkeypatch):
         w = make_world(clips=[Clip("c1", "a.mov", "/m/a.mov"), Clip("c2", "a.mov", "/n/a.mov")])
         patch_boilerplate(monkeypatch, mk, w)
@@ -190,7 +198,10 @@ class TestItemAndClipMarkers:
 
 @pytest.fixture
 def aworld(monkeypatch):
-    w = make_world(timelines=[Tl("a", "A"), Tl("b", "B")])
+    tls = [Tl("a", "A"), Tl("b", "B")]
+    for tl in tls:  # a timeline needs audio to caption (Resolve answers False without any)
+        tl.tracks["audio"][0].items.append(Item(f"{tl.GetUniqueId()}-a1", "tone", 0, 50))
+    w = make_world(timelines=tls)
     patch_boilerplate(monkeypatch, na, w)
     monkeypatch.setattr(na, "_require_studio", lambda *_a, **_k: None)
     return w
@@ -206,6 +217,11 @@ class TestSubtitles:
         r = call(na.cutmaster_create_subtitles_from_audio, "english", wait_seconds=10)
         assert r["complete"] and r["job"]["state"] == "complete" and r["created"]
         assert (r["subtitle_tracks_before"], r["subtitle_tracks_after"]) == (0, 1)
+
+    def test_a_timeline_with_no_audio_is_refused_before_resolve_is_called(self, aworld):
+        aworld[1].timelines[1].tracks["audio"][0].items.clear()
+        with pytest.raises(InvalidAddress, match="no audio clips to caption"):
+            raw(na.cutmaster_create_subtitles_from_audio)(timeline="B", wait_seconds=0)
 
     def test_a_clean_true_with_no_track_is_not_reported_as_created(self, aworld):
         aworld[1].status_script["subtitles"] = [
@@ -461,6 +477,15 @@ class TestAssemblyFromBin:
         assert (r["video_tracks"], r["audio_tracks"], r["tracks_added"]) == (3, 4, 5)
         assert bworld[1].current.GetUniqueId() == "cur"
         assert "no track field" in r["note"]
+
+    def test_timeline_pool_items_in_the_bin_are_not_footage(self, bworld):
+        # Resolve files a new timeline in the current bin, so an assembled-from bin holds them
+        day1 = bworld[2].root.subs[-1]
+        day1.clips.append(Clip("tl9", "Earlier cut", "", props={"Type": "Timeline"}))
+        r = call(asm.cutmaster_assembly_from_bin, "Asm2", "Day1")
+        name, rows, folder = bworld[2].created[0]
+        assert [row["mediaPoolItem"].GetName() for row in rows] == ["d.mov", "e.mov"]
+        assert r["clips"] == 2 and any("skipped 1 timeline" in w for w in r["warnings"])
 
     def test_only_new_tracks_are_named_by_default(self, bworld):
         call(asm.cutmaster_assembly_from_bin, "Asm", "Day1", video_tracks=2, audio_tracks=1)

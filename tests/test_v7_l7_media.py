@@ -141,16 +141,28 @@ def test_route_a_exception_falls_through(setup):
     assert result["route"] == media.ROUTE_STILL and "boom" in result["native_error"]
 
 
-def test_tif_and_old_builds_use_route_b(monkeypatch, setup):
+def test_tif_uses_route_a_and_old_builds_use_route_b(setup):
+    # Measured on 21.2.1.7: ExportFrame writes a 16-bit .tif; the extension ``.tiff`` is refused.
     tl, project, _, out = setup
     result = media.export_current_frame(out, "tiff")
-    assert result["route"] == media.ROUTE_STILL and tl.calls == []
+    assert result["route"] == media.ROUTE_EXPORT_FRAME and project.paths == []
+    assert tl.calls[0][1]["filePath"].endswith("frame.tif")
     assert result["path"].endswith("frame.tif") and "base64" not in result
 
     old = ExportTimeline(with_export_frame=False)
     project.tl = old
     again = media.export_current_frame(out)
     assert again["route"] == media.ROUTE_STILL and "21.1.2" in again["native_error"]
+
+
+def test_tif_with_a_region_of_interest_falls_through_to_route_b(setup, monkeypatch):
+    # Measured: "A region of interest requires a jpg or png filePath".
+    tl, project, _, out = setup
+    tl.result = {"success": False, "error": "A region of interest requires a jpg or png filePath"}
+    monkeypatch.setattr(media, "_postprocess", lambda *a, **k: None)
+    result = media.export_current_frame(out, "tif", roi=(0.25, 0.25, 0.5, 0.5))
+    assert result["route"] == media.ROUTE_STILL
+    assert "region of interest" in result["native_error"]
 
 
 def test_route_b_leaves_a_dead_page_and_restores_it(setup):
@@ -240,6 +252,15 @@ def test_frame_outside_the_timeline_is_refused_and_leaves_nothing(setup):
     with pytest.raises(InvalidAddress, match="absolute"):
         media.export_current_frame(out, frame=10)
     assert not os.listdir(os.path.join(out, media.STAGING_PARENT))
+
+
+def test_the_end_frame_is_exclusive(setup):
+    # ExportFrame refuses offset ``end - start`` (measured on 21.2.1.7), so the frame is refused here.
+    tl, _, _, out = setup
+    with pytest.raises(InvalidAddress):
+        media.export_current_frame(out, frame=tl.GetEndFrame())
+    media.export_current_frame(out, frame=tl.GetEndFrame() - 1)
+    assert tl.calls[-1][0] == 2399
 
 
 def test_failed_export_removes_its_staging_directory(setup):

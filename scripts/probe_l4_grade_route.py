@@ -14,6 +14,11 @@
               ``keyframeMode``; plus the LUT path-form matrix (a) to (i) of R-026 with
               ``--lut`` (a ``.cube`` outside every LUT folder).
 
+The whole run holds the cross-process Resolve gate (``resolve_gate.hold``), names the project
+and timeline it expects first (``--timeline``, default the current one; the write half
+refuses anything but ``CutMaster-v7-Test``) and puts the page, the current timeline and the
+item's grade back at the end, so another agent's script cannot interleave with it.
+
 Results go to ``.probe/l4_grade_route-<build>.json``; paste the rows into
 ``api_verification.md``, section L4.
 """
@@ -27,6 +32,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _resolve_conn import PROBE_DIR, connect, open_scratch, safe  # noqa: E402
+
+from cutmaster_ai.resolve_gate import hold  # noqa: E402
 
 
 def has(obj, name) -> bool:
@@ -137,9 +144,18 @@ def scratch(resolve, project, template: str | None, lut: str | None) -> dict:
             False,
             getattr(resolve, "KEYFRAME_MODE_COLOR", None),
         )
-        resolve.OpenPage("edit")
-        out["P7_from_edit_page"] = safe(fresh().ApplyGradeFromDRX, template, 0)
+        for page in ("edit", "fusion"):
+            # P7: the 21.2.1.7 README implies the Color page; measured, the call is accepted
+            # from other pages and moves Resolve to the Color page, so record both.
+            fresh().ResetAllGrades()
+            resolve.OpenPage(page)
+            out[f"P7_from_{page}_page"] = {
+                "apply": safe(fresh().ApplyGradeFromDRX, template, 0),
+                "page_after": resolve.GetCurrentPage(),
+                "after": record(fresh()),
+            }
         resolve.OpenPage("color")
+        fresh().ResetAllGrades()
     if lut:
         g = fresh()
         master = "/Library/Application Support/Blackmagic Design/DaVinci Resolve/LUT"
@@ -151,12 +167,26 @@ def scratch(resolve, project, template: str | None, lut: str | None) -> dict:
         }
         matrix = {}
         for key, path in cases.items():
+            g.SetLUT(1, "")  # a refused SetLUT must not read back the previous case's LUT
             matrix[key] = {"set": safe(g.SetLUT, 1, path), "readback": safe(g.GetLUT, 1)}
         matrix["RefreshLUTList"] = safe(project.RefreshLUTList)
         matrix["c_absolute_outside_after_refresh"] = {
             "set": safe(g.SetLUT, 1, lut),
             "readback": safe(g.GetLUT, 1),
         }
+        staged = Path(master) / "MCP" / Path(lut).name
+        staged.parent.mkdir(exist_ok=True)
+        staged.write_bytes(Path(lut).read_bytes())
+        for key, refresh in (("e_staged_no_refresh", False), ("e_staged_after_refresh", True)):
+            if refresh:
+                matrix["RefreshLUTList_after_staging"] = safe(project.RefreshLUTList)
+            g.SetLUT(1, "")
+            matrix[key] = {
+                "set": safe(g.SetLUT, 1, f"MCP/{staged.name}"),
+                "readback": safe(g.GetLUT, 1),
+            }
+        matrix["staged_file_left_in_master_MCP"] = str(staged)
+        g.SetLUT(1, "")
         out["R026_matrix"] = matrix
     return out
 
@@ -166,14 +196,48 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--scratch", action="store_true")
-    ap.add_argument("--template", help="path to log6.drx (P3 to P9)")
+    ap.add_argument("--template", help="path to a six-node .drx (P3 to P9)")
     ap.add_argument("--lut", help="a .cube outside every LUT folder (R-026 matrix)")
+    ap.add_argument("--timeline", help="timeline to run on (default: the current one)")
+    ap.add_argument("--gate-timeout", type=float, default=900.0)
     args = ap.parse_args()
     resolve = connect()
-    project = resolve.GetProjectManager().GetCurrentProject()
-    result = {"read_only": read_only(resolve, project)}
-    if args.scratch:
-        result["scratch"] = scratch(resolve, project, args.template, args.lut)
+    with hold("l4-grade-route-probe", timeout=args.gate_timeout):
+        project = resolve.GetProjectManager().GetCurrentProject()
+        page = resolve.GetCurrentPage()
+        previous = project.GetCurrentTimeline()
+        print(
+            f"expecting project {project.GetName()!r}, timeline "
+            f"{args.timeline or (previous.GetName() if previous else None)!r}",
+            file=sys.stderr,
+        )
+        if args.timeline:
+            target = next(
+                (
+                    t
+                    for t in (
+                        project.GetTimelineByIndex(i)
+                        for i in range(1, (project.GetTimelineCount() or 0) + 1)
+                    )
+                    if t.GetName() == args.timeline
+                ),
+                None,
+            )
+            if target is None:
+                sys.exit(f"no timeline named {args.timeline!r}")
+            project.SetCurrentTimeline(target)
+            now = project.GetCurrentTimeline()
+            if not now or now.GetUniqueId() != target.GetUniqueId():
+                sys.exit(f"could not make {args.timeline!r} the current timeline")
+        try:
+            result = {"read_only": read_only(resolve, project)}
+            if args.scratch:
+                result["scratch"] = scratch(resolve, project, args.template, args.lut)
+        finally:
+            if previous and project.GetCurrentTimeline().GetUniqueId() != previous.GetUniqueId():
+                project.SetCurrentTimeline(previous)
+            if resolve.GetCurrentPage() != page:
+                resolve.OpenPage(page)
     PROBE_DIR.mkdir(exist_ok=True)
     build = resolve.GetVersionString()
     path = PROBE_DIR / f"l4_grade_route-{build}.json"

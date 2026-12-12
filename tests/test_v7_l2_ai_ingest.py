@@ -400,7 +400,7 @@ def test_ingest_media_reports_counts_items_and_restores_the_bin(ing):
     assert {i["name"] for i in out["items"]} == {"a.mov", "b.wav", "c.png"}
     assert out["target_bin"] == "Master/Footage/Day1"
     assert pool.current is root
-    assert pool.import_forms == [[{"FilePath": str(src / n)} for n in ("a.mov", "b.wav", "c.png")]]
+    assert pool.import_forms == [[str(src / n) for n in ("a.mov", "b.wav", "c.png")]]  # 21.2.1.7
 
 
 def test_ingest_media_filter_applies_to_a_single_file(ing):

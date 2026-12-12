@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 from resolve_fakes import FakeItem, FakeProject, FakeTimeline
 
-from cutmaster_ai.errors import AmbiguousAddress
+from cutmaster_ai.errors import AmbiguousAddress, InvalidAddress
 from cutmaster_ai.intelligence import color_assist, llm, timeline_critique, transcription, vision
 
 # ---------------------------------------------------------------------------
@@ -223,10 +223,8 @@ GOOD = color_assist.CDLAdvice(
 def grade(monkeypatch, tmp_path):
     """Patches the frame export, the model and the project; returns a builder."""
     monkeypatch.setattr(llm, "get_gemini_client", lambda: object())
-    monkeypatch.setattr(
-        color_assist, "_current_frame_jpeg", lambda: (b"jpg", {"timecode": "01:00:00:05"})
-    )
-    seen = {}
+    seen = {"frame": {"timecode": "01:00:00:05", "timeline_id": "tl1", "frame": 5}}
+    monkeypatch.setattr(color_assist, "_current_frame_jpeg", lambda: (b"jpg", seen["frame"]))
 
     def fake_structured(agent, prompt, schema, **kw):
         seen.update(agent=agent, prompt=prompt, images=kw.get("images"), validate=kw["validate"])
@@ -289,12 +287,46 @@ def test_explicit_track_and_item_indexes_are_kept(grade):
     assert out["target_item"]["id"] == "c1" and clips[0].set_calls
 
 
-def test_node_beyond_the_graph_is_reported_not_written(grade):
+def test_node_beyond_the_graph_is_refused_before_the_model_call(grade):
+    # Measured on 21.2.1.7: the live helper raised after the call, so the answer was lost.
     clips, tl = _three_clips(under=1)
     grade["install"](tl)
-    out = json.loads(color_assist.cutmaster_color_assist(apply=True, node="9"))
-    assert out["applied"] is False and "1 node" in out["apply_error"]
-    assert not clips[0].set_calls
+    text = color_assist.cutmaster_color_assist(apply=True, node="9")
+    assert text.startswith("Error:") and "1 node" in text
+    assert "agent" not in grade and not clips[0].set_calls
+
+
+def test_a_refusal_from_the_l4_helper_keeps_the_model_answer(grade, monkeypatch):
+    clips, tl = _three_clips(under=1)
+    grade["install"](tl)
+    fake = type(sys)("cutmaster_ai.tools.color")
+
+    def refuse(*a):
+        raise InvalidAddress("node_index 2 is outside 1..1")
+
+    fake.set_cdl_checked = refuse
+    monkeypatch.setitem(sys.modules, "cutmaster_ai.tools.color", fake)
+    out = json.loads(color_assist.cutmaster_color_assist(apply=True))
+    assert out["applied"] is False and "outside 1..1" in out["apply_error"]
+    assert out["cdl_parsed"]["Slope"] == "1.05 1 0.95"
+
+
+def test_a_frame_from_another_timeline_is_not_graded_onto_the_target(grade):
+    clips, tl = _three_clips(under=2)
+    grade["install"](tl)
+    grade["frame"] = {"timecode": "01:00:00:05", "timeline_id": "other", "frame": 5}
+    text = color_assist.cutmaster_color_assist(apply=True)
+    assert text.startswith("Error:") and "changed while the frame was exported" in text
+    assert "agent" not in grade and not any(c.set_calls for c in clips)
+
+
+def test_a_frame_off_the_target_clip_is_not_graded_onto_it(grade):
+    clips, tl = _three_clips(under=2)
+    grade["install"](tl)
+    grade["frame"] = {"timecode": "01:00:00:50", "timeline_id": "tl1", "frame": 50}
+    text = color_assist.cutmaster_match_to_reference(grade["ref"], apply=True)
+    assert text.startswith("Error:") and "changed while the frame was exported" in text
+    assert "agent" not in grade and not any(c.set_calls for c in clips)
 
 
 def test_a_refused_set_cdl_says_so_in_match_to_reference(grade):
@@ -314,7 +346,7 @@ def test_no_get_cdl_before_21_2_is_stated(grade):
 
 
 def test_l4_helper_is_used_when_it_exists(grade, monkeypatch):
-    clips, tl = _three_clips(under=1)
+    clips, tl = _three_clips(under=1, nodes=2)
     grade["install"](tl)
     calls = []
     fake = type(sys)("cutmaster_ai.tools.color")

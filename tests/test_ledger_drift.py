@@ -244,4 +244,4 @@ class TestSurface:
         from cutmaster_ai.ledger import current_timeline as ct
 
         assert not (ct.FOLLOWS_CURRENT & ct.MOVES_CURRENT)
-        assert ct.MEASURED is False
+        assert ct.MEASURED is True and ct.EVIDENCE.startswith("LIVE")

@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _resolve_conn import DATA_DIR, PROBE_DIR, connect, open_scratch, safe  # noqa: E402
+from _resolve_conn import DATA_DIR, PROBE_DIR, connect, lane_session, safe  # noqa: E402
 
 
 def row(form: str, canonical: str, call, expected=None) -> dict:
@@ -31,7 +31,7 @@ def row(form: str, canonical: str, call, expected=None) -> dict:
         out["type"] = type(r["value"]).__name__
         if expected is not None:
             out["same_as_canonical"] = r["value"] == expected
-        if r["value"] in (False, None, "", {}, []):
+        if r["value"] is False or r["value"] is None or r["value"] == "" or r["value"] in ({}, []):
             out["refusal_shape"] = repr(r["value"])
     return out
 
@@ -171,150 +171,268 @@ def reads(resolve) -> list[dict]:
     return rows
 
 
-def writes(resolve) -> list[dict]:
-    project = open_scratch(resolve)
-    rows = []
-    pool = project.GetMediaPool()
-    folder = pool.GetRootFolder()
-    clips = folder.GetClipList() or []
-    for sub in folder.GetSubFolderList() or []:
-        if sub.GetName() == "Footage":
-            clips = sub.GetClipList() or []
-    if not clips:
+def _same(a, b) -> bool:
+    try:
+        return str(a) == str(b) or bool(a == b)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def wrow(form: str, canonical: str, call, readback=None, expected=None) -> dict:
+    """Like :func:`row`, plus the value read back afterwards (the write may not have taken)."""
+    r = row(form, canonical, call)
+    if "value" in r and not isinstance(r["value"], str | int | float | bool | type(None)):
+        r["value"] = f"<{type(r['value']).__name__}>"
+    if readback is not None:
+        got = safe(readback)
+        r["readback"] = got.get("value", got.get("error"))
+        if expected is not None:
+            r["took_effect"] = _same(r["readback"], expected)
+    return r
+
+
+def writes(resolve, project, pool) -> list[dict]:
+    """Every write form, in the caller's gate session, on probe-owned objects only."""
+    from _resolve_conn import delete_timelines_named, find_clip, timelines_by_name
+
+    rows: list[dict] = []
+    fx = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "scratch"
+    red = find_clip(pool, "Footage", "red_24.mov")
+    blue = find_clip(pool, "Footage", "blue_24.mov")
+    if not (red and blue):
         return [
-            {"form": "(scratch project has no clips: run make_scratch_project.py)", "ok": False}
+            {"form": "(scratch project has no fixtures: run make_scratch_project.py)", "ok": False}
         ]
-    clip = clips[0]
-    orig = project.GetSetting("superScale")
+    root = pool.GetRootFolder()
+    bin_ = next((f for f in root.GetSubFolderList() or [] if f.GetName() == "L0-G013"), None) or (
+        pool.AddSubFolder(root, "L0-G013")
+    )
+
+    # Project settings: a string and an int, canonical dict, and the 4-argument super scale form
+    # superScale is an int and refuses a string (measured), so restore it in its own type
+    orig = project.GetSettings().get("superScale")
     try:
         rows.append(
-            row(
+            wrow(
                 "SetSetting('superScale', str)",
                 "SetSettings({'superScale': str})",
-                lambda: project.SetSetting("superScale", str(orig)),
+                lambda: project.SetSetting("superScale", "2"),
+                lambda: project.GetSetting("superScale"),
+                "2",
             )
         )
         rows.append(
-            row(
+            wrow(
                 "SetSetting('superScale', int)",
                 "SetSettings({'superScale': int})",
-                lambda: project.SetSetting("superScale", int(orig or 1)),
+                lambda: project.SetSetting("superScale", 3),
+                lambda: project.GetSetting("superScale"),
+                "3",
             )
         )
         rows.append(
-            row(
+            wrow(
+                "SetSettings({'superScale': '2'})",
+                "canonical",
+                lambda: project.SetSettings({"superScale": "2"}),
+                lambda: project.GetSettings().get("superScale"),
+                "2",
+            )
+        )
+        rows.append(
+            wrow(
+                "SetSettings({'superScale': 3}) (int value in the dict)",
+                "canonical (str)",
+                lambda: project.SetSettings({"superScale": 3}),
+                lambda: project.GetSettings().get("superScale"),
+                "3",
+            )
+        )
+        rows.append(
+            wrow(
                 "SetSetting('superScale', 2, 0.5, 0.5)",
                 "(README: not deprecated)",
                 lambda: project.SetSetting("superScale", 2, 0.5, 0.5),
-            )
-        )
-        rows.append(
-            row(
-                "SetSettings({'superScale': orig})",
-                "canonical",
-                lambda: project.SetSettings({"superScale": orig}),
+                lambda: (
+                    project.GetSetting("superScale"),
+                    project.GetSetting("superScaleSharpness"),
+                ),
             )
         )
     finally:
-        project.SetSetting("superScale", orig)
-    rows.append(
-        row(
-            "MediaPoolItem.SetMetadata('Comments', v)",
+        project.SetSettings({"superScale": orig})
+
+    # Clip metadata (restored after)
+    md0 = red.GetMetadata("Comments") if red else ""
+    for label, call, canon in [
+        (
+            "SetMetadata('Comments', v)",
+            lambda: red.SetMetadata("Comments", "g013-a"),
             "SetMetadata({'Comments': v})",
-            lambda: clip.SetMetadata("Comments", "g013"),
-        )
-    )
-    rows.append(
-        row(
-            "MediaPoolItem.SetMetadata({'Comments': v})",
+        ),
+        (
+            "SetMetadata({'Comments': v})",
+            lambda: red.SetMetadata({"Comments": "g013-b"}),
             "canonical",
-            lambda: clip.SetMetadata({"Comments": "g013"}),
+        ),
+    ]:
+        rows.append(
+            wrow(
+                label,
+                canon,
+                call,
+                lambda: red.GetMetadata().get("Comments"),
+                "g013-a" if "'Comments', v" in label else "g013-b",
+            )
         )
-    )
-    rows.append(
-        row(
+    red.SetMetadata({"Comments": md0 or ""})
+    for label, call, canon, exp in [
+        (
             "SetThirdPartyMetadata('k', v)",
+            lambda: red.SetThirdPartyMetadata("g013", "v1"),
             "SetThirdPartyMetadata({'k': v})",
-            lambda: clip.SetThirdPartyMetadata("g013", "v"),
-        )
-    )
-    rows.append(
-        row(
+            "v1",
+        ),
+        (
             "SetThirdPartyMetadata({'k': v})",
+            lambda: red.SetThirdPartyMetadata({"g013": "v2"}),
             "canonical",
-            lambda: clip.SetThirdPartyMetadata({"g013": "v"}),
+            "v2",
+        ),
+    ]:
+        rows.append(
+            wrow(label, canon, call, lambda: (red.GetThirdPartyMetadata() or {}).get("g013"), exp)
         )
+
+    # Timelines (probe-owned)
+    delete_timelines_named(project, pool, "L0-G013")
+    tl = pool.CreateTimelineFromClips("L0-G013-main", [{"mediaPoolItem": blue}])
+    rows.append(
+        {
+            "form": "CreateTimelineFromClips(name, [{'mediaPoolItem': c}])",
+            "canonical": "canonical",
+            "callable": True,
+            "ok": bool(tl),
+            "value": "<Timeline>" if tl else repr(tl),
+        }
     )
-    tl = project.GetCurrentTimeline()
-    if tl:
-        before = len(tl.GetItemListInTrack("video", 1) or [])
+    project.SetCurrentTimeline(tl)
+    rows.append(
+        {
+            "form": "(current timeline after CreateTimelineFromClips)",
+            "ok": True,
+            "value": project.GetCurrentTimeline().GetName(),
+        }
+    )
+    base = len(tl.GetItemListInTrack("video", 1) or [])
+    for label, call, canon in [
+        (
+            "AppendToTimeline([clip])",
+            lambda: pool.AppendToTimeline([red]),
+            "AppendToTimeline([{'mediaPoolItem': c}])",
+        ),
+        (
+            "AppendToTimeline(clip, clip) variadic",
+            lambda: pool.AppendToTimeline(red, red),
+            "list of dicts",
+        ),
+        ("AppendToTimeline(clip) bare", lambda: pool.AppendToTimeline(red), "list of dicts"),
+        (
+            "AppendToTimeline([{'mediaPoolItem': c}])",
+            lambda: pool.AppendToTimeline([{"mediaPoolItem": red}]),
+            "canonical",
+        ),
+    ]:
+        n0 = len(tl.GetItemListInTrack("video", 1) or [])
+        r = wrow(label, canon, call)
+        if isinstance(r.get("value"), list):
+            r["value"] = f"{len(r['value'])} item(s)"
+        r["items_added"] = len(tl.GetItemListInTrack("video", 1) or []) - n0
+        rows.append(r)
+    rows.append({"form": "(items before the Append forms)", "ok": True, "value": base})
+    for label, arg in [
+        ("CreateTimelineFromClips(name, [clip])", [red]),
+        ("CreateTimelineFromClips(name, [{'mediaPoolItem': c}])", [{"mediaPoolItem": red}]),
+    ]:
+        name = f"L0-G013-c{len(rows)}"
+        r = wrow(label, "dict list", lambda a=arg, n=name: pool.CreateTimelineFromClips(n, a))
+        made = timelines_by_name(project).get(name)
+        r["timeline_exists_after"] = bool(made)
+        r["items_in_it"] = len(made.GetItemListInTrack("video", 1) or []) if made else None
+        rows.append(r)
+
+    # TimelineItem properties
+    item = (tl.GetItemListInTrack("video", 1) or [None])[0]
+    if item:
+        pan0 = item.GetProperty("Pan")
         rows.append(
-            row(
-                "AppendToTimeline([clip])",
-                "AppendToTimeline([{'mediaPoolItem': clip}])",
-                lambda: pool.AppendToTimeline([clip]),
+            wrow(
+                "SetProperty('Pan', 7.0)",
+                "SetProperties({'Pan': 7.0})",
+                lambda: item.SetProperty("Pan", 7.0),
+                lambda: item.GetProperty("Pan"),
+                7.0,
             )
         )
         rows.append(
-            row(
-                "AppendToTimeline(clip, clip) variadic",
-                "list of dicts",
-                lambda: pool.AppendToTimeline(clip, clip),
+            wrow(
+                "SetProperty({'Pan': 5.0})",
+                "SetProperties({'Pan': 5.0})",
+                lambda: item.SetProperty({"Pan": 5.0}),
+                lambda: item.GetProperties().get("Pan"),
+                5.0,
             )
         )
         rows.append(
-            row(
-                "AppendToTimeline([{'mediaPoolItem': clip}])",
+            wrow(
+                "SetProperties({'Pan': 3.0})",
                 "canonical",
-                lambda: pool.AppendToTimeline([{"mediaPoolItem": clip}]),
+                lambda: item.SetProperties({"Pan": 3.0}),
+                lambda: item.GetProperties().get("Pan"),
+                3.0,
             )
         )
         rows.append(
-            {
-                "form": "(items appended by the three calls above)",
-                "ok": True,
-                "value": len(tl.GetItemListInTrack("video", 1) or []) - before,
-                "note": "scratch timeline is disposable; expected 3 if all forms worked",
-            }
+            wrow(
+                "SetProperties({'Pan': 2.0, 'Tilt': 4.0}) (two keys)",
+                "canonical",
+                lambda: item.SetProperties({"Pan": 2.0, "Tilt": 4.0}),
+                lambda: (item.GetProperty("Pan"), item.GetProperty("Tilt")),
+                (2.0, 4.0),
+            )
         )
-        created = []
-        for label, arg in [
-            ("CreateTimelineFromClips(name, [clip])", [clip]),
-            ("CreateTimelineFromClips(name, [{'mediaPoolItem': clip}])", [{"mediaPoolItem": clip}]),
-        ]:
-            tl_name = f"g013-{len(created)}"
-            r = row(label, "dict list", lambda a=arg, n=tl_name: pool.CreateTimelineFromClips(n, a))
-            if r["ok"] and r["value"]:
-                created.append(r["value"])
-                r["value"] = "<Timeline>"
-            rows.append(r)
-        project.SetCurrentTimeline(tl)
-        if created:
-            pool.DeleteTimelines(created)
-    fixtures = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "scratch"
-    path = str(fixtures / "blue_24.mov")
-    imported = []
-    for label, arg in [
-        ("ImportMedia([path])", [path]),
-        ("ImportMedia([{'FilePath': p}])", [{"FilePath": path}]),
-    ]:
-        r = row(label, "dict list", lambda a=arg: pool.ImportMedia(a))
-        if r["ok"] and isinstance(r["value"], list):
-            imported += r["value"]
-            r["value"] = f"{len(r['value'])} item(s)"
-        rows.append(r)
+        item.SetProperties({"Pan": pan0 or 0.0, "Tilt": 0.0})
+
+    # Imports into the probe bin
+    pool.SetCurrentFolder(bin_)
+    path = str(fx / "film_23976.mov")
+    path2 = str(fx / "vfr.mov")
     ms = resolve.GetMediaStorage()
-    for label, arg in [
-        ("AddItemListToMediaPool([path])", [path]),
-        ("AddItemListToMediaPool([{'media': p}])", [{"media": path}]),
+    for label, call in [
+        ("ImportMedia([{'FilePath': p}])", lambda: pool.ImportMedia([{"FilePath": path}])),
+        ("ImportMedia([p])", lambda: pool.ImportMedia([path])),
+        ("ImportMedia([p]) second time, same file", lambda: pool.ImportMedia([path])),
+        (
+            "AddItemListToMediaPool([{'media': p}])",
+            lambda: ms.AddItemListToMediaPool([{"media": path2}]),
+        ),
+        ("AddItemListToMediaPool([p])", lambda: ms.AddItemListToMediaPool([path2])),
     ]:
-        r = row(label, "dict list", lambda a=arg: ms.AddItemListToMediaPool(a))
-        if r["ok"] and isinstance(r["value"], list):
-            imported += r["value"]
+        n0 = len(bin_.GetClipList() or [])
+        r = wrow(label, "see label", call)
+        if isinstance(r.get("value"), list):
             r["value"] = f"{len(r['value'])} item(s)"
+        r["clips_added_to_bin"] = len(bin_.GetClipList() or []) - n0
         rows.append(r)
-    if imported:
-        pool.DeleteClips(imported)
+
+    # cleanup
+    delete_timelines_named(project, pool, "L0-G013")
+    pool.SetCurrentFolder(root)
+    clips = bin_.GetClipList() or []
+    if clips:
+        pool.DeleteClips(clips)
+    pool.DeleteFolders([bin_])
+    red.SetThirdPartyMetadata({"g013": ""})
     return rows
 
 
@@ -325,11 +443,13 @@ def main() -> int:
     ap.add_argument("--writes", action="store_true")
     ap.add_argument("--commit", action="store_true")
     args = ap.parse_args()
-    resolve = connect()
-    out = {"build": resolve.GetVersionString(), "reads": reads(resolve)}
     if args.writes:
-        out["writes"] = writes(resolve)
+        with lane_session("G-013") as (resolve, project, pool):
+            out = {"build": resolve.GetVersionString(), "reads": reads(resolve)}
+            out["writes"] = writes(resolve, project, pool)
     else:
+        resolve = connect()
+        out = {"build": resolve.GetVersionString(), "reads": reads(resolve)}
         out["writes"] = "pending: run with --writes in CutMaster-v7-Test (G-006)"
     text = json.dumps(out, indent=1, default=repr) + "\n"
     PROBE_DIR.mkdir(exist_ok=True)

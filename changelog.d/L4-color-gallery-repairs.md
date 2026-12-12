@@ -18,3 +18,7 @@
 - The Osmo Pocket 3 uses the D-Log M LUT that ships in Resolve's master LUT folder (L4-R-029). Camera and look tables are master-relative (L4-R-039).
 ### Fixed
 - `cutmaster_grab_still`, color group create/delete, `cutmaster_import_stills`, `cutmaster_set_node_label`, `cutmaster_set_node_enabled`, `cutmaster_set_lut` report what Resolve read back instead of the bool it returned.
+- `cutmaster_apply_grade_from_drx` no longer reports "changed nothing" for a `.drx` that moves only the primaries: the item fingerprint now includes each node's CDL (measured on 21.2.1.7). A timeline or group target whose change cannot be read back is `status: "unverified"` instead of an error, and a refused group-graph apply says so (L4-R-010).
+- `cutmaster_grab_still` puts the starting page back: `GrabStill` works from any page and itself switches Resolve to the Color page (L4-R-011).
+- `cutmaster_copy_grade_to_all` and `cutmaster_copy_grades` refuse a source with no node graph (a generator answered `copied: []` as success).
+- `cutmaster_reset_clip_grade` names the cache mode by constant in `before` and `after`; the docstring now says what a reset does on 21.2.1.7 (labels cleared, nodes reduced to one, cache mode back to `CACHE_AUTO_ENABLED`) (L4-R-045).

@@ -137,7 +137,7 @@ def test_older_build_keeps_existing_path():
     media_pool.AppendToTimeline.return_value = ["appended"]
     out = _populate_subtitle_track(_resolve("20.2.2.0"), media_pool, new_tl, "/tmp/x.srt")
     assert out["ok"] is True
-    media_pool.ImportMedia.assert_called_once_with([{"FilePath": "/tmp/x.srt"}])
+    media_pool.ImportMedia.assert_called_once_with(["/tmp/x.srt"])  # string-list form (21.2.1.7)
 
 
 # --- L8-R-004: bounded track creation --------------------------------------

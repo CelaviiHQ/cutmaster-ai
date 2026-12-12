@@ -477,8 +477,11 @@ def classify_item(item, *, track_type: str | None = None, neighbours: tuple | No
        other item with no media pool item is a generator.
     4. Everything with a media pool item is a clip.
 
-    Whether item lists include transitions on 21.1+ is ground-truth section 8
-    item 6, measured in G-015; until then the geometry rule assumes they do.
+    Measured in G-015 on 21.2.1.7: ``GetItemListInTrack`` includes transitions, and
+    ``GetType()`` says ``'transition'`` for them, ``'generator'`` for Solid Color, Text and
+    Adjustment Clip items, ``'video'`` for media clips and a Fusion Composition clip, and
+    ``'audio'`` for audio.  ``GetItemsByUniqueIds`` resolves a transition's id.  The geometry
+    rule remains for builds whose items have no ``GetType``.
     """
     declared = None
     if api_has(item, "GetType"):

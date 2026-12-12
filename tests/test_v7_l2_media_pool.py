@@ -167,6 +167,23 @@ def test_delete_bins_reports_clips_inside_and_what_survived(pool):
     assert out["verified"] is True
 
 
+def test_delete_bins_removes_the_clips_inside_and_keeps_the_current_bin(pool):
+    """Measured 21.2.1.7: DeleteFolders takes the clips with the bin and makes the parent current."""
+    pool.current = pool.root
+    out = json.loads(mpt.cutmaster_delete_bins(bin_ids=["f-day1"]))
+    assert out["clips_still_in_pool"] == 0
+    assert not {"c-mov", "c-take1"} & {c.GetUniqueId() for c in all_clips(pool.root)}
+    assert pool.current is pool.root  # Resolve moved it to the parent; the tool put it back
+
+
+def test_create_bin_keeps_the_current_bin(pool):
+    """Measured 21.2.1.7: AddSubFolder makes the new bin current."""
+    pool.current = pool.root
+    out = json.loads(mpt.cutmaster_create_bin("Day9", parent_path="Footage"))
+    assert out["created"] is True
+    assert pool.current is pool.root
+
+
 def test_delete_bins_that_did_not_delete_is_an_error(pool):
     pool.lie_delete = True
     assert "WRITE_NOT_APPLIED" in err(mpt.cutmaster_delete_bins, bin_ids=["f-day1"])
@@ -236,6 +253,17 @@ def test_unlink_proxy_media_registry_entry_snapshots_the_project():
 # ---- R-005: import ---------------------------------------------------------------------
 
 
+def test_import_names_the_file_resolve_refused(pool, tmp_path):
+    """Live 21.2.1.7: an unreadable .mov is skipped silently; the result names it."""
+    good, bad = tmp_path / "ok.mov", tmp_path / "bad.mov"
+    good.write_bytes(b"x")
+    bad.write_bytes(b"x")
+    pool.refuse = {"bad.mov"}
+    out = json.loads(mpt.cutmaster_import_media([str(good), str(bad)], bin_path="Footage/Day1"))
+    assert out["imported"] == 1 and out["not_imported"] == 1
+    assert out["not_imported_files"] == [str(bad)]
+
+
 def test_import_three_files_and_one_missing(pool, tmp_path):
     files = []
     for n in ("a.mov", "b.mov", "c.mov"):
@@ -248,7 +276,9 @@ def test_import_three_files_and_one_missing(pool, tmp_path):
     assert out["requested"] == 4 and out["imported"] == 3
     assert out["missing"] == [str(tmp_path / "gone.mov")]
     assert out["bin"] == "Master/Footage/Day1" and "misplaced" not in out
-    assert pool.import_forms == [[{"FilePath": f} for f in files]]  # ImportClipInfo form
+    # measured 21.2.1.7: the ImportClipInfo dict form returns None for an ordinary file, so
+    # compat.import_media sends the plain path list first
+    assert pool.import_forms == [files]
     assert pool.current is pool.root  # restored
     assert len(by_id(pool, out["items"][0]["unique_id"]).folder.clips) >= 3
 

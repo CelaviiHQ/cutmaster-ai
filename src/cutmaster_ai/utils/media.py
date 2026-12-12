@@ -7,7 +7,10 @@ frame tools.
 Two routes, in order (L7 decision D-L7-1):
 
 * **A, ``Timeline.ExportFrame`` (21.1.2+).**  Takes a 0-based frame offset from
-  the timeline start, so it needs no playhead move.  ``jpg`` and ``png`` only.
+  the timeline start, so it needs no playhead move.  Measured on 21.2.1.7: works on every
+  page, on a timeline that is not current, writes the viewer's graded output (Fusion titles
+  included), accepts ``jpg``, ``png``, ``tif`` (16-bit), ``bmp`` and ``dpx`` extensions (not
+  ``tiff`` or ``exr``) and rejects a region of interest for ``tif``.
 * **B, ``Project.ExportCurrentFrameAsStill``.**  Exports the frame under the
   playhead; needs a page that has a playhead, an idle transport, and a seek when
   a named frame is wanted.
@@ -50,7 +53,8 @@ ROUTE_STILL = "export_current_frame_as_still"
 _FORMATS = {"jpg": "jpg", "jpeg": "jpg", "png": "png", "tif": "tif", "tiff": "tif"}
 
 #: Pages on which ``ExportCurrentFrameAsStill`` returns False (fairlight, deliver) or that
-#: report no timeline playhead (media, fusion); measured on 19.1.3.7, re-measured by L7-R-028.
+#: report no timeline playhead (media, fusion); measured on 19.1.3.7 and again on 21.2.1.7
+#: (edit, cut and color export; the other four write nothing).
 _NO_STILL_PAGES = frozenset({"fairlight", "deliver", "media", "fusion"})
 
 #: Longest wait for Resolve to finish writing an exported file.
@@ -178,10 +182,11 @@ def _frame_offset(tl, frame: int | None, timecode: str | None) -> tuple[int, int
     if isinstance(frame, bool) or not isinstance(frame, int):
         raise InvalidAddress(f"frame must be an integer timeline frame; got {frame!r}")
     end = tl.GetEndFrame()
-    if frame < start or (isinstance(end, int) and frame > end):
+    # ``GetEndFrame`` is exclusive: ExportFrame refuses offset ``end - start`` (measured 21.2.1.7).
+    if frame < start or (isinstance(end, int) and frame >= end):
         raise InvalidAddress(
-            f"frame {frame} is outside the timeline ({start}..{end}); frames are absolute, "
-            f"so the first frame is {start}"
+            f"frame {frame} is outside the timeline ({start}..{end - 1 if isinstance(end, int) else end}); "
+            f"frames are absolute, so the first frame is {start}"
         )
     return frame - start, frame
 
@@ -392,7 +397,8 @@ def export_current_frame(
     Args:
         output_dir: Directory to export into.  Empty uses a safe temp location.  The file is
             written to ``<output_dir>/cutmaster-frames/<unique>/frame.<ext>``.
-        format: ``jpg``, ``jpeg``, ``png``, ``tif`` or ``tiff`` (``tif`` always uses route B).
+        format: ``jpg``, ``jpeg``, ``png``, ``tif`` or ``tiff`` (written as ``.tif``).  Resolve
+            refuses a region of interest for ``tif``; that case runs on route B.
         frame: Absolute timeline frame (the space of ``TimelineItem.GetStart()``); None is the
             playhead.
         roi: ``(x, y, width, height)`` as fractions 0-1 of the frame.
@@ -400,7 +406,7 @@ def export_current_frame(
         quality: JPEG quality 1-100.
 
     Returns:
-        ``path``, ``format``, ``route``, ``timecode``, ``timeline``, ``frame`` (absolute, when
+        ``path``, ``format``, ``route``, ``timecode``, ``timeline``, ``timeline_id``, ``frame`` (absolute, when
         known), ``width``, ``height``, ``native_error`` (why route A was not used, or None),
         ``staging_dir`` (the directory this call created), and for jpg/png under 20 MB
         ``base64`` and ``size_bytes``.
@@ -434,7 +440,7 @@ def _export(resolve, project, tl, path, ext, frame, roi, max_dimension, quality)
     absolute: int | None = frame
     timecode: str | None = None
 
-    if ext in ("jpg", "png") and api_has(tl, "ExportFrame"):
+    if api_has(tl, "ExportFrame"):
         timecode = _playhead_timecode(tl) if frame is None else None
         located = _frame_offset(tl, frame, timecode)
         if located is None:
@@ -447,8 +453,6 @@ def _export(resolve, project, tl, path, ext, frame, roi, max_dimension, quality)
             if meta is not None:
                 result = {"route": ROUTE_EXPORT_FRAME, **meta}
                 timecode = timecode or _timecode_of(tl, absolute)
-    elif ext == "tif":
-        native_error = "tif is not documented for Timeline.ExportFrame"
     else:
         native_error = "Timeline.ExportFrame is not available (needs Resolve 21.1.2)"
 
@@ -474,6 +478,10 @@ def _export(resolve, project, tl, path, ext, frame, roi, max_dimension, quality)
         result["timeline"] = tl.GetName()
     except (AttributeError, TypeError):
         result["timeline"] = None
+    try:
+        result["timeline_id"] = tl.GetUniqueId()
+    except (AttributeError, TypeError):
+        result["timeline_id"] = None
 
     if ext in ("jpg", "png"):
         size = os.path.getsize(path)

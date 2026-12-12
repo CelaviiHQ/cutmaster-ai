@@ -21,20 +21,36 @@ Public API::
 Wait time defaults to 30 s (``CUTMASTER_GATE_TIMEOUT``) and then raises
 ``ResolveBusy`` carrying ``.holder`` and ``.since``.  Windows ``msvcrt``
 locking is not ported: without ``fcntl`` only the in-process half applies.
+
+A hung Resolve (measured 2026-12-12: a deadlock inside Resolve's Fusion settings sync)
+blocks the holder inside a native call that no signal or Python timeout interrupts, so the
+gate has two ways out:
+
+* **waiter side**: once the holder has kept the gate past ``CUTMASTER_GATE_HUNG_AFTER``
+  seconds (default 120) the waiter asks Resolve for its version from a child process
+  (``resolve.probe_responsive``); if that is also unanswered it raises ``ResolveHung``
+  at once instead of waiting out its own timeout;
+* **holder side** (opt in): ``hold(label, deadline=seconds)`` or ``CUTMASTER_GATE_DEADLINE``
+  arms ``faulthandler.dump_traceback_later(seconds, exit=True)``, whose C watchdog thread
+  prints every thread's traceback and ends the process even while the main thread is stuck
+  in Resolve.  The kernel drops the lock with the process, so waiters proceed.  The probe
+  scripts use it; the MCP server does not set it (it would end the server).
 """
 
 from __future__ import annotations
 
 import contextlib
+import faulthandler
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from .errors import ResolveBusy
+from .errors import ResolveBusy, ResolveHung
 
 try:  # pragma: no cover - platform dependent
     import fcntl
@@ -44,6 +60,8 @@ except ImportError:  # pragma: no cover
 log = logging.getLogger("cutmaster-ai")
 
 _DEFAULT_TIMEOUT = 30.0
+_DEFAULT_HUNG_AFTER = 120.0
+_HUNG_CHECK_EVERY = 10.0
 _POLL = 0.05
 
 _rlock = threading.RLock()
@@ -55,6 +73,8 @@ _label: str | None = None
 _since: float | None = None
 _ops: dict[str, float] = {}
 _warned_no_fcntl = False
+_deadline_s: float | None = None
+_hung_checked: tuple[float, bool] | None = None  # (monotonic time, probe said hung)
 
 
 def lock_path() -> Path:
@@ -78,6 +98,21 @@ def default_timeout() -> float:
         return float(os.getenv("CUTMASTER_GATE_TIMEOUT", _DEFAULT_TIMEOUT))
     except ValueError:
         return _DEFAULT_TIMEOUT
+
+
+def hung_after() -> float:
+    try:
+        return float(os.getenv("CUTMASTER_GATE_HUNG_AFTER", _DEFAULT_HUNG_AFTER))
+    except ValueError:
+        return _DEFAULT_HUNG_AFTER
+
+
+def default_deadline() -> float | None:
+    try:
+        value = float(os.getenv("CUTMASTER_GATE_DEADLINE", "0"))
+    except ValueError:
+        return None
+    return value if value > 0 else None
 
 
 def _pid_alive(pid: int) -> bool:
@@ -146,11 +181,46 @@ def _busy(label: str, waited: float) -> ResolveBusy:
     )
 
 
-def _acquire(label: str, timeout: float | None) -> None:
-    global _depth, _owner, _fd, _label, _since
+def _diagnose_hung(label: str, waited: float) -> ResolveHung | None:
+    """``ResolveHung`` when the holder is overdue and a child-process probe gets no answer.
+
+    The probe runs at most once per ``_HUNG_CHECK_EVERY`` seconds across waiters in this process.
+    """
+    global _hung_checked
+    holder = _read_json(_holder_path())
+    pid = int(holder.get("pid", 0) or 0)
+    since = holder.get("since")
+    if not holder or not since or pid == os.getpid() or not _pid_alive(pid):
+        return None
+    held = time.time() - float(since)
+    if held < hung_after():
+        return None
+    now = time.monotonic()
+    if _hung_checked is not None and now - _hung_checked[0] < _HUNG_CHECK_EVERY:
+        return _hung_error(holder, held, waited, label) if _hung_checked[1] else None
+    from . import resolve
+
+    probe = resolve.probe_responsive(float(os.getenv("CUTMASTER_PROBE_TIMEOUT", "6") or 6))
+    _hung_checked = (time.monotonic(), bool(probe.get("hung")))
+    return _hung_error(holder, held, waited, label) if probe.get("hung") else None
+
+
+def _hung_error(holder: dict, held: float, waited: float, label: str) -> ResolveHung:
+    return ResolveHung(
+        f"{holder.get('tool', 'another call')} (pid {holder.get('pid')}) has held the Resolve gate "
+        f"for {int(held)} s and Resolve did not answer a scripting probe either; {label} waited "
+        f"{int(waited)} s. If {holder.get('tool', 'that call')} is a long export or render, it may "
+        "still be working.",
+        holder=holder,
+        since=holder.get("since"),
+    )
+
+
+def _acquire(label: str, timeout: float | None, deadline: float | None = None) -> None:
+    global _depth, _owner, _fd, _label, _since, _deadline_s
     timeout = default_timeout() if timeout is None else timeout
     start = time.monotonic()
-    deadline = start + timeout
+    deadline_at = start + timeout
     me = threading.get_ident()
 
     if not _rlock.acquire(timeout=max(0.0, timeout)):
@@ -159,14 +229,17 @@ def _acquire(label: str, timeout: float | None) -> None:
         if _depth > 0 and _owner == me:
             _depth += 1
             return
-        fd = _take_file_lock(deadline, label, start)
+        fd = _take_file_lock(deadline_at, label, start)
         with _state_lock:
             _fd = fd
             _depth = 1
             _owner = me
             _label = label
             _since = time.time()
+            _deadline_s = deadline if deadline is not None else default_deadline()
         _write_json(_holder_path(), {"pid": os.getpid(), "tool": label, "since": _since})
+        if _deadline_s:
+            faulthandler.dump_traceback_later(_deadline_s, exit=True, file=sys.stderr)
     except BaseException:
         _rlock.release()
         raise
@@ -186,19 +259,28 @@ def _take_file_lock(deadline: float, label: str, start: float) -> int | None:
     except OSError as exc:
         log.warning("Resolve gate lock file unavailable (%s); per-process only", exc)
         return None
+    next_check = time.monotonic() + _HUNG_CHECK_EVERY
     while True:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return fd
         except OSError:
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= next_check:
+                next_check = now + _HUNG_CHECK_EVERY
+                hung = _diagnose_hung(label, now - start)
+                if hung is not None:
+                    os.close(fd)
+                    raise hung from None
+            if now >= deadline:
                 os.close(fd)
-                raise _busy(label, time.monotonic() - start) from None
+                hung = _diagnose_hung(label, now - start)
+                raise (hung or _busy(label, now - start)) from None
             time.sleep(_POLL)
 
 
 def _release() -> None:
-    global _depth, _owner, _fd, _label, _since
+    global _depth, _owner, _fd, _label, _since, _deadline_s
     with _state_lock:
         _depth -= 1
         last = _depth == 0
@@ -208,7 +290,11 @@ def _release() -> None:
             _fd = None
             _label = None
             _since = None
+            armed = _deadline_s
+            _deadline_s = None
     if last:
+        if armed:
+            faulthandler.cancel_dump_traceback_later()
         with contextlib.suppress(OSError):
             _holder_path().unlink()
         if fd is not None:
@@ -220,9 +306,15 @@ def _release() -> None:
 
 
 @contextlib.contextmanager
-def hold(label: str, timeout: float | None = None) -> Iterator[None]:
-    """Hold the gate for the body.  Re-entrant per thread.  Also a decorator."""
-    _acquire(label, timeout)
+def hold(
+    label: str, timeout: float | None = None, *, deadline: float | None = None
+) -> Iterator[None]:
+    """Hold the gate for the body.  Re-entrant per thread.  Also a decorator.
+
+    ``deadline`` (seconds) ends the whole process if the outermost hold lasts longer; see the
+    module docstring.  Only the outermost hold's value counts.
+    """
+    _acquire(label, timeout, deadline)
     try:
         yield
     finally:
@@ -241,6 +333,7 @@ def released() -> Iterator[None]:
         mine = _depth > 0 and _owner == me
         n = _depth if mine else 0
         label = _label or "resolve"
+        kept_deadline = _deadline_s
     if not mine:
         yield
         return
@@ -249,8 +342,8 @@ def released() -> Iterator[None]:
     try:
         yield
     finally:
-        for _ in range(n):
-            _acquire(label, None)
+        for i in range(n):
+            _acquire(label, None, kept_deadline if i == 0 else None)
 
 
 @contextlib.contextmanager

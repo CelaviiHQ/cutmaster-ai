@@ -151,10 +151,14 @@ def cutmaster_voice_isolation(
             {"track_index": track_index, "requested": state, "readback": None, "verified": None},
             indent=2,
         )
+    # Measured on 21.2.1.7: a disabled track always reads back amount 0, and an
+    # amount sent with isEnabled False is not stored (re-enabling restores the
+    # last amount sent with isEnabled True). So only isEnabled is checked then.
+    expected = {"isEnabled": False} if not enabled else state
     check = verify_by_readback(
         write=None,
         read=lambda: tl.GetVoiceIsolationState(track_index),
-        expected=state,
+        expected=expected,
         retries=2,
     )
     if check["verified"] is not True:
@@ -162,15 +166,15 @@ def cutmaster_voice_isolation(
             f"voice isolation on audio track {track_index} did not take: "
             f"requested {state}, Resolve now reports {check['readback']}."
         )
-    return json.dumps(
-        {
-            "track_index": track_index,
-            "requested": state,
-            "readback": check["readback"],
-            "verified": True,
-        },
-        indent=2,
-    )
+    out = {
+        "track_index": track_index,
+        "requested": state,
+        "readback": check["readback"],
+        "verified": True,
+    }
+    if not enabled and amount is not None:
+        out["note"] = "Resolve does not store an amount for a disabled track; it was not applied."
+    return json.dumps(out, indent=2)
 
 
 def _track_rows(tl, index: int) -> list[dict]:

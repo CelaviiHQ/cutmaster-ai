@@ -142,6 +142,26 @@ class TestVoiceIsolation:
         voice_isolation("audio", 1, False)
         assert tl.vi_calls == [(1, {"isEnabled": False})]
 
+    def test_disabled_track_reads_back_amount_zero(self, env):
+        # Measured on 21.2.1.7: an amount sent with isEnabled False is not stored and a
+        # disabled track reads back amount 0, so only isEnabled is verified then.
+        tl = FakeAudioTimeline()
+        env["install"](tl)
+
+        def set_state(index, state):
+            tl.vi_calls.append((index, state))
+            tl.vi[index] = {
+                "isEnabled": state["isEnabled"],
+                "amount": state.get("amount", 0) if state["isEnabled"] else 0,
+            }
+            return True
+
+        tl.SetVoiceIsolationState = set_state
+        out = json.loads(voice_isolation("audio", 1, False, 40))
+        assert out["verified"] is True
+        assert out["readback"] == {"isEnabled": False, "amount": 0}
+        assert "does not store an amount" in out["note"]
+
     @pytest.mark.parametrize("amount", [101, -1, 50.0, True, "50"])
     def test_bad_amount_refused_before_calling_resolve(self, env, amount):
         tl = FakeAudioTimeline()

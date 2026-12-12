@@ -534,6 +534,10 @@ def cutmaster_apply_dctl_to_node(
     need administrator rights; the error then says so and gives the copy
     command). The result is checked with ``GetLUT``.
 
+    Measured on 21.2.1.7: ``SetLUT`` returns False for an absolute path into the
+    per-user LUT folder and for a path relative to it, so the staged ``MCP/<name>``
+    form is the one that applies (the staged copy stays in the master folder).
+
     A DCTL applied this way runs as a LUT with its ``DEFINE_UI_PARAMS`` at their
     defaults and no controls; the controls exist only in the ResolveFX DCTL
     plugin.

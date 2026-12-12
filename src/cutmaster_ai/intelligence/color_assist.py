@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from .. import resolve_gate
 from ..addressing import resolve_item
 from ..config import mcp
-from ..errors import AddressNotFound, api_has, safe_resolve_call
+from ..errors import AddressNotFound, InvalidAddress, ResolveError, api_has, safe_resolve_call
 from ..readback import verify_by_readback
 from ..resolve import _boilerplate
 from . import llm
@@ -105,9 +105,12 @@ def _apply_cdl(item, node_index: int, advice: CDLAdvice) -> dict:
     except ImportError:
         set_cdl_checked = None
     if set_cdl_checked is not None:
-        out = set_cdl_checked(
-            item, node_index, advice.slope, advice.offset, advice.power, advice.saturation
-        )
+        try:
+            out = set_cdl_checked(
+                item, node_index, advice.slope, advice.offset, advice.power, advice.saturation
+            )
+        except (InvalidAddress, ResolveError) as exc:  # the model call is spent: keep its answer
+            return {"applied": False, "apply_error": str(exc)}
         applied = bool(out.get("applied"))
         return {
             "applied": applied,
@@ -161,6 +164,37 @@ def _target_item(tl, track_type: str, track_index: int | None, item_index: int |
             remediation="Put the playhead on a clip, or name the clip with track_index/item_index.",
         )
     return item
+
+
+def _preflight_node(item, node_index: int) -> None:
+    """Refuse a node the clip does not have before a model call is spent on it."""
+    graph = item.GetNodeGraph() if api_has(item, "GetNodeGraph") else None
+    count = graph.GetNumNodes() if graph else None
+    if isinstance(count, int) and count >= 1 and not 1 <= node_index <= count:
+        raise InvalidAddress(
+            f"node_index {node_index} is outside 1..{count}: the clip has {count} node(s).",
+            remediation="Pick an existing node, or add nodes first.",
+        )
+
+
+def _check_frame_is_target(tl, target, frame: dict) -> None:
+    """The frame the model sees must come from the clip the correction is written to.
+
+    The target is resolved from the playhead first and the frame exported a moment later;
+    a user or another client moving the playhead or the current timeline in between would
+    otherwise grade one clip from a picture of another.
+    """
+    seen = frame.get("frame")
+    same_timeline = frame.get("timeline_id") in (None, tl.GetUniqueId())
+    on_clip = not isinstance(seen, int) or target.GetStart() <= seen < target.GetEnd()
+    if not (same_timeline and on_clip):
+        raise ResolveError(
+            "The playhead or the current timeline changed while the frame was exported, so the "
+            f"frame is not from the clip '{target.GetName()}'; nothing was sent to the model.",
+            code="TARGET_MOVED",
+            category="retryable",
+            remediation="Leave the playhead alone for the call, or pass track_index and item_index.",
+        )
 
 
 def _target_summary(item) -> dict:
@@ -225,13 +259,15 @@ def cutmaster_color_assist(
         except ValueError:
             node_index = 1
 
-    target = None
+    target = tl = None
+    from_playhead = track_index is None and item_index is None
     if apply:  # fail before spending a model call when there is nothing to apply to
         _, project, _ = _boilerplate()
         tl = project.GetCurrentTimeline()
         if not tl:
             raise AddressNotFound("No current timeline.")
         target = _target_item(tl, track_type, track_index, item_index)
+        _preflight_node(target, node_index)
 
     # Build prompt
     intent_text = (
@@ -267,6 +303,8 @@ def cutmaster_color_assist(
         )
 
     image, frame = _current_frame_jpeg()
+    if target is not None and from_playhead:
+        _check_frame_is_target(tl, target, frame)
     with resolve_gate.released():  # model round trip: no Resolve call in flight
         advice = llm.call_structured(
             "color_assist",
@@ -327,13 +365,15 @@ def cutmaster_match_to_reference(
     llm.require_gemini("AI color tools", KEY_FREE_HINT)
     ref_bytes, ref_mime = _load_reference(reference_path)
 
-    target = None
+    target = tl = None
+    from_playhead = track_index is None and item_index is None
     if apply:
         _, project, _ = _boilerplate()
         tl = project.GetCurrentTimeline()
         if not tl:
             raise AddressNotFound("No current timeline.")
         target = _target_item(tl, track_type, track_index, item_index)
+        _preflight_node(target, 1)
 
     prompt = (
         "You are a professional colorist. Image 1 is the CURRENT frame that needs "
@@ -347,6 +387,8 @@ def cutmaster_match_to_reference(
     )
 
     image, frame = _current_frame_jpeg()
+    if target is not None and from_playhead:
+        _check_frame_is_target(tl, target, frame)
     with resolve_gate.released():
         advice = llm.call_structured(
             "color_assist",

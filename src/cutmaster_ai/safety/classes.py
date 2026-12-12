@@ -153,6 +153,7 @@ WRITE_EXACT = frozenset(
 # hook regex that predates this module).
 DESTRUCTIVE_EXACT = frozenset(
     {
+        "import_fusion_comp",
         "apply_fairlight_preset",
         "auto_sync_audio",
         "update_layout_preset",

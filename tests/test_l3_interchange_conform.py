@@ -56,6 +56,23 @@ class TestImportHelper:
         ic._import_timeline(*world, str(xml), make_current=True)
         assert world[1].current.GetName() == "Imported"
 
+    def test_a_drt_import_drops_the_options_it_ignores_and_says_so(self, world, tmp_path):
+        drt = tmp_path / "seq.drt"
+        drt.write_text("x")
+        seen = {}
+        orig = world[2].ImportTimelineFromFile
+
+        def spy(path, opts=None):
+            seen["opts"] = dict(opts or {})
+            return orig(path, opts) if opts else orig(path)
+
+        world[2].ImportTimelineFromFile = spy
+        r = ic._import_timeline(
+            *world, str(drt), {"timelineName": "A", "importSourceClips": False}
+        )  # "A" exists, but a DRT never uses the name
+        assert "timelineName" not in seen["opts"] and "importSourceClips" not in seen["opts"]
+        assert any("ignores" in w and "timelineName" in w for w in r["warnings"])
+
     def test_none_return_names_the_causes(self, world, xml):
         world[2].import_return = None
         with pytest.raises(WriteNotApplied, match="import_source_clips=False"):
@@ -164,9 +181,10 @@ class TestExportWrappers:
         assert world[1].current.export_calls[-1][1:] == expected
         assert r["bytes"] > 0
 
-    def test_otio_warns_about_markers_and_csv_is_not_fcpxml(self, world, tmp_path):
+    def test_otio_keeps_markers_and_says_source_frames_are_timecode_absolute(self, world, tmp_path):
         r = call(ic.cutmaster_export_otio, str(tmp_path / "o.otio"))
-        assert any("markers" in w for w in r["warnings"])
+        assert not any("drops" in w for w in r["warnings"])
+        assert any("timecode-absolute" in w for w in r["warnings"])
 
     def test_exports_the_named_timeline_and_restores(self, monkeypatch, tmp_path):
         w = make_world(timelines=[Tl("a", "A"), Tl("b", "B")])

@@ -126,6 +126,50 @@ def rollback(project, archive_id: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Project snapshot of a project named in the call
+# ---------------------------------------------------------------------------
+
+
+def snapshot_named_project(resolve, name: str, label: str) -> dict:
+    """Export the project called ``name`` (open or not) to a ``.drp`` before it is changed.
+
+    ``archive_before`` used to export the *open* project for every ``snapshot="project"``
+    tool, so ``delete_project(name=X)`` left X without a backup.  ``ExportProject`` takes a
+    name and works on a project that is not open; the open project is saved first (an
+    unsaved timeline would export with empty tracks), a closed one is already saved.
+    Returns ``{archived, path, project, reason}`` and never raises.
+    """
+    import datetime as _dt
+    from pathlib import Path
+
+    from ..cutmaster.core.snapshot import DEFAULT_SNAPSHOT_DIR, snapshot_project
+
+    out = {"archived": False, "path": None, "project": name, "reason": ""}
+    try:
+        pm = resolve.GetProjectManager()
+        if name not in (pm.GetProjectListInCurrentFolder() or []):
+            out["reason"] = f"project {name!r} is not in the current project folder"
+            return out
+        opened = pm.GetCurrentProject()
+        if opened and opened.GetName() == name:
+            info = snapshot_project(resolve, opened, None, label)
+            out.update(archived=True, path=info["path"])
+            return out
+        target = Path(DEFAULT_SNAPSHOT_DIR)
+        target.mkdir(parents=True, exist_ok=True)
+        stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = target / f"{name}_{label}_{stamp}.drp"
+        ok = pm.ExportProject(name, str(path), False)
+        if not path.exists() or path.stat().st_size == 0:
+            out["reason"] = f"ExportProject returned {ok!r} and wrote no file for {name!r}"
+            return out
+        out.update(archived=True, path=str(path))
+    except Exception as exc:  # noqa: BLE001 - the caller decides what a failure means
+        out["reason"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Item snapshots and diffs
 # ---------------------------------------------------------------------------
 

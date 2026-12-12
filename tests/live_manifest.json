@@ -8,6 +8,10 @@
   "scripts": {
     "tests/live/test_live_connection.py": "nothing",
     "tests/live/test_live_dir_probe.py": "nothing",
-    "tests/live/test_live_callable_truth_table.py": "nothing"
+    "tests/live/test_live_callable_truth_table.py": "nothing",
+    "tests/live/test_live_l0_foundations.py": "scratch-project",
+    "tests/live/test_live_l0_gate.py": "nothing",
+    "tests/live/test_live_l0_constants.py": "scratch-project",
+    "tests/live/test_live_l0_jobs.py": "scratch-project"
   }
 }

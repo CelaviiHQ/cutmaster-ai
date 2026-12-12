@@ -15,7 +15,6 @@ import logging
 
 from ..addressing import classify_items
 from ..config import mcp
-from ..context import restoring_page
 from ..errors import ResolveError, safe_resolve_call
 from ..resolve import _boilerplate
 from ..tools.fusion import (
@@ -258,8 +257,9 @@ def cutmaster_chroma_key(
     The keyer is inserted in front of ``MediaOut``: whatever fed ``MediaOut``
     (``MediaIn``, or a node already in the chain) now feeds the keyer. Every
     parameter is read back and returned under ``written``; a clip whose keyer did
-    not take them is counted under ``failed``. The Fusion page is opened for the
-    work and the previous page is restored. Refused while the timeline plays.
+    not take them is counted under ``failed``. Works from any page: on 21.2.1.7
+    ``AddFusionComp``, ``GetFusionCompByIndex``, ``AddTool`` and the input writes
+    all work from the Edit page, so the page is not changed.
 
     Args:
         key_color: Color preset name. See presets above.
@@ -283,7 +283,7 @@ def cutmaster_chroma_key(
         timeline_item_id: Unique id of one timeline item (preferred).
         timeline: Timeline id or name; empty is the current timeline.
     """
-    resolve, project, _ = _boilerplate()
+    _, project, _ = _boilerplate()
 
     if key_color_r >= 0 and key_color_g >= 0 and key_color_b >= 0:
         color = {"Red": key_color_r, "Green": key_color_g, "Blue": key_color_b}
@@ -331,23 +331,21 @@ def cutmaster_chroma_key(
             )
         ]
 
-    cur = project.GetCurrentTimeline()
-    with restoring_page(resolve, "fusion", timeline=cur):
-        results = [
-            _setup_chroma_key_comp(
-                item=item,
-                key_color=color,
-                gain=gain,
-                balance=balance,
-                clean_fg=clean_fg,
-                clean_bg=clean_bg,
-                erode=erode,
-                blur=blur,
-                spill_method=spill_method,
-                spill_strength=spill_strength,
-            )
-            for item in targets
-        ]
+    results = [
+        _setup_chroma_key_comp(
+            item=item,
+            key_color=color,
+            gain=gain,
+            balance=balance,
+            clean_fg=clean_fg,
+            clean_bg=clean_bg,
+            erode=erode,
+            blur=blur,
+            spill_method=spill_method,
+            spill_strength=spill_strength,
+        )
+        for item in targets
+    ]
 
     succeeded = sum(1 for r in results if "error" not in r)
     failed = len(results) - succeeded

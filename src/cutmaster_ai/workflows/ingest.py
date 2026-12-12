@@ -12,7 +12,7 @@ import json
 import os
 from pathlib import Path
 
-from .. import addressing
+from .. import addressing, context
 from ..config import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, mcp
 from ..errors import (
     AddressNotFound,
@@ -127,21 +127,24 @@ def cutmaster_ingest_media(
     _, _, mp = _boilerplate()
     created: list[str] = []
     target = None
-    if target_bin:
-        try:
-            target = addressing.resolve_bin(mp, target_bin, allow_root=True)
-        except AddressNotFound:
-            if not create_bin:
-                raise AddressNotFound(
-                    f"Bin '{target_bin}' not found. Set create_bin=True to create it.",
-                    unresolved=[target_bin],
-                ) from None
-            parts = target_bin.strip("/").split("/")
-            if parts and parts[0] == mp.GetRootFolder().GetName():
-                parts = parts[1:]
-            target = ensure_bin_path(mp, parts, created)
+    # AddSubFolder makes each new bin current (measured 21.2.1.7), so the original bin is
+    # restored around the whole call, not just around the import.
+    with context.restoring_folder(mp):
+        if target_bin:
+            try:
+                target = addressing.resolve_bin(mp, target_bin, allow_root=True)
+            except AddressNotFound:
+                if not create_bin:
+                    raise AddressNotFound(
+                        f"Bin '{target_bin}' not found. Set create_bin=True to create it.",
+                        unresolved=[target_bin],
+                    ) from None
+                parts = target_bin.strip("/").split("/")
+                if parts and parts[0] == mp.GetRootFolder().GetName():
+                    parts = parts[1:]
+                target = ensure_bin_path(mp, parts, created)
 
-    report = checked_import(mp, files, target)
+        report = checked_import(mp, files, target)
     if not report["imported"]:
         raise WriteNotApplied(
             f"Resolve imported nothing from {len(files)} file(s) in '{source_path}'. "
@@ -157,7 +160,7 @@ def cutmaster_ingest_media(
         "target_bin": report["bin"] if target_bin else "(current bin)",
         "bins_created": created,
     }
-    for key in ("misplaced", "not_imported"):
+    for key in ("misplaced", "not_imported", "not_imported_files"):
         if key in report:
             result[key] = report[key]
 
@@ -217,25 +220,26 @@ def cutmaster_ingest_with_bins(
     misplaced: list[dict] = []
     total = 0
 
-    for dirpath, dirnames, filenames in os.walk(source):
-        dirnames.sort()  # a stable order: bins are created in the same order on every run
-        media_files = sorted(
-            os.path.join(dirpath, f) for f in filenames if Path(f).suffix.lower() in all_exts
-        )
-        if not media_files:
-            continue
-        rel = os.path.relpath(dirpath, source_path)
-        parts = [source.name] if rel == "." else [source.name, *Path(rel).parts]
-        try:
-            folder = ensure_bin_path(mp, parts, bins_created)
-            report = checked_import(mp, media_files, folder)
-        except (WriteNotApplied, AddressNotFound) as exc:
-            errors.append({"directory": dirpath, "error": str(exc)})
-            continue
-        key = "/".join([mp.GetRootFolder().GetName(), *parts])
-        imported_per_bin[key] = imported_per_bin.get(key, 0) + report["imported"]
-        total += report["imported"]
-        misplaced.extend(report.get("misplaced", []))
+    with context.restoring_folder(mp):  # AddSubFolder makes each new bin current (21.2.1.7)
+        for dirpath, dirnames, filenames in os.walk(source):
+            dirnames.sort()  # a stable order: bins are created in the same order on every run
+            media_files = sorted(
+                os.path.join(dirpath, f) for f in filenames if Path(f).suffix.lower() in all_exts
+            )
+            if not media_files:
+                continue
+            rel = os.path.relpath(dirpath, source_path)
+            parts = [source.name] if rel == "." else [source.name, *Path(rel).parts]
+            try:
+                folder = ensure_bin_path(mp, parts, bins_created)
+                report = checked_import(mp, media_files, folder)
+            except (WriteNotApplied, AddressNotFound) as exc:
+                errors.append({"directory": dirpath, "error": str(exc)})
+                continue
+            key = "/".join([mp.GetRootFolder().GetName(), *parts])
+            imported_per_bin[key] = imported_per_bin.get(key, 0) + report["imported"]
+            total += report["imported"]
+            misplaced.extend(report.get("misplaced", []))
 
     if errors and not total:
         raise WriteNotApplied(f"nothing was imported; {json.dumps(errors)}")

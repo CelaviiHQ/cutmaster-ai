@@ -1,40 +1,99 @@
-"""Which calls act on the project's *current* timeline (L0-F-009 item 4, from G-005).
+"""Which calls act on the project's *current* timeline (L0-G-005, measured on 21.2.1.7).
 
 ``addressing.use_timeline(project, ref, calls)`` consults :data:`FOLLOWS_CURRENT`: if any of the
-calls it is about to make acts on the current timeline instead of the handle it is given, the
-addressed timeline is made current for the duration (and restored after). Names are bare method
-names.
+calls it is about to make acts on (or needs) the current timeline instead of the handle it is
+given, the addressed timeline is made current for the duration and restored after.  Names are
+bare method names.
 
-:data:`MEASURED` is False: G-005 (a scratch-project run with current=A and handle=B for each call)
-has not been run yet, so both sets are inference (INF) from research notes. The safe direction is
-to over-include in ``FOLLOWS_CURRENT``: a needless switch costs a restore, a missed one edits the
-wrong timeline. Replace the sets with the measured table when G-005 lands, and flip ``MEASURED``.
+Measured by ``scripts/probe_current_timeline.py`` (two timelines that differ in markers, items,
+tracks, playhead and start timecode; current = A, handle = B; 2026-12-12, build 21.2.1.7); the
+raw rows are in ``api_verification.md`` and ``ledger/data/current_timeline.json``.  What the
+measurement showed, against what research had inferred:
+
+* Most ``Timeline`` calls are **handle-bound**: ``GetMarkers``, ``AddMarker``,
+  ``DeleteMarkerAtFrame``, ``GetItemListInTrack``, ``GetItemsByUniqueIds``, ``AddTrack``,
+  ``GetTrackCount``, ``GetTrackName``, ``SetTrackName``, ``SetName``, ``GetName``,
+  ``GetStartFrame``, ``GetEndFrame``, ``GetStartTimecode``, ``GetMarkInOut``, ``SetMarkInOut``,
+  ``SetClipsLinked``, ``CreateCompoundClip``, ``GetCurrentVideoItem``, ``GetMediaPoolItem``,
+  ``Export``.  Research had put ``SetClipsLinked`` and ``GetCurrentVideoItem`` in the other set.
+* Some calls are **refused (``False``) unless their timeline is current**, and succeed with the
+  same arguments once it is: ``DeleteClips``, ``DeleteTrack``, ``SetCurrentTimecode``,
+  ``SetTrackEnable``, ``SetTrackLock``.  ``GetCurrentTimecode`` reads the *current* timeline's
+  playhead whatever handle it is called on.  ``InsertTitleIntoTimeline`` and
+  ``InsertGeneratorIntoTimeline`` insert into the current timeline, not the handle's.
+* ``MediaPool.AppendToTimeline`` lands on the current timeline (no handle).
+* ``CreateEmptyTimeline``, ``CreateTimelineFromClips``, ``DuplicateTimeline`` and
+  ``ImportTimelineFromFile`` make the new timeline current.  ``GrabStill`` makes the grabbed
+  timeline current **and opens the Color page**.  ``DeleteTimelines`` changes the current
+  timeline only when it deletes the current one.
+* A name that already exists is refused by ``DuplicateTimeline`` and ``CreateEmptyTimeline``
+  (``None``, no second timeline, no dialog) on 21.2.1.7.
+* ``Project.GetTimelineFromUniqueId`` and ``Project.SetCurrentTimeline`` return the timeline
+  without side effects other than the latter's switch; the readback matches.
+
+:data:`UNMEASURED_FOLLOWS` keeps the calls the probe did not reach (they sit in the same family
+as measured ones); they stay in :data:`FOLLOWS_CURRENT` because a needless switch costs a restore
+and a missed one edits the wrong timeline.
 """
 
 from __future__ import annotations
 
-EVIDENCE = "INF"
-MEASURED = False
+EVIDENCE = "LIVE 21.2.1.7"
+MEASURED = True
 
-FOLLOWS_CURRENT = frozenset(
+MEASURED_FOLLOWS = frozenset(
     {
-        # MediaPool.* write to whichever timeline is current when they run (research/05, L0-F-049)
-        "AppendToTimeline",
-        "ImportIntoTimeline",
-        "InsertTitleIntoTimeline",
+        "AppendToTimeline",  # MediaPool: no handle at all
+        "DeleteClips",
+        "DeleteTrack",
+        "GetCurrentTimecode",
         "InsertGeneratorIntoTimeline",
+        "InsertTitleIntoTimeline",
+        "SetCurrentTimecode",
+        "SetTrackEnable",
+        "SetTrackLock",
+    }
+)
+
+#: Same family as measured calls, not reached by the probe.
+UNMEASURED_FOLLOWS = frozenset(
+    {
+        "ImportIntoTimeline",  # the FCPXML bundle was refused with and without a target
         "InsertFusionTitleIntoTimeline",
         "InsertFusionGeneratorIntoTimeline",
         "InsertFusionCompositionIntoTimeline",
         "InsertOFXGeneratorIntoTimeline",
-        # playhead- and page-bound Timeline calls
-        "GetCurrentTimecode",
-        "SetCurrentTimecode",
-        "GetCurrentVideoItem",
-        "GrabStill",
         "GrabAllStills",
-        "DeleteClips",
+    }
+)
+
+FOLLOWS_CURRENT = MEASURED_FOLLOWS | UNMEASURED_FOLLOWS
+
+#: Measured to act on the handle they are given; ``use_timeline`` need not switch for these.
+HANDLE_BOUND = frozenset(
+    {
+        "AddMarker",
+        "AddTrack",
+        "CreateCompoundClip",
+        "DeleteMarkerAtFrame",
+        "Export",
+        "GetCurrentVideoItem",
+        "GetEndFrame",
+        "GetItemListInTrack",
+        "GetItemsByUniqueIds",
+        "GetMarkInOut",
+        "GetMarkers",
+        "GetMediaPoolItem",
+        "GetName",
+        "GetStartFrame",
+        "GetStartTimecode",
+        "GetTrackCount",
+        "GetTrackName",
+        "GetUniqueId",
         "SetClipsLinked",
+        "SetMarkInOut",
+        "SetName",
+        "SetTrackName",
     }
 )
 
@@ -45,6 +104,12 @@ MOVES_CURRENT = frozenset(
         "ImportTimelineFromFile",
         "CreateEmptyTimeline",
         "CreateTimelineFromClips",
-        "DeleteTimelines",
+        "GrabStill",
     }
 )
+
+#: Moves the current timeline only in one case (deleting the current timeline).
+MOVES_CURRENT_WHEN_TARGET_IS_CURRENT = frozenset({"DeleteTimelines"})
+
+#: Calls that also change the page: name -> page they leave Resolve on.
+MOVES_PAGE = {"GrabStill": "color"}

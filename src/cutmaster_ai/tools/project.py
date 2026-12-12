@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from typing import Any
 
@@ -108,12 +109,36 @@ def _save_project_if_safe(pm) -> dict:
     return {"saved": bool(pm.SaveProject()), "project": name}
 
 
+def _is_pristine_untitled(project) -> bool:
+    """Is the open project the empty 'Untitled Project' (no timeline, no media pool content)?
+
+    After ``CloseProject`` Resolve 21.2.1.7 opens a fresh 'Untitled Project' (measured: the
+    current project is never ``None``).  It cannot be saved, but nothing is lost by leaving it,
+    so it must not block ``create`` / ``open`` / ``switch``.  An Untitled project that holds a
+    timeline or clips can be someone's unsaved work and still blocks.
+    """
+    if project.GetName() != _UNSAVED_PROJECT_NAME:
+        return False
+    try:
+        if (project.GetTimelineCount() or 0) > 0:
+            return False
+        pool = project.GetMediaPool()
+        root = pool.GetRootFolder() if pool else None
+        if root and ((root.GetClipList() or []) or (root.GetSubFolderList() or [])):
+            return False
+    except Exception:  # noqa: BLE001 - when in doubt it is not pristine, and the guard stays on
+        return False
+    return True
+
+
 def _save_current_or_raise(pm, action: str) -> dict | None:
     """Save the open project before ``action``; raise when it cannot be saved.
 
-    Returns the save result, or ``None`` when no project is open.
+    Returns the save result, or ``None`` when no project is open or the open one is the
+    empty 'Untitled Project' Resolve opens after a close (nothing to lose).
     """
-    if not pm.GetCurrentProject():
+    current = pm.GetCurrentProject()
+    if not current or _is_pristine_untitled(current):
         return None
     saved = _save_project_if_safe(pm)
     if not saved["saved"]:
@@ -372,8 +397,10 @@ def cutmaster_save_project() -> str:
 @mcp.tool
 @safe_resolve_call
 def cutmaster_close_project(stop_render: bool = False, save_first: bool = False) -> str:
-    """Close the current project (returns to Project Manager) and report the real state.
+    """Close the current project and report the real state.
 
+    On 21.2.1.7 Resolve opens an empty 'Untitled Project' afterwards (``open_now``);
+    the other project tools treat that empty project as nothing to save.
     ``CloseProject`` does not save.  Closing during a render orphans the render
     and wedges Resolve until restart, so this refuses while one runs unless
     ``stop_render`` is True (the render is stopped and must clear first).
@@ -400,6 +427,16 @@ def cutmaster_close_project(stop_render: bool = False, save_first: bool = False)
     saved = None
     if save_first:
         saved = _save_current_or_raise(pm, f"closing {name!r}")
+    if _is_pristine_untitled(project):
+        return json.dumps(
+            {
+                "closed": False,
+                "project": name,
+                "open_now": name,
+                "note": "Only the empty 'Untitled Project' is open: Resolve opens it after a "
+                "close and closing it changes nothing.",
+            }
+        )
     pm.CloseProject(project)
     after = _current_name(pm)
     closed = after != name
@@ -847,6 +884,11 @@ def _setting_hint(key: str) -> str | None:
             "timelineFrameRate cannot change once a timeline exists; on 21.2 and later setting it "
             "also updates timelinePlaybackFrameRate. A 'DF' suffix ('29.97 DF') turns drop frame on."
         )
+    if key == "timelinePixelAspectRatio":
+        return (
+            "On 21.2.1.7 only 'square' and 'cinemascope' were accepted (measured live); "
+            "'16_9' and '4_3', documented by Blackmagic, were refused and the old value kept."
+        )
     if key == "timelinePlaybackFrameRate":
         if build_at_least("21.2") is False:
             return (
@@ -874,8 +916,16 @@ def _key_known(project, key: str) -> bool:
     return _get_setting(project, key) not in (None, "")
 
 
+_DF_RATE = re.compile(r"\s*\d+(\.\d+)?\s+DF\s*", re.IGNORECASE)
+
+
 def _set_setting(project, key: str, value: str):
     """Write one project setting (``SetSettings({key: value})``, else ``SetSetting``)."""
+    is_df_rate = key == "timelineFrameRate" and isinstance(value, str) and _DF_RATE.fullmatch(value)
+    if is_df_rate and api_has(project, "SetSettings"):
+        # '29.97 DF' is a documented text form that Resolve takes (measured on 21.2.1.7); compat's
+        # numeric typing of this key would reject it.  The space is required ('29.97DF' is refused).
+        return project.SetSettings({key: value.strip()})
     return compat.set_settings(project, {key: value})
 
 
@@ -893,10 +943,12 @@ def _setting_text(value: Any) -> str:
 def _write_setting_checked(project, key: str, value: Any) -> dict:
     """Write ``key`` and read it back: ``{key, requested, readback, verified}``."""
     text = _setting_text(value)
+    # '29.97 DF' reads back as 29.97 (the DF part lands in timelineDropFrameTimecode).
+    expected = text.split()[0] if key == "timelineFrameRate" and _DF_RATE.fullmatch(text) else text
     res = readback.verify_by_readback(
         lambda: _set_setting(project, key, text),
         lambda: _get_setting(project, key),
-        text,
+        expected,
     )
     out = {
         "key": key,
@@ -1202,6 +1254,11 @@ def cutmaster_set_timeline_format(
     result = _write_settings_ordered(project, pairs)
     if "timelineFrameRate" in result["failed"]:
         result["note"] = "The frame rate locks once a timeline exists."
+    elif fps_is_df and _get_setting(project, "timelineDropFrameTimecode") != "1":
+        result["note"] = (
+            "Resolve took the frame rate but left drop frame off: a 'DF' suffix only turns it on "
+            "for 29.97, 30 and 59.94 (measured on 21.2.1.7)."
+        )
     return _finish_multi(result, "set_timeline_format")
 
 

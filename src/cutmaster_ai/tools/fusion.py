@@ -616,6 +616,11 @@ def cutmaster_import_fusion_comp(
 ) -> str:
     """Import a Fusion composition from a .comp file.
 
+    On an item that already has a composition, Resolve 21.2.1.7 puts the file's
+    tools into the item's active composition, replacing what it held, and adds no
+    new comp (``replaced_active_comp: true``); the stub says it adds one. Only an
+    item with no composition gets a new one.
+
     A comp file can carry Lua that Resolve runs when it renders (the
     ``FrameRenderScript``, ``StartRenderScript`` and ``EndRenderScript`` inputs).
     The file is scanned for those first: with ``CUTMASTER_DISABLE_CODE_EXECUTION``
@@ -652,11 +657,21 @@ def cutmaster_import_fusion_comp(
     if not comp:
         raise WriteNotApplied(f"ImportFusionComp returned nothing for '{path}'.")
     after = _comp_names(item)
-    added = [n for n in after if n not in before] or after[-1:]
+    added = [n for n in after if n not in before]
+    extra: dict = {}
+    if added:
+        name = added[0]
+    else:
+        # Measured on 21.2.1.7: with a comp already on the item, the file replaces the
+        # contents of the item's active composition and no new comp is created.
+        name = None
+        extra = {
+            "replaced_active_comp": True,
+            "note": "The item already had a composition: its active composition now holds "
+            "the imported file's tools and nothing was added.",
+        }
     return json.dumps(
-        _lifecycle_result(
-            item, added[0] if added else None, imported_from=path, embedded_scripts=embedded
-        ),
+        _lifecycle_result(item, name, imported_from=path, embedded_scripts=embedded, **extra),
         indent=2,
     )
 
@@ -708,6 +723,9 @@ def cutmaster_delete_fusion_comp(
 ) -> str:
     """Delete a Fusion composition by name. Destructive: the comp's nodes are lost.
 
+    The item's active composition cannot be deleted (Resolve returns False): load
+    another composition first with ``cutmaster_load_fusion_comp``.
+
     Args:
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         comp_name: Name of the composition to delete.
@@ -723,10 +741,12 @@ def cutmaster_delete_fusion_comp(
     )
     if comp_name not in _comp_names(item):
         raise AddressNotFound(f"No Fusion comp named '{comp_name}'.", unresolved=[comp_name])
-    item.DeleteFusionCompByName(comp_name)
+    deleted = item.DeleteFusionCompByName(comp_name)
     if comp_name in _comp_names(item):
         raise WriteNotApplied(
-            f"Fusion comp '{comp_name}' is still present after DeleteFusionCompByName."
+            f"Fusion comp '{comp_name}' is still present after DeleteFusionCompByName "
+            f"(returned {deleted!r}). Resolve 21.2.1.7 refuses to delete the item's active "
+            "composition: load another one first with cutmaster_load_fusion_comp."
         )
     return json.dumps(_lifecycle_result(item, None, deleted=comp_name), indent=2)
 
@@ -1295,7 +1315,9 @@ def cutmaster_insert_fusion_comp_into_timeline() -> str:
     """Insert a new Fusion composition clip into the current timeline.
 
     The ``Insert*IntoTimeline`` calls take no track: the clip lands on the video
-    source-patch track (V1), and nothing is returned when V1 is locked. Returns the item's name, track and
+    source-patch track (V1) at the playhead (an item under the playhead is split
+    and later items ripple; the playhead moves to the end of the new clip), and
+    nothing is returned when V1 is locked. Returns the item's name, track and
     timeline frames (``GetStart`` / ``GetEnd`` / ``GetDuration``; from 21.2.1
     ``GetLeftOffset`` / ``GetRightOffset`` fail for Fusion compositions).
     """

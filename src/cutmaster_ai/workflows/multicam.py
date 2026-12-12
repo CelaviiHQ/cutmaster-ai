@@ -39,8 +39,11 @@ _CHANNEL_KEYWORDS: dict[str, str] = {
 def _resolve_constant(resolve, suffix: str, label: str) -> int | float:
     """Look up a Resolve constant at runtime; raise on miss.
 
-    These constants register lazily: they read ``None`` until a media pool has
-    been fetched, so call ``_boilerplate()`` before this.
+    The constants are not in ``dir(resolve)`` but ``getattr`` returns them.  On
+    21.2.1.7 they are non-None before a media pool is fetched (no lazy
+    registration seen: ``AUDIO_SYNC_*``, ``MULTICAM_*``, ``MARKER_*`` all numbers);
+    earlier builds were reported to read ``None`` until then, so keep calling
+    ``_boilerplate()`` first.
     """
     value = getattr(resolve, suffix, None)
     if value is None:
@@ -133,7 +136,11 @@ def cutmaster_auto_sync_audio(
     Resolve's return value is not trusted: the ``Synced Audio`` property of
     every clip is read before and after, and ``synced`` is true only when a
     property changed. A synced pair links audio to video: the call moves audio
-    links, so a project snapshot first is prudent.
+    links, so a project snapshot first is prudent. Measured on 21.2.1.7: Resolve
+    writes the link on the video clip only (its ``Synced Audio`` becomes the
+    audio file's name, ``Audio Offset`` the shift in frames) and leaves the audio
+    clip's property empty, so ``linked`` and ``newly_linked`` name video clips.
+    Clip ``Type`` values are ``Video``, ``Audio`` and ``Video + Audio``.
 
     Args:
         clip_names: Names of media-pool clips (e.g. ``["cam_a.mp4", "lavalier.wav"]``);

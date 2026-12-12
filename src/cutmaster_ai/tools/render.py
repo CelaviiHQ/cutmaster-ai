@@ -410,6 +410,9 @@ _SUBTITLE_FORMATS = ("BurnIn", "EmbeddedCaptions", "SeparateFile")
 _VIDEO_QUALITY_NAMES = ("Least", "Low", "Medium", "High", "Best")
 _PIXEL_ASPECTS = ("square", "cinemascope", "16_9", "4_3")
 
+#: Settings Resolve resets to the timeline's values when the page leaves Deliver (21.2.1.7).
+_PAGE_VOLATILE_KEYS = ("FormatWidth", "FormatHeight", "FrameRate", "AudioBitDepth")
+
 
 def _to_bool(key: str, value: Any) -> bool:
     if isinstance(value, bool):
@@ -521,15 +524,72 @@ def _check_target_dir(raw: str, create_dir: bool) -> tuple[str, str | None]:
     return path, note
 
 
-def _queue_readback(project) -> tuple[dict | None, list[str]]:
+#: The last output folder this process set through ``SetRenderSettings`` (``TargetDir`` cannot be
+#: read back without queuing a job, so this is how a later call knows the project has one).
+_last_target_dir: str | None = None
+
+
+def _remember_target_dir(path: str) -> None:
+    global _last_target_dir
+    _last_target_dir = path
+
+
+def _known_target_dir(project) -> str | None:
+    """An existing output folder the project is known to hold: the newest queued job's
+    ``TargetDir``, else the last one this process set (when it still exists)."""
+    for job in reversed(_job_list(project)):
+        target = job.get("TargetDir")
+        if target and os.path.isdir(str(target)):
+            return str(target)
+    if _last_target_dir and os.path.isdir(_last_target_dir):
+        return _last_target_dir
+    return None
+
+
+def _guard_target_dir(
+    project, target_dir: str = "", create_dir: bool = False
+) -> tuple[str | None, list[str]]:
+    """The output folder to queue into, or ``None`` when no valid one is known.
+
+    ``AddRenderJob`` with no valid output folder does not return ``''`` on 21.2.1.7: Resolve
+    opens a modal "Render Path Inaccessible" dialog and the scripting call (and every call
+    after it) blocks until a person clicks OK.  So a job is queued only after a folder the
+    caller named (set here, and created when ``create_dir``) or one a queued job already
+    holds is confirmed to exist.
+    """
+    warnings: list[str] = []
+    if target_dir:
+        path, note = _check_target_dir(target_dir, create_dir)
+        if note:
+            warnings.append(note)
+        if not project.SetRenderSettings({"TargetDir": path}):
+            raise WriteNotApplied(f"SetRenderSettings({{'TargetDir': {path!r}}}) was refused.")
+        _remember_target_dir(path)
+        return path, warnings
+    return _known_target_dir(project), warnings
+
+
+_NO_TARGET_DIR = (
+    "no output folder is known for this project, and AddRenderJob without one opens a modal "
+    "'Render Path Inaccessible' dialog that blocks Resolve until it is dismissed. Pass target_dir "
+    "(an existing folder, or create_dir=True)."
+)
+
+
+def _queue_readback(project, target_dir: str | None = None) -> tuple[dict | None, list[str]]:
     """Queue a job, read its entry from ``GetRenderJobList()``, delete it again.
 
     ``Project.GetRenderSettings`` does not exist on any build; the queued job
     entry is the only readback of render settings.  Returns ``(entry_or_None,
-    warnings)``; ``None`` when ``AddRenderJob`` returns ``''`` (the project never
-    had an output folder).  The job is deleted in a ``finally`` and checked.
+    warnings)``; ``None`` when no valid output folder is known (``target_dir`` or a queued
+    job's folder, see ``_guard_target_dir``: nothing is queued then, because Resolve would
+    block on a modal dialog) or the job was not listed.  The job is deleted in a ``finally``
+    and checked.
     """
     warnings: list[str] = []
+    if not (target_dir and os.path.isdir(target_dir)) and _known_target_dir(project) is None:
+        warnings.append("readback skipped: " + _NO_TARGET_DIR)
+        return None, warnings
     job_id = project.AddRenderJob()
     if not job_id:
         return None, warnings
@@ -552,23 +612,32 @@ def _render_mode(project) -> Any:
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_get_render_settings() -> str:
+def cutmaster_get_render_settings(target_dir: str = "", create_dir: bool = False) -> str:
     """Get the current render settings by reading them back from a queued job.
 
     ``Project.GetRenderSettings`` does not exist, so this adds a render job,
     reads its entry from ``GetRenderJobList()`` and deletes it again (the queue
     is left as it was).  Returns ``{source: "queue_readback", job: {...},
-    format, codec, render_mode, not_readable, notes}``.  If the project never had
-    an output folder ``AddRenderJob`` returns ``''``: only format, codec and mode
-    are returned, with a ``reason``.
+    format, codec, render_mode, not_readable, notes}``.
+
+    ``AddRenderJob`` with no valid output folder blocks Resolve behind a modal
+    "Render Path Inaccessible" dialog (measured on 21.2.1.7), so the job is queued
+    only when an output folder is known: ``target_dir`` (set first, created with
+    ``create_dir``) or the folder of a job already in the queue.  Otherwise only
+    format, codec and mode are returned, with a ``reason``.
 
     Limits: ``CustomName`` cannot be read back or cleared, ``TargetDir`` cannot
     be cleared once set, and the keys in ``not_readable`` are not part of the
     job entry at all.  The user's page is restored.
+
+    Args:
+        target_dir: Output folder to set before reading back (optional).
+        create_dir: Create ``target_dir`` when it does not exist.
     """
     resolve, project, _ = _boilerplate()
     with restoring_page(resolve):
-        entry, warnings = _queue_readback(project)
+        folder, guard_warnings = _guard_target_dir(project, target_dir, create_dir)
+        entry, warnings = _queue_readback(project, folder)
         fc = project.GetCurrentRenderFormatAndCodec() or {}
         mode = _render_mode(project)
     result: dict[str, Any] = {
@@ -578,14 +647,16 @@ def cutmaster_get_render_settings() -> str:
         "render_mode": mode,
         "notes": [
             "CustomName cannot be read back or cleared; TargetDir cannot be cleared once set.",
+            *guard_warnings,
             *warnings,
         ],
     }
     if entry is None:
         result["job"] = None
         result["reason"] = (
-            "AddRenderJob returned '' (the project has no output folder yet) or the job was "
-            "not listed; set TargetDir with cutmaster_set_render_settings first."
+            "No job entry was read back: " + _NO_TARGET_DIR
+            if folder is None
+            else "the queued job was not listed by GetRenderJobList()."
         )
     else:
         result["job"] = _ser(entry)
@@ -603,13 +674,15 @@ def _apply_render_settings(
     marks_relative_to_timeline_start: bool = False,
     pinned: bool = False,
     verify: bool = False,
+    same_page_session: bool = False,
 ) -> dict:
     """Validate, convert and apply render settings one key per call (L1-R-023).
 
     Returns ``{ok, applied, ignored_settings, refused, warnings[, readback]}``.
     Raises ``ValueError`` for an invalid argument before anything is written.
     ``pinned`` says the caller already loaded a preset or set format and codec
-    (suppresses the unpinned-``ExportVideo`` warning).
+    (suppresses the unpinned-``ExportVideo`` warning); ``same_page_session`` says the caller
+    queues the job before the page is restored (suppresses the page-volatile-keys warning).
     """
     if isinstance(settings, str):
         try:
@@ -684,11 +757,22 @@ def _apply_render_settings(
         if coerced.get("SelectAllFrames") is True:
             warnings.append("MarkIn/MarkOut are ignored while SelectAllFrames is True.")
         else:
-            coerced["SelectAllFrames"] = False
+            # Measured on 21.2.1.7: SetRenderSettings({"SelectAllFrames": False}) alone is refused,
+            # while writing MarkIn/MarkOut switches the job to that range by itself (and a later
+            # SelectAllFrames=True returns it to the full timeline).  So the marks are the switch.
+            coerced.pop("SelectAllFrames", None)
     else:
         coerced.setdefault("SelectAllFrames", True)
 
     # Warnings that need no Resolve call.
+    volatile = [k for k in _PAGE_VOLATILE_KEYS if k in coerced]
+    if volatile and not same_page_session:
+        warnings.append(
+            f"{', '.join(volatile)} revert to the timeline's own values when Resolve leaves the "
+            "Deliver page (measured on 21.2.1.7; every other render setting survives), and this "
+            "tool puts the page back. Queue the job in the same step (cutmaster_quick_deliver "
+            "takes resolution) or re-read with cutmaster_get_render_settings before relying on them."
+        )
     if coerced.get("ExportVideo") is True and not pinned:
         warnings.append(
             "ExportVideo=True without a pinned format: settings layer on top of whatever preset "
@@ -727,6 +811,8 @@ def _apply_render_settings(
             continue
         if project.SetRenderSettings({key: coerced[key]}):
             applied[key] = coerced[key]
+            if key == "TargetDir":
+                _remember_target_dir(coerced[key])
         else:
             refused[key] = coerced[key]
 
@@ -743,7 +829,7 @@ def _apply_render_settings(
             "whole, so each key was sent alone."
         )
     if verify:
-        entry, rb_warnings = _queue_readback(project)
+        entry, rb_warnings = _queue_readback(project, applied.get("TargetDir"))
         result["warnings"].extend(rb_warnings)
         if entry is None:
             result["readback"] = None
@@ -786,7 +872,9 @@ def cutmaster_set_render_settings(
 
     Settings layer on top of whatever preset is loaded; pass ``from_preset`` to
     load a named preset first (validated against the preset list).  Unknown keys
-    are dropped and listed in ``ignored_settings``.
+    are dropped and listed in ``ignored_settings``.  FormatWidth, FormatHeight,
+    FrameRate and AudioBitDepth revert to the timeline's values when the page leaves
+    Deliver (measured on 21.2.1.7), so they do not carry into a job queued by a later call.
 
     Args:
         settings: Object (or JSON string) of settings.  Keys: SelectAllFrames,
@@ -808,7 +896,8 @@ def cutmaster_set_render_settings(
         marks_relative_to_timeline_start: MarkIn/MarkOut are absolute record frames
             (Resolve clamps below ``Timeline.GetStartFrame()``).  True adds the
             start frame, so a range read from ``GetMarkInOut`` can be passed as is.
-            Giving marks sets SelectAllFrames False; giving none sets it True.
+            Giving marks selects that range (writing the marks is the switch: a lone
+            ``SelectAllFrames=False`` is refused on 21.2.1.7); giving none sets SelectAllFrames True.
         verify: Read the values back from a queued-and-deleted job (see
             cutmaster_get_render_settings).
 
@@ -1002,20 +1091,34 @@ def cutmaster_export_render_preset(name: str, path: str) -> str:
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_add_render_job() -> str:
+def cutmaster_add_render_job(target_dir: str = "", create_dir: bool = False) -> str:
     """Add the current timeline to the render queue with the current settings.
 
-    Refuses when the project has never had an output folder (``AddRenderJob``
-    returns ``''``).  Returns the queued job's entry (``TargetDir``,
+    Resolve blocks behind a modal "Render Path Inaccessible" dialog when a job is
+    queued with no valid output folder (measured on 21.2.1.7; the documented ``''``
+    return does not happen), so this refuses unless an output folder is known:
+    ``target_dir`` (set first; created with ``create_dir``) or the folder of a job
+    already in the queue.  Returns the queued job's entry (``TargetDir``,
     ``OutputFilename``, marks, format) so the caller sees what was queued.
+
+    Args:
+        target_dir: Output folder to set before queuing (optional).
+        create_dir: Create ``target_dir`` when it does not exist.
     """
     resolve, project, _ = _boilerplate()
     with restoring_page(resolve):
+        folder, _warn = _guard_target_dir(project, target_dir, create_dir)
+        if folder is None:
+            raise RenderError(
+                _NO_TARGET_DIR[0].upper() + _NO_TARGET_DIR[1:],
+                remediation="Pass target_dir, or set TargetDir with cutmaster_set_render_settings "
+                "and queue one job through it.",
+            )
         job_id = project.AddRenderJob()
         entry = _job_entry(project, job_id) if job_id else None
     if not job_id:
         raise RenderError(
-            "AddRenderJob returned '' - set TargetDir first (cutmaster_set_render_settings).",
+            "AddRenderJob returned no job id; check the render settings and output folder.",
             remediation="Set TargetDir with cutmaster_set_render_settings, then add the job.",
         )
     return json.dumps({"job_id": job_id, "job": _ser(entry)}, indent=2)

@@ -3,7 +3,7 @@
  "build": "21.2.1.7",
  "source": "live",
  "evidence": "LIVE 21.2.1.7",
- "captured_utc": "2026-12-12T21:25:48Z",
+ "captured_utc": "2026-12-12T23:19:11Z",
  "version_list": [
   21,
   2,
@@ -13,8 +13,6 @@
  ],
  "not_callable": {},
  "classes_not_reached": [
-  "ColorGroup",
-  "Effect",
   "PhotoAlbum",
   "PhotoAlbumItem"
  ],
@@ -544,6 +542,22 @@
    "Stabilize",
    "UpdateMarkerCustomData",
    "UpdateSidecar"
+  ],
+  "ColorGroup": [
+   "GetClipsInTimeline",
+   "GetName",
+   "GetPhotosInPhotoAlbum",
+   "GetPostClipNodeGraph",
+   "GetPreClipNodeGraph",
+   "SetName"
+  ],
+  "Effect": [
+   "GetFusionComp",
+   "GetIndex",
+   "GetInfo",
+   "GetIsEnabled",
+   "SetIndex",
+   "SetIsEnabled"
   ]
  },
  "constants": {
@@ -732,6 +746,7 @@
    "PhotoAlbumItem"
   ],
   "out_of_scope_methods": [
+   "ColorGroup.GetPhotosInPhotoAlbum",
    "MediaPool.AddToPhotoAlbum",
    "MediaPool.CreateEmptyPhotoAlbum",
    "MediaPool.CreatePhotoAlbumFromPhotos",

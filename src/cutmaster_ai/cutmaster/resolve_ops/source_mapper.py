@@ -16,11 +16,11 @@ from __future__ import annotations
 import json
 
 from ... import compat
-from ...addressing import resolve_timeline
+from ...addressing import resolve_timeline, source_frames_to_timeline
 from ...config import mcp
 from ...errors import TimelineNotFound, safe_resolve_call
 from ...resolve import _boilerplate
-from ..media.frame_math import _timeline_fps, _timeline_start_frame
+from ..media.frame_math import _source_fps, _timeline_fps, _timeline_start_frame
 
 
 class TimelineMappingError(ValueError):
@@ -44,15 +44,41 @@ def _positive_number(value) -> float | None:
     return number if number > 0 else None
 
 
+def _item_speed_percent(item) -> float | None:
+    """``TimelineItem.GetSpeed()["Percentage"]`` (Resolve 21.1+), or ``None`` when unreadable.
+
+    Measured on 21.2.1.7 (api_verification.md, L8): ``GetSpeed()`` answers
+    ``{"Percentage": 100.0}`` on a media item and exactly the percentage after ``SetSpeed``
+    (50.0, 200.0, 25.0; ``149.99999999999997`` for 150), ``0.0`` for a freeze and
+    ``-100.0`` for a reverse. It answers ``False`` on a generator or a transition.
+    """
+    method = getattr(item, "GetSpeed", None)
+    if not callable(method):
+        return None
+    try:
+        got = method()
+    except Exception:
+        return None
+    percent = got.get("Percentage") if isinstance(got, dict) else None
+    if isinstance(percent, bool) or not isinstance(percent, int | float):
+        return None
+    return float(percent)
+
+
 def _item_clip_speed(item, mp_item) -> float:
     """Return the effective playback speed as a ratio (1.0 = normal).
 
-    Prefers the timeline item's ``Speed`` property when the build reports one,
-    then the media pool item's stored speed (a percentage). 21.2.1.7 reports
-    neither (api_verification.md, L8), so on that build this is 1.0 for every
-    item, retimed or not: callers that need to know whether an item is retimed
-    must not treat 1.0 as proof.
+    Prefers ``TimelineItem.GetSpeed()`` (21.1+; the only retime read that works on
+    21.2.1.7: ``GetProperty("Speed")`` answers ``False`` there and ``Speed`` is not a
+    key of ``GetProperties()``), then the item's ``Speed`` property and the media pool
+    item's stored speed (a percentage) for builds without ``GetSpeed``. A freeze reads
+    ``0.0`` and a reverse is negative: callers treat a speed of ``<= 0`` as a piece they
+    cannot express as a source range. The result is rounded to four places so a
+    ``149.99999999999997`` percentage compares equal to ``1.5``.
     """
+    percent = _item_speed_percent(item)
+    if percent is not None:
+        return round(percent / 100.0, 4)
     try:
         speed = _positive_number(compat.get_property(item, "Speed"))
         if speed is not None:
@@ -64,6 +90,31 @@ def _item_clip_speed(item, mp_item) -> float:
         return percent / 100.0 if percent is not None else 1.0
     except Exception:
         return 1.0
+
+
+def source_span_frames(duration: int, src_fps: float, tl_fps: float, speed: float = 1.0) -> int:
+    """Source frames to request so the placed item is ``duration`` timeline frames long.
+
+    ``AppendToTimeline`` floors the timeline duration of a range whose media runs at
+    another rate than the timeline: ``floor(N * tl_fps / src_fps)`` for an ``N``-frame
+    range, exactly, on every row of a 5-source by 8-length sweep on 21.2.1.7 (24 fps
+    media on a 23.976 timeline included). Rounding ``duration * src_fps / tl_fps`` to
+    the nearest frame therefore lands one frame short about half the time and shifts
+    everything after it. This returns the smallest ``N`` whose floored duration is
+    ``duration``. A retimed item (``speed != 1``) keeps the rounded conversion: the
+    floor rule is measured at normal speed only.
+    """
+    duration = int(duration)
+    if src_fps <= 0 or tl_fps <= 0:
+        return max(1, duration)
+    n = max(1, int(round(duration * (src_fps / tl_fps) * speed)))
+    if speed != 1.0:
+        return n
+    while source_frames_to_timeline(src_fps, tl_fps, n) < duration:
+        n += 1
+    while n > 1 and source_frames_to_timeline(src_fps, tl_fps, n - 1) >= duration:
+        n -= 1
+    return n
 
 
 def item_source_in_frame(item) -> int | None:
@@ -137,7 +188,10 @@ def timeline_time_to_source(tl, seconds: float, track_index: int = 1) -> dict:
                 f"Timeline item '{item.GetName()}' at t={seconds:.3f}s has no readable "
                 "source in-point (not a media-backed item)."
             )
-        source_frame = left_offset + int(round(offset_in_item * speed))
+        # ``offset_in_item`` counts timeline frames; the in-point counts the media's own frames.
+        src_fps = _source_fps(mp_item, fallback=fps)
+        ratio = (src_fps / fps) if fps > 0 and src_fps > 0 else 1.0
+        source_frame = left_offset + int(round(offset_in_item * ratio * speed))
 
         return {
             "source_item_id": mp_item.GetUniqueId(),

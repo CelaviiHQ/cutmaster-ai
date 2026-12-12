@@ -181,6 +181,15 @@ def test_copy_grade_to_all_requires_confirm_and_makes_backups(monkeypatch):
     assert a.v.current.startswith("pre-copy")
 
 
+def test_copy_grade_to_all_refuses_a_source_that_has_no_graph(monkeypatch):
+    # Live 21.2.1.7: a generator source answered "copied: []" as if it had worked.
+    title, a = FakeItem("title", kind="generator"), FakeItem("a")
+    world(monkeypatch, [title, a])
+    with pytest.raises(InvalidAddress, match="generator"):
+        grade.cutmaster_copy_grade_to_all(confirm=True)
+    assert title.copy_calls == []
+
+
 # --- six-node log tree (R-034, R-035) ----------------------------------------------------
 
 

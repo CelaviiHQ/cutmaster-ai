@@ -839,7 +839,10 @@ def cutmaster_set_speed(
     changes nothing.  ``speed`` 0 is a freeze frame.  Retime quality
     (``retime_process``, ``motion_estimation``) is written first as constants.
     The result reports ``GetSpeed()``.  Audio speed is not promised: an audio
-    timemap can read back retimed and still render at 100%.
+    timemap can read back retimed and still render at 100%.  Without ``ripple`` the
+    item keeps its start: slowing to 50% keeps its length and uses half the source
+    (a 143-frame item reads source 0 to 71), speeding up to 200% shortens it and leaves
+    a gap (measured on 21.2.1.7); with ``ripple`` the length follows the speed.
 
     Args:
         speed: Speed factor (1.0 = normal, 0.5 = half speed, 2.0 = double, 0 = freeze).

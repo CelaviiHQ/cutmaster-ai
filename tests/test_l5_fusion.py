@@ -466,3 +466,22 @@ def test_boundary_report(env):
     out = call(fusion_inspect.cutmaster_fusion_boundary_report)
     assert out["tool_count"] == 3 and out["output_tools"] == ["MediaOut1"]
     assert out["input_tools"] == ["MediaIn1"] and out["render_end"] == 100
+
+
+# Live 21.2.1.7 measurements: import replaces the active comp; the active comp cannot be deleted.
+
+
+def test_import_onto_an_item_with_a_comp_reports_replacement(env, tmp_path):
+    env.item.import_replaces_active = True
+    f = tmp_path / "a.comp"
+    f.write_text("Composition {}")
+    res = call(fusion.cutmaster_import_fusion_comp, str(f), timeline_item_id="item1")
+    assert res["replaced_active_comp"] is True
+    assert res["comp_name"] is None and res["comp_count"] == 1
+
+
+def test_delete_of_the_active_comp_names_the_cause(env):
+    env.item.comps["Second"] = FakeComp()
+    env.item.active = "Second"
+    out = fusion.cutmaster_delete_fusion_comp("Second", timeline_item_id="item1")
+    assert out.startswith("Error") and "active composition" in out

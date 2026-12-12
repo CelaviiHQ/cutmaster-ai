@@ -872,6 +872,10 @@ def copy_grades_checked(project, resolve, source, targets, *, label="pre-copy") 
     node-stack layer's grade is copied.  Runs on the Color page and puts the page back.
     Returns ``{source, copied, skipped, refused, layers_note}``.
     """
+    if not is_gradeable(source):
+        raise InvalidAddress(
+            f"The source is a {addressing.classify_item(source)}; it has no grade to copy."
+        )
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     copied, skipped, refused = [], [], []
     tl = project.GetCurrentTimeline()
@@ -1025,9 +1029,12 @@ def cutmaster_grab_still() -> str:
     Every grab adds a still to the current album; remove it with ``cutmaster_delete_stills``.
     Refused while the playhead is moving. Returns the album name, the still counts before
     and after and the new still's index (a still has no id; the index is its address).
+    Measured on 21.2.1.7: the grab works from any page and itself switches Resolve to the
+    Color page, so the starting page is put back.
     """
-    _, project, _ = _boilerplate()
-    return json.dumps(grab_still_checked(project), indent=2)
+    resolve, project, _ = _boilerplate()
+    with context.restoring_page(resolve):
+        return json.dumps(grab_still_checked(project), indent=2)
 
 
 # ---------------------------------------------------------------------------
@@ -1143,6 +1150,10 @@ def _fingerprints(project, item, layer_index, group=None) -> dict:
     """Fresh fingerprints of the item, its group pre/post and the timeline graphs."""
     out: dict = {}
     out["item"] = graph_fingerprint(item.GetNodeGraph(layer_index)) if item is not None else None
+    if out["item"] is not None and api_has(item, "GetCDL"):
+        # A DRX that only moves the primaries leaves count, labels and LUTs alone (measured
+        # 21.2.1.7), so the item fingerprint carries each node's CDL as well.
+        out["item"]["cdl"] = [str(item.GetCDL(i)) for i in range(1, out["item"]["num_nodes"] + 1)]
     grp = group or _item_group(item)
     out["group_pre"] = graph_fingerprint(grp.GetPreClipNodeGraph()) if grp else None
     out["group_post"] = graph_fingerprint(grp.GetPostClipNodeGraph()) if grp else None
@@ -1151,20 +1162,21 @@ def _fingerprints(project, item, layer_index, group=None) -> dict:
     return out
 
 
-def reset_graph_checked(project, item, layer_index=1, restore_labels=False) -> dict:
+def reset_graph_checked(project, item, layer_index=1, restore_labels=False, resolve=None) -> dict:
     """``ResetAllGrades`` on an item graph with before/after node records.
 
     Resolve clears node labels on reset.  Returns ``{before, after, labels_cleared,
     labels_restored}``; ``after`` is read from a graph fetched again.  With
     ``restore_labels`` the saved labels are set back where ``SetNodeLabel`` exists
-    (21.1.2+) and read back.
+    (21.1.2+) and read back.  ``resolve`` names ``cache_mode`` by its live constant (measured
+    21.2.1.7: a reset also returns the cache mode to ``CACHE_AUTO_ENABLED``).
     """
     graph = resolve_graph(project, item, False, layer_index)
-    before = read_graph_nodes(graph)
+    before = read_graph_nodes(graph, resolve, project)
     if not graph.ResetAllGrades():
         raise WriteNotApplied("Resolve refused to reset grades on this graph.")
     fresh = resolve_graph(project, item, False, layer_index)
-    after = read_graph_nodes(fresh)
+    after = read_graph_nodes(fresh, resolve, project)
     cleared = [
         b["index"]
         for b in before["nodes"]
@@ -1178,7 +1190,7 @@ def reset_graph_checked(project, item, layer_index=1, restore_labels=False) -> d
                 fresh.SetNodeLabel(b["index"], b["label"])
                 if fresh.GetNodeLabel(b["index"]) == b["label"]:
                     restored.append(b["index"])
-        after = read_graph_nodes(resolve_graph(project, item, False, layer_index))
+        after = read_graph_nodes(resolve_graph(project, item, False, layer_index), resolve, project)
     return {
         "before": before,
         "after": after,
@@ -1308,13 +1320,25 @@ def cutmaster_apply_grade_from_drx(
             entry["changed_graphs"] = changed
             key = target if target in ("timeline", "group_pre", "group_post") else "item"
             if not applied["applied"]:
-                entry.update(
-                    status="refused", reason="ApplyGradeFromDRX returned False (Color page?)"
-                )
+                reason = f"ApplyGradeFromDRX returned False for the {key} graph"
+                if key in ("group_pre", "group_post"):
+                    # Measured 21.2.1.7: a group pre/post graph refuses the apply on the Color
+                    # page, with a clip assigned to the group; the same file applies to the item.
+                    reason += " (group graphs refused it on 21.2.1.7 even on the Color page)"
+                else:
+                    reason += " (the Color page was open; check the file and grade_mode)"
+                entry.update(status="refused", reason=reason)
             elif key not in changed and changed:
                 entry.update(
                     status="graph_mismatch",
                     reason=f"the {key} graph is unchanged but {changed} changed",
+                )
+            elif not changed and key != "item":
+                # Count, labels and LUTs are all a timeline or group graph can show: a DRX
+                # that moves only the primaries looks like no change here.
+                entry.update(
+                    status="unverified",
+                    reason="Resolve returned True; the graph's primaries cannot be read back",
                 )
             elif not changed:
                 entry.update(
@@ -1323,7 +1347,7 @@ def cutmaster_apply_grade_from_drx(
             else:
                 entry["status"] = "applied"
             results.append(entry)
-    ok = [r for r in results if r["status"] == "applied"]
+    ok = [r for r in results if r["status"] in ("applied", "unverified")]
     out = {"ok": len(ok) == len(results), "applied": len(ok), "results": results, "notes": notes}
     if not ok:
         raise WriteNotApplied(
@@ -1372,7 +1396,7 @@ def cutmaster_reset_clip_grade(
         project, track_type, track_index, item_index, timeline_item_id
     )
     snap = snapshot_project(resolve, project, label="pre_reset_clip_grade")
-    outcome = reset_graph_checked(project, item, layer_index, restore_labels)
+    outcome = reset_graph_checked(project, item, layer_index, restore_labels, resolve)
     return json.dumps(
         {
             "reset": True,

@@ -71,6 +71,29 @@ def _markers_of(obj) -> dict:
     return obj.GetMarkers() or {}
 
 
+def _add_clip_frame_marker(obj, frame, color, name, note, duration, custom_data, label: str):
+    """``AddMarker`` on an item or pool clip, refusing a frame Resolve would clamp.
+
+    Measured on 21.2.1.7: a frame past the clip's end is clamped to its last frame and
+    ``AddMarker`` still returns True, leaving a marker at a frame nobody asked for.  The
+    stray marker is deleted and the call fails.
+    """
+    before = set(_markers_of(obj))
+    ok = obj.AddMarker(frame, color, name, note, duration, custom_data)
+    after = _markers_of(obj)
+    if frame in after:
+        return after[frame]
+    stray = sorted(set(after) - before)
+    for key in stray:
+        obj.DeleteMarkerAtFrame(key)
+    if stray:
+        raise WriteNotApplied(
+            f"frame {frame} is past the end of {label}: Resolve clamped it to frame "
+            f"{stray[-1]} (the last frame), so that marker was removed again; nothing was added"
+        )
+    raise WriteNotApplied(f"AddMarker returned {ok!r} but {label} has no marker at frame {frame}")
+
+
 # ---------------------------------------------------------------------------
 # Timeline markers
 # ---------------------------------------------------------------------------
@@ -179,8 +202,8 @@ def cutmaster_delete_timeline_marker_at_frame(
 def cutmaster_delete_timeline_markers_by_color(color: str = "All", timeline: str = "") -> str:
     """Delete timeline markers of one color, or every marker with 'All'.
 
-    ``Timeline.Export`` to OTIO drops timeline markers and ``EXPORT_DRT`` drops item
-    markers: export before relying on them surviving.
+    ``EXPORT_DRT`` drops item markers; OTIO keeps timeline and item markers (measured
+    on 21.2.1.7).
 
     Args:
         color: Marker color to delete, or 'All' (empty also means all).
@@ -253,8 +276,12 @@ def cutmaster_add_item_marker(
 ) -> str:
     """Add a marker to a timeline item (frame offset from the clip start) and read it back.
 
+    The frame is counted from the start of the item's **source clip**, not from the
+    item's in point: on a trimmed item (in point 10) a marker at frame 5 is accepted and
+    keeps key 5 (measured on 21.2.1.7).  A frame past the clip's end is refused.
+
     Args:
-        frame: Frame offset from clip start (0 = the clip's first frame).
+        frame: Frame offset from the source clip's start (0 = the clip's first frame).
         color: Marker color.
         name: Marker name.
         note: Marker note.
@@ -280,11 +307,8 @@ def cutmaster_add_item_marker(
             raise WriteNotApplied(
                 f"a marker already exists at clip frame {frame}", code="MARKER_EXISTS"
             )
-        ok = item.AddMarker(frame, color, name, note, duration, custom_data)
-        landed = _markers_of(item).get(frame)
-    if landed is None:
-        raise WriteNotApplied(
-            f"AddMarker returned {ok!r} but the item has no marker at frame {frame}"
+        _add_clip_frame_marker(
+            item, frame, color, name, note, duration, custom_data, "the item's source clip"
         )
     return json.dumps({"frame": frame, "color": color, "verified": True})
 
@@ -439,11 +463,7 @@ def cutmaster_add_clip_marker(
         raise WriteNotApplied(
             f"'{clip_name}' already has a marker at frame {frame}", code="MARKER_EXISTS"
         )
-    ok = clip.AddMarker(frame, color, name, note, duration, custom_data)
-    if frame not in _markers_of(clip):
-        raise WriteNotApplied(
-            f"AddMarker returned {ok!r} but '{clip_name}' has no marker at frame {frame}"
-        )
+    _add_clip_frame_marker(clip, frame, color, name, note, duration, custom_data, f"'{clip_name}'")
     return json.dumps({"clip": clip_name, "frame": frame, "color": color, "verified": True})
 
 

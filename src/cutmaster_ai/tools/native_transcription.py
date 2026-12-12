@@ -157,7 +157,11 @@ def cutmaster_transcribe_clip(
     it, ``GetTranscription()``).  When the wait runs out the result is
     ``{done: false, status}`` and the job keeps running in Resolve.  A second
     transcription while one is in progress is refused (the status is project
-    wide).  Below 21.1.1 the call blocks and its result is final.
+    wide).  Below 21.1.1 the call blocks and its result is final.  On 21.2.1.7 the
+    status goes ``Initializing`` (already there when the call returns), ``Analyzing``,
+    ``Complete`` and then stays ``Complete`` until the next job; it never returns to
+    ``Inactive``, so ``Complete`` means idle, not "this clip is done" (the clip's own
+    ``Transcription Status`` and ``GetTranscription()`` decide that).
 
     There is no language argument: the language is the project's Speech
     Recognition setting.  Extended language models need an Extras download;
@@ -166,7 +170,9 @@ def cutmaster_transcribe_clip(
     Args:
         clip_name: Name of the media-pool clip (ambiguous names are an error).
         clip_id: Clip unique id (preferred).
-        use_speaker_detection: Identify speakers (Resolve 21.0+); omitted = Resolve's default.
+        use_speaker_detection: Identify speakers (Resolve 21.0+).  Omitted sends nothing and
+            Resolve's default is ON (21.2.1.7: omitted and True both label segments
+            'Speaker 1', 'Speaker 2'; False gives one segment with no speaker).
         transcribe_as_nested_clip: Transcribe a nested timeline clip as one clip (21.1+).
         wait_seconds: Seconds to wait for completion (default 30; 0 returns right after the start).
     """
@@ -254,7 +260,8 @@ def cutmaster_transcribe_folder(
     Args:
         folder_name: Bin name or path ('' = the root bin).
         folder_id: Bin unique id (preferred).
-        use_speaker_detection: Identify speakers (Resolve 21.0+).
+        use_speaker_detection: Identify speakers (Resolve 21.0+); omitted = on (see
+            ``cutmaster_transcribe_clip``).
         transcribe_as_nested_clip: Transcribe nested timeline clips as one clip (21.1+).
         wait_seconds: Seconds to wait for completion (default 30; 0 returns right after the start).
     """

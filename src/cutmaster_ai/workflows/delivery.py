@@ -126,7 +126,9 @@ def _prepare_job(
                 settings["ExportAudio"] = True
             if size:
                 settings["FormatWidth"], settings["FormatHeight"] = size
-            applied = _apply_render_settings(resolve, project, settings, pinned=True)
+            applied = _apply_render_settings(
+                resolve, project, settings, pinned=True, same_page_session=True
+            )
             warnings.extend(applied["warnings"])
             if not applied["ok"]:
                 raise WriteNotApplied(

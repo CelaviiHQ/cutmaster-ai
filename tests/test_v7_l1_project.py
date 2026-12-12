@@ -80,7 +80,9 @@ def test_close_refuses_during_a_render_unless_stop_render(world):
         P.cutmaster_close_project()
     assert exc.value.code == "RENDER_IN_PROGRESS" and world.pm.current is project
     out = _out(P.cutmaster_close_project(stop_render=True))
-    assert out["closed"] is True and project.rendering is False and world.pm.current is None
+    assert out["closed"] is True and project.rendering is False
+    assert world.pm.current.name == "Untitled Project"  # Resolve opens an empty one after a close
+    assert out["open_now"] == "Untitled Project"
 
 
 def test_close_refuses_when_the_render_will_not_stop(world, monkeypatch):
@@ -96,9 +98,32 @@ def test_close_save_first_saves_and_untitled_leaves_the_project_open(world):
     out = _out(P.cutmaster_close_project(save_first=True))
     assert out["closed"] and out["saved"] and world.pm.saved == ["Main"]
     world.pm.current = FakeProject(world, "Untitled Project")
+    world.pm.current.timelines.append(FakeTimeline())
     with pytest.raises(WriteNotApplied):
         P.cutmaster_close_project(save_first=True)
     assert world.pm.current is not None
+
+
+def test_after_a_close_the_empty_untitled_project_does_not_block_anything(world):
+    P.cutmaster_close_project()
+    assert world.pm.current.name == "Untitled Project"
+    again = _out(P.cutmaster_close_project())
+    assert again["closed"] is False and "Untitled" in again["note"]
+    assert _out(P.cutmaster_open_project("Other"))["opened"]  # no discard_unsaved needed
+    P.cutmaster_close_project()
+    assert _out(P.cutmaster_create_project("Fresh"))["created"]
+    P.cutmaster_close_project()
+    assert _out(P.cutmaster_switch_database("Local Database", close_current=True))["switched"]
+
+
+def test_an_untitled_project_with_work_in_it_still_blocks(world):
+    work = FakeProject(world, "Untitled Project")
+    work.timelines.append(FakeTimeline())
+    world.pm.current = work
+    with pytest.raises(WriteNotApplied):
+        P.cutmaster_open_project("Other")
+    with pytest.raises(WriteNotApplied):
+        P.cutmaster_create_project("Fresh")
 
 
 def test_close_with_no_project(world):
@@ -120,10 +145,9 @@ def test_delete_open_project_with_close_current_saves_closes_deletes(world):
     assert out["deleted"] and "Main" not in world.pm.names and world.pm.saved == ["Main"]
 
 
-def test_delete_warns_when_the_save_fails_but_still_deletes(world):
-    world.pm.current = FakeProject(world, "Untitled Project")
-    world.pm.names.append("Untitled Project")
-    out = _out(P.cutmaster_delete_project("Untitled Project", close_current=True))
+def test_delete_warns_when_the_save_fails_but_still_deletes(world, monkeypatch):
+    monkeypatch.setattr(world.pm, "SaveProject", lambda: False)
+    out = _out(P.cutmaster_delete_project("Main", close_current=True))
     assert out["deleted"] and out["warnings"]
 
 
@@ -172,6 +196,7 @@ def test_create_returning_none_explains_the_modal_and_untitled_blocks(world):
         P.cutmaster_create_project("Fresh")
     world.pm.create_returns_none = False
     world.pm.current = FakeProject(world, "Untitled Project")
+    world.pm.current.timelines.append(FakeTimeline())
     with pytest.raises(WriteNotApplied):
         P.cutmaster_create_project("Fresh2")
 
@@ -185,6 +210,7 @@ def test_open_saves_first_reads_back_and_lists_names_on_a_miss(world):
 
 def test_open_from_untitled_needs_discard_unsaved(world):
     world.pm.current = FakeProject(world, "Untitled Project")
+    world.pm.current.timelines.append(FakeTimeline())
     with pytest.raises(WriteNotApplied):
         P.cutmaster_open_project("Other")
     assert _out(P.cutmaster_open_project("Other", discard_unsaved=True))["opened"]
@@ -524,3 +550,9 @@ def test_list_project_folders_handles_strings_and_objects(world, monkeypatch):
 
 def test_timelines_import_is_used():
     assert FakeTimeline().GetName() == "T1"
+
+
+def test_a_df_rate_that_leaves_drop_frame_off_is_reported(world):
+    # Measured on 21.2.1.7: '23.976 DF' and '24 DF' are accepted but drop frame stays '0'.
+    out = _out(P.cutmaster_set_timeline_format(1920, 1080, "23.976 DF"))
+    assert "left drop frame off" in out["note"]

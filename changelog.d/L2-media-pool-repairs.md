@@ -16,9 +16,12 @@
 
 ### Fixed
 
-- `cutmaster_import_media` and both ingest tools send `ImportClipInfo` rows, check that each path exists, name the missing ones, verify the parent bin of each imported item and restore the current bin. `ingest_with_bins` no longer imports into the parent bin when `AddSubFolder` fails, and a second run reuses its bins instead of doubling them.
+- `cutmaster_import_media` and both ingest tools check that each path exists, name the missing ones, name the files Resolve refused (`not_imported_files`; Resolve skips an unreadable file without a word), verify the parent bin of each imported item and restore the current bin. `ingest_with_bins` no longer imports into the parent bin when `AddSubFolder` fails, and a second run reuses its bins instead of doubling them.
 - `cutmaster_export_metadata` redirects temp-folder targets, checks that a file was written and counts its rows (Resolve writes UTF-16).
 - `cutmaster_relink_clips`, `unlink_clips`, `replace_clip` and the proxy tools return the file and proxy path before and after, so the old path is on record; `relink_clips` needs a directory and `replace_clip` an existing absolute file.
 - `cutmaster_create_magic_mask` and `regenerate_magic_mask` answer a mask that was never seeded with the Color-page steps (`needs_operator`) instead of "Failed"; the four clip AI tools refuse a transition, generator or subtitle item and accept `timeline_item_id`.
 - `cutmaster_list_bins`, `get_current_bin`, `set_current_bin` and every bin tool agree on `Master/...` paths.
 - Safety: `cutmaster_unlink_proxy_media` snapshots the project first. Classes in `safety/classes.py` are unchanged.
+- Live on 21.2.1.7: `AddSubFolder` makes the new bin current and `DeleteFolders` makes the deleted bin's parent current, so `cutmaster_create_bin`, `cutmaster_delete_bins` and both ingest tools (which restored to a bin that had already moved) now put the starting bin back.
+- `cutmaster_delete_bins` now says what Resolve does: `DeleteFolders` deletes the clips inside the bin too. The result lists every clip that went with it.
+- The speaker-detection argument is position 1 of `TranscribeAudio`; omitted means on (live: `Speaker 1`, `Speaker 2`), `false` gives one segment with no speaker. The docstrings say so, and that the job status stays `Complete` after a job.

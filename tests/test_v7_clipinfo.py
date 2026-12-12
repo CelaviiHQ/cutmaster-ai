@@ -153,8 +153,9 @@ def test_create_kind_has_no_track_fields_and_checks_current_folder():
     pool = FakeMediaPool(root)
     ok = clipinfo.validate_clip_infos(None, [inside], kind="create", media_pool=pool)
     assert ok == [{"mediaPoolItem": inside}]
-    err = code_of(None, [outside], kind="create", media_pool=pool)
-    assert err.code == "CLIP_NOT_IN_CURRENT_FOLDER"
+    w0 = []
+    clipinfo.validate_clip_infos(None, [outside], kind="create", media_pool=pool, warnings=w0)
+    assert w0 and "not in the current media-pool folder" in w0[0]  # measured not required, 21.2.1.7
     with pytest.raises(InvalidClipInfo) as ei:
         clipinfo.validate_clip_infos(
             None, [{"mediaPoolItem": inside, "trackIndex": 1}], kind="create"

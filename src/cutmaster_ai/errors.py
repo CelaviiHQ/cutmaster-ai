@@ -193,6 +193,31 @@ class ResolveBusy(ResolveError):
         self.since = since
 
 
+class ResolveHung(ResolveError):
+    """Resolve is running but a scripting call never returns (modal dialog or lock deadlock).
+
+    Raised by the gate when the holder has kept it past ``CUTMASTER_GATE_HUNG_AFTER`` seconds
+    and a child-process probe (``resolve.probe_responsive``) got no answer either, and by
+    ``get_resolve`` when the connect probe times out.  Not retryable: waiting does not help.
+    A legitimate multi-minute call (an export) also makes a probe wait, so the message says
+    what was observed and does not claim certainty.
+    """
+
+    code = "RESOLVE_HUNG"
+    category = "busy"
+    retryable = False
+    remediation = (
+        "Resolve is running but not answering scripting calls. If a dialog or progress bar is "
+        "showing, finish or dismiss it. Otherwise force-quit Resolve, relaunch it and reopen the "
+        "project; the stuck call cannot be cancelled from a script."
+    )
+
+    def __init__(self, *args, holder: dict | None = None, since: float | None = None, **kw):
+        super().__init__(*args, **kw)
+        self.holder = holder
+        self.since = since
+
+
 class PlaybackActive(ResolveError):
     """The playhead is moving; switching pages or seeking would hang Resolve."""
 

@@ -570,6 +570,13 @@ class TestVersions:
         assert "C" not in call(ti.cutmaster_delete_version, "C")["versions"]
         assert call(ti.cutmaster_list_versions)["versions"] == ["Version 1"]
 
+    def test_the_active_version_is_refused_before_resolve_is_asked(self, world):
+        call(ti.cutmaster_add_version, "B")  # B is now the active version
+        with pytest.raises(InvalidAddress, match="active.*load another version first"):
+            raw(ti.cutmaster_delete_version)("B")
+        call(ti.cutmaster_load_version, "Version 1")
+        assert "B" not in call(ti.cutmaster_delete_version, "B")["versions"]
+
     def test_failures_are_not_swallowed(self, world):
         with pytest.raises(WriteNotApplied):
             raw(ti.cutmaster_load_version)("ghost")

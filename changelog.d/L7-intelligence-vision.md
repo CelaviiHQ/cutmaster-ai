@@ -20,3 +20,5 @@
 - SRT and VTT timestamps such as `00:00:01,1000` (a fraction of 0.9995 s or more) now carry into the next second.
 - `cutmaster_visual_continuity_check` said it exported frames and made one call per cut; it is structure-only and says so.
 - A model failure left the exported frame behind in the shared output folder.
+- `export_current_frame`: `tif` now uses `Timeline.ExportFrame` (a 16-bit TIFF on 21.2.1.7; a region of interest with tif falls back to `ExportCurrentFrameAsStill` and an ffmpeg crop), and a frame equal to the timeline's end frame is refused (the end frame is exclusive). The result carries `timeline_id`.
+- `cutmaster_color_assist` and `cutmaster_match_to_reference` with `apply=True` refuse (`TARGET_MOVED`, before the model call) when the exported frame is not from the clip they would write to, which happens when the playhead or current timeline moves between the two reads. A node the clip does not have is refused before the model call, and a refusal from the CDL write keeps the model's answer under `apply_error`.

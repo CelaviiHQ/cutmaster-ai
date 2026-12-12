@@ -277,6 +277,11 @@ class Item:
 
     # markers
     def AddMarker(self, frame, color, name, note, duration, custom=""):
+        clip_frames = getattr(self, "clip_frames", None)
+        if clip_frames is not None and frame >= clip_frames:
+            frame = (
+                clip_frames - 1
+            )  # measured on 21.2.1.7: clamped to the last frame, True returned
         if frame in self.markers:
             return False
         self.markers[frame] = {"color": color, "name": name, "customData": custom}
@@ -320,6 +325,8 @@ class Item:
     def DeleteVersionByName(self, name, vtype):
         if not isinstance(vtype, int) or name not in self.versions[vtype]:
             return False
+        if name == self.current_version:
+            return False  # measured on 21.2.1.7: the active version cannot be deleted
         self.versions[vtype].remove(name)
         return True
 

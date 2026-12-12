@@ -298,8 +298,9 @@ def cutmaster_create_timeline_from_clips(
     Every name (or clip id or file path) must resolve to exactly one clip, or
     nothing is created.  ``CreateTimelineFromClips`` takes no track or media-type
     field: clips land where Resolve puts them.  The media pool's current bin is set
-    to the clips' bin for the call and restored.  Ordinary clips are checked by pool
-    id after creation.  The caller's current timeline is restored unless
+    to the clips' bin for the call and restored; Resolve files the new timeline's pool
+    item in that bin (measured on 21.2.1.7), so the clips' bin ends up holding it.
+    Ordinary clips are checked by pool id after creation.  The caller's current timeline is restored unless
     ``make_current``.
 
     Args:
@@ -591,10 +592,14 @@ def cutmaster_add_track(
     down per channel, and an audio track cloned offline without a Fairlight strip
     renders silent.
 
-    ``index`` places the new track.  Blackmagic documents only the ``sub_type`` form
-    of ``AddTrack``; the placing form is undocumented, so the tool checks that the
-    track landed where asked and returns an error for ``index`` when it did not (it
-    never silently appends).
+    ``index`` places the new track (existing tracks from that index up, with their
+    items, move up one).  Blackmagic documents only the ``sub_type`` form of
+    ``AddTrack``; the placing form ``{"audioType", "index"}`` works on 21.2.1.7
+    (measured), but Resolve itself appends silently for an index of 0 or past the end,
+    so the tool refuses those before calling and checks that the track landed where
+    asked, returning an error when it did not.  When every track from ``index`` up is
+    empty a placed and an appended track look the same: ``placement_checked`` is then
+    null and a warning says so.
 
     Args:
         track_type: 'video', 'audio', or 'subtitle'.
@@ -852,7 +857,10 @@ _EXPORT_HDR = {"A": "EXPORT_HDR_10_PROFILE_A", "B": "EXPORT_HDR_10_PROFILE_B"}
 _EXPORT_ALIASES = {"FCP_7_XML": "FCP7XML", "FCP7": "FCP7XML", "TEXT_CSV": "CSV", "TEXT_TAB": "TAB"}
 
 _EXPORT_WARNINGS = {
-    "OTIO": ["OTIO drops timeline markers", "OTIO source frames are timecode-absolute"],
+    "OTIO": [
+        "OTIO source frames are timecode-absolute (it carries timeline and item markers; "
+        "measured on 21.2.1.7)"
+    ],
     "DRT": ["DRT drops item markers"],
     "EDL": [
         "EDL is video-only; the reel is AX and names are in '* FROM CLIP NAME' comments",
@@ -984,7 +992,11 @@ def _exported_size(path: str) -> tuple[str | None, int]:
 
 
 def _export_timeline_file(resolve, project, tl, path: str, kind: str, subtype: str = "") -> dict:
-    """Save, export ``tl`` and check the file exists and is not empty."""
+    """Save, export ``tl`` and check the file exists and is not empty.
+
+    The save is a precaution: measured on 21.2.1.7, ``Timeline.Export`` writes the live
+    state (a marker added after the last save is in the OTIO file).
+    """
     spec = _export_spec(resolve, tl, kind, subtype)
     final, note = _safe_output_path(path)
     os.makedirs(os.path.dirname(final) or ".", exist_ok=True)
@@ -1001,6 +1013,20 @@ def _export_timeline_file(resolve, project, tl, path: str, kind: str, subtype: s
             "(check the folder is writable and the project is saved)"
         )
     found, size = _exported_size(final)
+    if (
+        (not found or size <= 0)
+        and spec["kind"] == "EDL"
+        and spec["subtype_name"] == "MISSING_CLIPS"
+    ):
+        # Measured on 21.2.1.7: Export returns True and writes no file when nothing is offline.
+        warnings.append("Resolve wrote no file: the timeline has no missing (offline) clips")
+        return {
+            "path": final,
+            "bytes": 0,
+            "type": spec["kind"],
+            "subtype": spec["subtype_name"],
+            "warnings": warnings,
+        }
     if not found or size <= 0:
         raise WriteNotApplied(f"export reported success but no non-empty file exists at {final}")
     return {
@@ -1022,9 +1048,10 @@ def cutmaster_export_timeline(
 ) -> str:
     """Export a timeline to a file and verify the file.
 
-    The project is saved first (Resolve exports the saved state).  The result is
+    The project is saved first as a precaution (Resolve 21.2.1.7 exports the live state, so
+    unsaved edits are included).  The result is
     ``{path, bytes, type, subtype, warnings}``; warnings list what the format drops
-    (OTIO drops timeline markers, DRT drops item markers, EDL is video-only, ...).
+    (DRT drops item markers, EDL is video-only, ...; OTIO keeps timeline and item markers).
 
     Args:
         path: Output file path (temp folders Resolve cannot write to are redirected).

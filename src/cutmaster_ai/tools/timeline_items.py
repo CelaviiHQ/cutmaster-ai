@@ -204,6 +204,9 @@ def cutmaster_delete_version(
 ) -> str:
     """Delete a grade version and check it is gone.
 
+    Resolve refuses to delete the active version (``DeleteVersionByName`` returns
+    False; measured on 21.2.1.7): load another one first with ``cutmaster_load_version``.
+
     Args:
         name: Version name to delete.
         version_type: 'local' or 'remote'.
@@ -226,6 +229,12 @@ def cutmaster_delete_version(
         ) as (tl, item),
         context.restoring_page(resolve, "color", timeline=tl),
     ):
+        active = item.GetCurrentVersion() or {}
+        if str(active.get("versionName")) == str(name) and active.get("versionType") == vid:
+            raise InvalidAddress(
+                f"{name!r} is the active {version_type} version and Resolve refuses to delete "
+                "the active version: load another version first (cutmaster_load_version)"
+            )
         ok = item.DeleteVersionByName(name, vid)
         state = _version_state(item, vid)
     if str(name) in state["versions"]:

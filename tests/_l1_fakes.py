@@ -46,7 +46,7 @@ class FakeProject:
             "perfRenderCacheMode": "none",
             "perfOptimisedMediaOn": "1",
             "perfProxyMediaMode": "0",
-            "superScale": "1",
+            "superScale": 1,
             "superScaleSharpnessStrength": "0",
             "superScaleNoiseReductionStrength": "0",
             "separateColorSpaceAndGamma": "0",
@@ -124,8 +124,20 @@ class FakeProject:
     def SetSettings(self, mapping):
         self.settings_log.append(dict(mapping))
         for key, value in mapping.items():
-            if key in self.frozen or key not in self.settings or not isinstance(value, str):
+            # Measured on 21.2.1.7: superScale takes a number and refuses text; every other key
+            # takes text and refuses a number.
+            wanted = int if key == "superScale" else str
+            if key in self.frozen or key not in self.settings or type(value) is not wanted:
                 return False
+            if key == "timelineFrameRate" and value.upper().endswith(" DF"):
+                # Measured on 21.2.1.7: the rate is stored without the suffix and drop frame turns
+                # on only for 29.97, 30 and 59.94.
+                rate = value.split()[0]
+                self.settings[key] = rate
+                self.settings["timelineDropFrameTimecode"] = (
+                    "1" if rate in ("29.97", "30", "59.94") else "0"
+                )
+                continue
             self.settings[key] = value
         return True
 
@@ -174,11 +186,21 @@ class FakeProject:
         self.render_log.append(dict(mapping))
         if any(k in self.render_refuse for k in mapping):
             return False
+        if mapping == {"SelectAllFrames": False}:  # refused alone on 21.2.1.7; marks are the switch
+            return False
         self.render_settings.update(mapping)
         return True
 
+    strict_target_dir = False  # True: AddRenderJob with no existing TargetDir is a test failure
+
     def AddRenderJob(self):
         self._deliver()
+        if self.strict_target_dir and not os.path.isdir(
+            self.render_settings.get("TargetDir") or ""
+        ):
+            # Measured on 21.2.1.7: Resolve opens a modal "Render Path Inaccessible" dialog and
+            # the scripting call blocks until a person clicks OK.
+            raise AssertionError("AddRenderJob without a valid TargetDir would block Resolve")
         if self.no_target_dir_returns_empty and not self.render_settings.get("TargetDir"):
             return ""
         job_id = f"job-{len(self.jobs) + len(self.deleted_ids) + 1}"
@@ -280,7 +302,10 @@ class FakeProjectManager:
         return True
 
     def CloseProject(self, project):
-        self.current = None
+        # Measured on 21.2.1.7: Resolve opens a fresh, empty "Untitled Project" after a close.
+        fresh = FakeProject(self.resolve, "Untitled Project")
+        fresh.timelines, fresh.current_timeline = [], None
+        self.current = fresh
         return True
 
     def LoadProject(self, name):

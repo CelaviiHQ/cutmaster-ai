@@ -92,9 +92,11 @@ def _caption_settings(
     ``enum``: the ``SUBTITLE_*`` constants as keys (what the code has always sent;
     measured on 21.0).  ``string``: the keys the 21.2.1 stub types
     (``language``, ``captionPreset``, ``charsPerLine``, ``lineBreak``, ``gap``,
-    ``extendedLanguageSupport``).  Which one 21.2.1 accepts is unresolved until a
-    scratch-project probe; the caller picks, and a rejected key form is silent, so
-    this never retries with the other one.
+    ``extendedLanguageSupport``).  Measured on 21.2.1.7: both forms are parsed and
+    validated the same way (a valid value starts the job, an out-of-range ``gap``,
+    ``charsPerLine``, ``captionPreset``, ``lineBreak`` or ``language`` returns False
+    in either form, an unknown key returns False), so the caller may pick either; this
+    never retries with the other one.
     """
     lang = _resolve_constant(resolve, _LANGUAGES[lang_key], "language value")
     preset = _resolve_constant(resolve, _PRESETS[preset_key], "caption preset value")
@@ -176,7 +178,9 @@ def cutmaster_create_subtitles_from_audio(
     subtitle tracks before and after: the count is the verdict, since an accepted
     job can still add nothing.  A call that outlives ``wait_seconds`` returns
     ``complete: false`` and the job keeps running (nothing is cancelled).  A subtitle
-    track must be styled once in the UI before text applies.
+    track must be styled once in the UI before text applies.  A timeline with no audio
+    clips is refused (Resolve returns False for it).  The first call after Resolve
+    starts can return ``None`` and start nothing; the tool reports that as not started.
 
     Args:
         language: ``auto`` (Resolve detects), or one of: ``english`` /
@@ -196,8 +200,8 @@ def cutmaster_create_subtitles_from_audio(
         extended_language_support: Enable extended languages (21.1.2+; fails when the
             extended models are not installed). Needs ``settings_form='string'``.
         settings_form: ``enum`` (SUBTITLE_* constants as keys, the form measured on
-            21.0) or ``string`` (the string keys the 21.2.1 stub documents). Which one
-            21.2.1 accepts is unmeasured; a rejected form is silent.
+            21.0) or ``string`` (the string keys the 21.2.1 stub documents). Both are
+            accepted on 21.2.1.7.
         timeline: Timeline name or unique id; empty = the current timeline.
 
     Studio only.
@@ -223,6 +227,12 @@ def cutmaster_create_subtitles_from_audio(
     with context.restoring_timeline(project, timeline or None) as tl:
         if tl is None:
             return "No current timeline."
+        if _count_items(tl, ("audio",)) == 0:
+            raise InvalidAddress(
+                f"timeline {tl.GetName()!r} has no audio clips to caption: Resolve answers "
+                "CreateSubtitlesFromAudio with False when there is nothing to transcribe "
+                "(measured on 21.2.1.7)"
+            )
         settings = _caption_settings(
             resolve,
             settings_form,

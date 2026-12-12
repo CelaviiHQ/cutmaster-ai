@@ -302,9 +302,10 @@ def cutmaster_execute_lua(script: str, timeout: float = 30.0) -> str:
     Disabled when ``CUTMASTER_DISABLE_CODE_EXECUTION`` is set.
 
     When ``fuscript`` is not installed the script is handed to
-    ``Fusion.Execute`` instead. That call returns nothing and gives no
-    completion signal, so the reply says ``"executed": "unverified"``: read the
-    state back to learn whether it ran.
+    ``Fusion.Execute`` instead. On 21.2.1.7 that call does run the script (a
+    ``SetData`` / ``GetData`` round trip reads back), but it returns nothing and
+    gives no completion signal or error, so the reply says ``"executed":
+    "unverified"``: read the state back to learn what it did.
 
     Returns JSON: ``{"ok", "route", "result", "stdout", "stderr", "truncated"}``.
 

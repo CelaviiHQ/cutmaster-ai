@@ -96,7 +96,10 @@ class TestExportSpec:
 
     def test_format_warnings(self):
         res, tl = Res(), Tl()
-        assert any("markers" in w for w in tm._export_spec(res, tl, "OTIO")["warnings"])
+        otio = tm._export_spec(res, tl, "OTIO")["warnings"]
+        assert not any(
+            "drops" in w for w in otio
+        )  # measured: OTIO carries timeline and item markers
         assert any("item markers" in w for w in tm._export_spec(res, tl, "DRT")["warnings"])
         assert any("video-only" in w for w in tm._export_spec(res, tl, "EDL")["warnings"])
 
@@ -125,6 +128,13 @@ class TestExportTool:
         world[1].current.export_writes = False
         with pytest.raises(WriteNotApplied, match="no non-empty file"):
             raw(tm.cutmaster_export_timeline)(str(tmp_path / "x.otio"), "OTIO")
+
+    def test_missing_clips_edl_with_nothing_offline_writes_no_file_and_is_not_an_error(
+        self, world, tmp_path
+    ):
+        world[1].current.export_writes = False  # Resolve: True, no file (measured on 21.2.1.7)
+        r = call(tm.cutmaster_export_timeline, str(tmp_path / "m.edl"), "EDL", "missing_clips")
+        assert r["bytes"] == 0 and any("no missing" in w for w in r["warnings"])
 
     def test_redirected_temp_path_is_reported(self, world, tmp_path, monkeypatch):
         safe = tmp_path / "safe"

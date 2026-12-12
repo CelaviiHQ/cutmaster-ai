@@ -22,6 +22,8 @@ class GState:
         self.colors = [""] * len(self.labels)
         self.drx_labels = drx_labels
         self.drx_ok = drx_ok
+        self.apply_noop = False  # a DRX that moves only the primaries: structure is unchanged
+        self.on_apply = None
         self.apply_calls: list[tuple] = []
         self.reset_ok = True
         self.set_lut_accepts = lambda node, path: True
@@ -99,13 +101,20 @@ class FakeGraph:
             return False
         self.s.labels = [""] * len(self.s.labels)  # the 21.2.1 stub: labels are cleared
         self.s.luts = [""] * len(self.s.labels)
+        self.s.cache = [-1] * len(
+            self.s.labels
+        )  # measured 21.2.1.7: reset returns CACHE_AUTO_ENABLED
         return True
 
     def ApplyGradeFromDRX(self, *args):
         self.s.apply_calls.append(args)
         if not self.s.drx_ok:
             return False
-        if self.s.drx_labels is not None:
+        if self.s.on_apply:
+            self.s.on_apply()
+        if self.s.apply_noop:
+            pass
+        elif self.s.drx_labels is not None:
             self.s.resize(self.s.drx_labels)
         else:  # same structure, new LUT so a fingerprint sees a change
             self.s.luts = [args[0]] * len(self.s.labels)
