@@ -137,50 +137,11 @@ class TestHooks:
 
     def test_hooks_has_pre_tool_use(self):
         data = json.loads(HOOKS_FILE.read_text())
-        assert "PreToolUse" in data["hooks"]
-        pre_hooks = data["hooks"]["PreToolUse"]
-        assert len(pre_hooks) >= 2, "Expected at least 2 PreToolUse hooks"
+        assert len(data["hooks"]["PreToolUse"]) >= 1
 
-    def test_hooks_has_post_tool_use(self):
+    def test_hooks_has_no_post_tool_use(self):
+        # L10-F-005: the ruff formatter is a dev convenience, not shipped to users.
         data = json.loads(HOOKS_FILE.read_text())
-        assert "PostToolUse" in data["hooks"]
-        post_hooks = data["hooks"]["PostToolUse"]
-        assert len(post_hooks) >= 1, "Expected at least 1 PostToolUse hook"
+        assert "PostToolUse" not in data["hooks"]
 
-    def test_hooks_block_env_editing(self):
-        data = json.loads(HOOKS_FILE.read_text())
-        pre_hooks = data["hooks"]["PreToolUse"]
-        env_hook = next(
-            (h for h in pre_hooks if h.get("matcher") == "Edit|Write"),
-            None,
-        )
-        assert env_hook is not None, "Missing .env protection hook"
-        command = env_hook["hooks"][0]["command"]
-        assert ".env" in command
-
-    def test_hooks_warn_on_destructive_ops(self):
-        data = json.loads(HOOKS_FILE.read_text())
-        pre_hooks = data["hooks"]["PreToolUse"]
-        destructive_hook = next(
-            (h for h in pre_hooks if "delete" in h.get("matcher", "").lower()),
-            None,
-        )
-        assert destructive_hook is not None, "Missing destructive operation warning hook"
-
-    def test_hooks_warn_on_scripting(self):
-        data = json.loads(HOOKS_FILE.read_text())
-        pre_hooks = data["hooks"]["PreToolUse"]
-        script_hook = next(
-            (h for h in pre_hooks if "execute" in h.get("matcher", "").lower()),
-            None,
-        )
-        assert script_hook is not None, "Missing scripting caution hook"
-
-    def test_hooks_auto_lint_python(self):
-        data = json.loads(HOOKS_FILE.read_text())
-        post_hooks = data["hooks"]["PostToolUse"]
-        lint_hook = next(
-            (h for h in post_hooks if "ruff" in h["hooks"][0].get("command", "")),
-            None,
-        )
-        assert lint_hook is not None, "Missing ruff auto-lint hook"
+    # Behaviour of the guard is covered in tests/test_hooks.py.
