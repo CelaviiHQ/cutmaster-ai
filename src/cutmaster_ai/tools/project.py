@@ -1,6 +1,7 @@
 """Project management tools — CRUD, settings, databases, folders."""
 
 import json
+import os
 
 from ..config import mcp
 from ..errors import safe_resolve_call
@@ -127,19 +128,49 @@ def cutmaster_open_project(name: str) -> str:
     return f"Project '{name}' opened." if result else f"Failed to open project '{name}'."
 
 
+_UNSAVED_PROJECT_NAME = "Untitled Project"
+
+
+def _save_project_if_safe(pm) -> dict:
+    """Save the open project through ``ProjectManager.SaveProject``.
+
+    ``SaveProject`` lives on ProjectManager only (not Project). A never-saved
+    "Untitled Project" blocks the call headless and returns False in the GUI,
+    so it is refused here without calling Resolve.
+
+    Returns ``{"saved": bool, "project": name-or-None[, "error": str]}``.
+    """
+    project = pm.GetCurrentProject()
+    if not project:
+        return {"saved": False, "project": None, "error": "No project is open."}
+    name = project.GetName()
+    if name == _UNSAVED_PROJECT_NAME:
+        return {
+            "saved": False,
+            "project": name,
+            "error": (
+                "The open project has never been saved ('Untitled Project'); "
+                "SaveProject would block or fail. Use cutmaster_export_project instead."
+            ),
+        }
+    return {"saved": bool(pm.SaveProject()), "project": name}
+
+
 @mcp.tool
 @safe_resolve_call
 def cutmaster_save_project() -> str:
-    """Save the current project."""
-    _, project, _ = _boilerplate()
-    name = project.GetName()
-    result = project.SaveProject()  # type: ignore[attr-defined]
-    # SaveProject is on ProjectManager in some API versions
-    if not result:
-        resolve = get_resolve()
-        pm = resolve.GetProjectManager()  # type: ignore[union-attr]
-        result = pm.SaveProject()
-    return f"Project '{name}' saved." if result else f"Failed to save project '{name}'."
+    """Save the current project (ProjectManager.SaveProject).
+
+    Refuses a never-saved 'Untitled Project'; use cutmaster_export_project there.
+    Returns JSON: {saved, project[, error]}.
+    """
+    resolve = get_resolve()
+    if not resolve:
+        return "Error: DaVinci Resolve is not running."
+    pm = resolve.GetProjectManager()
+    if not pm:
+        return "Error: Could not access the Project Manager."
+    return json.dumps(_save_project_if_safe(pm), indent=2)
 
 
 @mcp.tool
@@ -218,27 +249,75 @@ def cutmaster_import_project(path: str, name: str = "") -> str:
 def cutmaster_archive_project(
     name: str,
     path: str,
-    archive_src_media: bool = True,
+    archive_src_media: bool = False,
     archive_render_cache: bool = False,
     archive_proxy_media: bool = False,
+    acknowledge_trap: bool = False,
 ) -> str:
     """Archive a project to a .dra file with optional media.
 
+    WARNING: archiving with source or proxy media crashed Resolve 21.1.0.14
+    (4 of 4 upstream measurements), losing unsaved work. Blackmagic's 21.1.2
+    changelog reports the ArchiveProject issues fixed, but 21.2.1 is unmeasured.
+    All media flags therefore default to False, and source/proxy media are
+    refused unless acknowledge_trap=True. The project to archive must not be the
+    open one (close it first with cutmaster_close_project); the open project is
+    saved first.
+
     Args:
-        name: Project name to archive.
+        name: Project name to archive (must not be the open project).
         path: Destination archive path.
-        archive_src_media: Include source media files.
+        archive_src_media: Include source media files (needs acknowledge_trap).
         archive_render_cache: Include render cache.
-        archive_proxy_media: Include proxy media.
+        archive_proxy_media: Include proxy media (needs acknowledge_trap).
+        acknowledge_trap: Accept the crash risk of archiving source/proxy media.
     """
+    flags = {
+        "archive_src_media": archive_src_media,
+        "archive_render_cache": archive_render_cache,
+        "archive_proxy_media": archive_proxy_media,
+        "acknowledge_trap": acknowledge_trap,
+    }
+    for key, value in flags.items():
+        if not isinstance(value, bool):
+            return f"Error: {key} must be a boolean, got {type(value).__name__}."
+    if (archive_src_media or archive_proxy_media) and not acknowledge_trap:
+        return (
+            "Error: archiving source or proxy media crashed Resolve 21.1.0.14 and is "
+            "unmeasured on 21.2.1. Pass acknowledge_trap=True to proceed at your own risk."
+        )
     resolve = get_resolve()
     if not resolve:
         return "Error: DaVinci Resolve is not running."
     pm = resolve.GetProjectManager()
+    if not pm:
+        return "Error: Could not access the Project Manager."
+    current = pm.GetCurrentProject()
+    if current and current.GetName() == name:
+        return (
+            f"Error: '{name}' is the open project. Close it first "
+            "(cutmaster_close_project) before archiving."
+        )
+    if current:
+        saved = _save_project_if_safe(pm)
+        if not saved["saved"]:
+            return (
+                f"Error: could not save open project '{saved['project']}' before archiving: "
+                f"{saved.get('error', 'SaveProject returned False')}"
+            )
     result = pm.ArchiveProject(
         name, path, archive_src_media, archive_render_cache, archive_proxy_media
     )
-    return f"Project '{name}' archived to {path}." if result else f"Failed to archive '{name}'."
+    if result is True:
+        if os.path.exists(path):
+            return f"Project '{name}' archived to {path}."
+        return f"ArchiveProject returned True for '{name}' but no file exists at {path}."
+    if result is False:
+        return f"Failed to archive '{name}': Resolve returned False and wrote nothing."
+    return (
+        f"ArchiveProject returned {result!r} for '{name}': Resolve probably crashed. "
+        "Check that it is still running."
+    )
 
 
 @mcp.tool
