@@ -20,7 +20,9 @@ from .errors import (
     ProjectNotOpen,
     ResolveLaunchStalled,
     ResolveNotRunning,
+    ResolveVersionTooOld,
     ScriptingUnavailable,
+    StudioRequired,
     compare_builds,
     parse_build,
 )
@@ -49,11 +51,81 @@ def _system() -> str:
     return platform.system().lower()
 
 
+_DARWIN_SUPPORT_BASES = (
+    "/Library/Application Support/Blackmagic Design/DaVinci Resolve",
+    "~/Library/Application Support/Blackmagic Design/DaVinci Resolve",
+)
+_BUNDLE_PATTERNS = (
+    "/Applications/DaVinci Resolve*/DaVinci Resolve*.app",
+    "/Applications/DaVinci Resolve*.app",
+)
+
+
+def _running_bundle() -> str | None:
+    """The ``.app`` of the Resolve process that is running, from its process path."""
+    out = _ps("pid=,comm=") if _system() == "darwin" else None
+    for line in (out or "").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[1].strip().endswith(_RESOLVE_COMM_SUFFIX):
+            return parts[1].strip()[: -len(_RESOLVE_COMM_SUFFIX)]
+    return None
+
+
+def _darwin_bundles() -> list[str]:
+    """Installed Resolve bundles, including the App Store ``DaVinci Resolve Studio.app``."""
+    import glob
+
+    found: list[str] = []
+    for pattern in _BUNDLE_PATTERNS:
+        for app in sorted(glob.glob(pattern)):
+            if os.path.isfile(os.path.join(app, "Contents", "MacOS", "Resolve")) and (
+                app not in found
+            ):
+                found.append(app)
+    return found
+
+
+def _scripting_roots() -> list[str]:
+    """Candidate ``Developer/Scripting`` directories in search order."""
+    system = _system()
+    roots: list[str] = []
+    if system == "darwin":
+        for base in _DARWIN_SUPPORT_BASES:
+            base = os.path.expanduser(base)
+            roots += [
+                os.path.join(base, "Developer", "Scripting"),
+                os.path.join(base, "Support", "Developer", "Scripting"),
+            ]
+        bundles = _darwin_bundles()
+        running = _running_bundle()
+        if running and running not in bundles:
+            bundles.append(running)
+        for app in bundles:
+            roots += [
+                os.path.join(app, "Contents", "Resources", "Developer", "Scripting"),
+                os.path.join(app, "Contents", "Developer", "Scripting"),
+            ]
+    elif system == "windows":
+        base = os.path.expandvars(r"%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve")
+        roots += [
+            os.path.join(base, "Support", "Developer", "Scripting"),
+            os.path.join(base, "Developer", "Scripting"),
+        ]
+    else:
+        roots += [
+            "/opt/resolve/Developer/Scripting",
+            "/opt/resolve/libs/Fusion/Developer/Scripting",
+        ]
+    return roots
+
+
 def _resolve_module_path() -> str | None:
     """Return the Resolve scripting Modules directory for the current OS.
 
-    Checks the ``RESOLVE_SCRIPT_API`` env-var first, then falls back to the
-    standard installation path per platform.
+    ``RESOLVE_SCRIPT_API`` wins whenever it points at something that exists and
+    is never overwritten.  Otherwise the first standard layout that contains
+    ``DaVinciResolveScript.py`` is used; a directory that merely exists (an
+    uninstall can leave one) is only a last resort.
     """
     override = os.getenv("RESOLVE_SCRIPT_API")
     if override:
@@ -63,64 +135,63 @@ def _resolve_module_path() -> str | None:
         if os.path.isdir(override):
             return override
 
-    paths: dict[str, list[str]] = {
-        "darwin": [
-            "/Library/Application Support/Blackmagic Design/"
-            "DaVinci Resolve/Developer/Scripting/Modules",
-            os.path.expanduser(
-                "~/Library/Application Support/Blackmagic Design/"
-                "DaVinci Resolve/Developer/Scripting/Modules"
-            ),
-        ],
-        "windows": [
-            os.path.expandvars(
-                r"%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve"
-                r"\Support\Developer\Scripting\Modules"
-            ),
-        ],
-        "linux": [
-            "/opt/resolve/Developer/Scripting/Modules",
-            "/opt/resolve/libs/Fusion/Developer/Scripting/Modules",
-        ],
-    }
-
-    for p in paths.get(_system(), paths["linux"]):
+    candidates = [os.path.join(root, "Modules") for root in _scripting_roots()]
+    for p in candidates:
+        if os.path.isfile(os.path.join(p, "DaVinciResolveScript.py")):
+            return p
+    for p in candidates:
         if os.path.isdir(p):
             return p
-
     return None
 
 
 def _resolve_lib_path() -> str | None:
-    """Return the path to fusionscript shared library."""
-    libs: dict[str, list[str]] = {
-        "darwin": [
-            "/Applications/DaVinci Resolve/DaVinci Resolve.app/"
-            "Contents/Libraries/Fusion/fusionscript.so",
-        ],
-        "windows": [
-            os.path.expandvars(
-                r"%PROGRAMFILES%\Blackmagic Design\DaVinci Resolve\fusionscript.dll"
-            ),
-        ],
-        "linux": [
-            "/opt/resolve/libs/Fusion/fusionscript.so",
-        ],
-    }
-    for p in libs.get(_system(), libs["linux"]):
-        if os.path.isfile(p):
-            return p
-    return None
+    """Return the path to the fusionscript shared library.
+
+    ``RESOLVE_SCRIPT_LIB`` when it is a file, then next to the module, then the
+    ``Libraries/Fusion`` directory of each bundle and the platform install.
+    """
+    override = os.getenv("RESOLVE_SCRIPT_LIB")
+    if override and os.path.isfile(override):
+        return override
+    system = _system()
+    names = {"darwin": "fusionscript.so", "windows": "fusionscript.dll"}.get(
+        system, "fusionscript.so"
+    )
+    candidates: list[str] = []
+    module_dir = _resolve_module_path()
+    if module_dir:
+        candidates.append(os.path.join(module_dir, names))
+    if system == "darwin":
+        bundles = _darwin_bundles()
+        running = _running_bundle()
+        if running and running not in bundles:
+            bundles.insert(0, running)
+        candidates += [
+            os.path.join(app, "Contents", "Libraries", "Fusion", names) for app in bundles
+        ]
+    elif system == "windows":
+        candidates.append(
+            os.path.expandvars(r"%PROGRAMFILES%\Blackmagic Design\DaVinci Resolve\fusionscript.dll")
+        )
+    else:
+        candidates.append("/opt/resolve/libs/Fusion/fusionscript.so")
+    return next((p for p in candidates if os.path.isfile(p)), None)
 
 
 def _resolve_app_path() -> str | None:
     """Return the Resolve application path for auto-launch."""
-    apps: dict[str, str] = {
-        "darwin": "/Applications/DaVinci Resolve/DaVinci Resolve.app",
+    system = _system()
+    if system == "darwin":
+        bundles = _darwin_bundles()
+        # The standard install first, then the App Store Studio build.
+        bundles.sort(key=lambda a: (os.path.basename(a) != "DaVinci Resolve.app", a))
+        return bundles[0] if bundles else None
+    apps = {
         "windows": r"C:\Program Files\Blackmagic Design\DaVinci Resolve\Resolve.exe",
         "linux": "/opt/resolve/bin/resolve",
     }
-    p = apps.get(_system())
+    p = apps.get(system)
     if p and os.path.exists(p):
         return p
     return None
@@ -390,6 +461,35 @@ def _check_database(handle) -> None:
         )
 
 
+def _check_edition(handle) -> None:
+    """Raise ``StudioRequired`` when the connected Resolve is conclusively the free edition.
+
+    Python scripting is Studio-only from 21.1, and on the free edition a
+    Studio-gated call returns False and raises a modal that blocks later calls,
+    so say so at connect time instead.  ``IsStudio()`` (21.1+) decides when it
+    answers a bool, otherwise ``GetProductName()``; any failure to read it means
+    'cannot tell', never 'free'.
+    """
+    studio: bool | None = None
+    try:
+        probe = getattr(handle, "IsStudio", None)
+        if callable(probe):
+            answer = probe()
+            studio = answer if isinstance(answer, bool) else None
+        if studio is None:
+            product = handle.GetProductName()
+            if isinstance(product, str) and product.strip():
+                studio = "Studio" in product
+    except Exception:
+        return
+    if studio is False:
+        raise StudioRequired(
+            "The connected DaVinci Resolve is the free edition. Python scripting is "
+            "Studio-only from 21.1, and a Studio-gated call on the free edition raises "
+            "a modal dialog that blocks later calls."
+        )
+
+
 def _connect_failure() -> Exception:
     """Typed reason the last connect failed."""
     if _dvr_script is None:
@@ -426,7 +526,8 @@ def get_resolve():
       do NOT launch a second one (the reason is recorded for ``_boilerplate``);
       only when no process exists is Resolve launched, detached.
     * After a fresh connect, a Resolve attached to no project library raises
-      ``NoDatabaseAttached``.
+      ``NoDatabaseAttached``, and one that is the free edition raises
+      ``StudioRequired``.
 
     Returns ``None`` when no connection could be made; ``last_failure()`` says
     why.
@@ -444,6 +545,7 @@ def get_resolve():
     with resolve_gate.hold("connect"):
         if _try_connect():
             _last_failure = None
+            _check_edition(_resolve)
             _check_database(_resolve)
             return _resolve
 
@@ -456,6 +558,7 @@ def get_resolve():
         log.info("Resolve not running, attempting auto-launch...")
         if _launch_resolve():
             _last_failure = None
+            _check_edition(_resolve)
             _check_database(_resolve)
             return _resolve
         _last_failure = (
@@ -561,6 +664,99 @@ def build_at_least(floor: str) -> bool | None:
     return compare_builds(version, floor) >= 0
 
 
+def resolve_version() -> tuple[int, int, int] | None:
+    """``(major, minor, patch)`` of the connected build; ``None`` when unknown.
+
+    The tuple view of :func:`resolve_build`.  A beta of 21.0 is ``(21, 0, 0)``
+    here; use ``resolve_build().key`` or :func:`build_at_least` when betas must
+    order below their release.
+    """
+    build = resolve_build()
+    if not build.version:
+        return None
+    return tuple(build.key[:3])  # type: ignore[return-value]
+
+
+def _prime_constants(resolve) -> None:
+    """Fetch a media pool and the current timeline so lazy constants register.
+
+    Measured on 19.1.3.7: ``AUDIO_SYNC_*`` read None until a media pool had been
+    fetched, ``SUBTITLE_*``, ``AUTO_CAPTION_*`` and ``EXPORT_*`` until a timeline
+    had been fetched.  Reads only; any failure leaves the constant missing.
+    """
+    try:
+        project = resolve.GetProjectManager().GetCurrentProject()
+        if project:
+            project.GetMediaPool()
+            project.GetCurrentTimeline()
+    except Exception:
+        pass
+
+
+def api_constant(resolve, name: str, prime=None):
+    """Read the constant ``name`` from the live ``resolve`` handle.
+
+    Missing is ``None`` (compared with ``is None``: ``EXPORT_AAF`` and
+    ``COMPOSITE_NORMAL`` are a genuine, falsy ``0.0``).  A missing constant is
+    read again after priming (``prime`` is a callable taking the handle; the
+    default fetches the media pool and current timeline).  Never read through a
+    module-level handle: a stale or ``None`` handle degrades values to bare
+    strings that the API then silently rejects.  Returns Resolve's raw value
+    (floats).  A name still absent raises ``ResolveVersionTooOld`` rather than
+    letting ``None`` flow into a call.
+    """
+    if resolve is None:
+        raise ResolveNotRunning(f"cannot read constant {name}: no Resolve handle")
+    value = getattr(resolve, name, None)
+    if value is None:
+        (prime or _prime_constants)(resolve)
+        value = getattr(resolve, name, None)
+    if value is None:
+        build = known_build_string()
+        raise ResolveVersionTooOld(
+            f"Resolve constant {name} is not exposed on this Resolve build"
+            + (f" ({build})" if build else "")
+            + ".",
+            build=build,
+        )
+    return value
+
+
+def _constant_key(word) -> str:
+    return str(word).strip().lower().replace(" ", "_").replace("-", "_")
+
+
+def named_constant(resolve, table: dict[str, str], word, what: str = "value"):
+    """The live constant that ``word`` names in ``table`` (see ``constants.*_NAMES``).
+
+    ``word`` is case-insensitive and spaces or hyphens count as underscores.
+    An unknown word raises ``ValueError`` listing the accepted ones; a constant
+    this build lacks raises ``ResolveVersionTooOld`` (via :func:`api_constant`).
+    """
+    name = table.get(_constant_key(word))
+    if name is None:
+        raise ValueError(f"Invalid {what} {word!r}. Valid: {', '.join(sorted(table))}")
+    return api_constant(resolve, name)
+
+
+def export_spec(resolve, key: str) -> tuple:
+    """``(type, subtype)`` for ``Timeline.Export`` from ``constants.EXPORT_SPECS``.
+
+    ``subtype`` is ``None`` when the format has none.  A name absent on this
+    build raises ``ResolveVersionTooOld``; ``EXPORT_AAF`` is a genuine ``0.0``.
+    """
+    from .constants import EXPORT_SPECS
+
+    spec = EXPORT_SPECS.get(str(key).strip().upper())
+    if spec is None:
+        raise ValueError(f"Invalid export type {key!r}. Valid: {', '.join(EXPORT_SPECS)}")
+    type_name, subtype_name = spec
+    return (
+        api_constant(resolve, type_name),
+        None if subtype_name is None else api_constant(resolve, subtype_name),
+    )
+
+
 def _require_studio(feature_name: str) -> None:
     """Raise ``ValueError`` if Resolve is not the Studio edition."""
     if not is_studio():
@@ -575,84 +771,140 @@ def _require_studio(feature_name: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+class _RootOnly:
+    """Adapter so the folder-based helpers can use ``addressing`` (which takes a pool)."""
+
+    def __init__(self, root):
+        self._root = root
+
+    def GetRootFolder(self):  # noqa: N802 - Resolve spelling
+        return self._root
+
+
+def _clip_label(bin_path: str, clip) -> str:
+    try:
+        return f"{clip.GetName()} (id {clip.GetUniqueId()}, bin {bin_path})"
+    except Exception:
+        return f"<unreadable clip in {bin_path}>"
+
+
 def _collect_clips_recursive(folder) -> dict:
-    """Walk the media pool depth-first, returning a flat dict mapping
-    both the full filename and the stem (without extension) to the clip
-    object.  This allows lookup by either form.
+    """Flat dict mapping both the full filename and the stem to the clip.
+
+    A full filename always beats a stem and the first clip wins; a name that
+    two clips share is logged with both ids instead of silently overwriting
+    (``A001.mov`` and ``A001.wav`` share the stem ``A001``).
     """
+    from .addressing import walk_clips
+
     result: dict[str, object] = {}
-    for clip in folder.GetClipList() or []:
+    owners: dict[str, str] = {}
+    stems: list[tuple[str, str, object]] = []
+    for bin_path, clip in walk_clips(folder):
         try:
             name = clip.GetName()
         except Exception:
             continue
+        label = _clip_label(bin_path, clip)
+        if name in result:
+            log.warning(
+                "clip name %r is not unique: using %s, ignoring %s", name, owners[name], label
+            )
+            continue
         result[name] = clip
-        result[Path(name).stem] = clip
-    for sub in folder.GetSubFolderList() or []:
-        result.update(_collect_clips_recursive(sub))
+        owners[name] = label
+        stems.append((Path(name).stem, label, clip))
+    stem_owner: dict[str, str] = {}
+    for stem, label, clip in stems:
+        if stem in stem_owner:
+            log.warning(
+                "clip stem %r is ambiguous: using %s, ignoring %s", stem, stem_owner[stem], label
+            )
+        elif stem not in result:  # a full filename always beats a stem
+            result[stem] = clip
+            stem_owner[stem] = label
     return result
 
 
 def _find_clip(folder, clip_id: str):
-    """Recursively search the folder tree for a clip by unique ID."""
-    for clip in folder.GetClipList() or []:
+    """Search the folder tree for a clip by unique ID."""
+    from .addressing import walk_clips
+
+    for _bin, clip in walk_clips(folder):
         try:
             if clip.GetUniqueId() == clip_id:
                 return clip
         except Exception:
             continue
-    for sub in folder.GetSubFolderList() or []:
-        found = _find_clip(sub, clip_id)
-        if found:
-            return found
     return None
 
 
 def _find_clip_by_name(media_pool, clip_name: str):
-    """Find a clip in the media pool by name (stem or full filename)."""
-    pool_clips = _collect_clips_recursive(media_pool.GetRootFolder())
-    return pool_clips.get(clip_name) or pool_clips.get(Path(clip_name).stem)
+    """Find a clip in the media pool by name (stem or full filename).
+
+    The first match wins as before; every other match is logged with its id.
+    """
+    from .addressing import walk_clips
+
+    entries = []
+    for bin_path, clip in walk_clips(media_pool.GetRootFolder()):
+        try:
+            entries.append((bin_path, clip, clip.GetName()))
+        except Exception:
+            continue
+    for matches in (
+        [e for e in entries if e[2] == clip_name],
+        [e for e in entries if Path(e[2]).stem == clip_name],
+        [e for e in entries if Path(e[2]).stem == Path(clip_name).stem],
+    ):
+        if matches:
+            if len(matches) > 1:
+                log.warning(
+                    "clip name %r matches %d clips: using %s; also %s; address by id",
+                    clip_name,
+                    len(matches),
+                    _clip_label(matches[0][0], matches[0][1]),
+                    "; ".join(_clip_label(b, c) for b, c, _ in matches[1:]),
+                )
+            return matches[0][1]
+    return None
 
 
-def _find_bin(root_folder, bin_path: str):
+def _find_bin(root_folder, bin_path: str, allow_root: bool = False):
     """Locate a media pool folder by name or ``/``-separated path.
 
-    Supports both ``"SubFolder"`` (recursive name search) and
-    ``"Master/Sub/Deep"`` (path-based navigation).
+    Accepts ``"SubFolder"`` (name search), ``"Footage/Day1"`` and the printed
+    ``"Master/Footage/Day1"`` form (the root name prefix is tolerated).  The
+    bare root is refused (``None``) unless ``allow_root``.  A name shared by
+    several bins returns the first in depth-first order and logs the rest.
     """
-    if "/" in bin_path:
-        current = root_folder
-        for seg in (s for s in bin_path.split("/") if s):
-            found = next(
-                (sub for sub in (current.GetSubFolderList() or []) if sub.GetName() == seg),
-                None,
-            )
-            if found is None:
-                return None
-            current = found
-        return current
+    from .addressing import resolve_bin
+    from .errors import AddressNotFound, AmbiguousAddress, InvalidAddress
 
-    # Recursive name search
-    def _search(folder):
-        if folder.GetName() == bin_path:
-            return folder
-        for sub in folder.GetSubFolderList() or []:
-            result = _search(sub)
-            if result is not None:
-                return result
+    pool = _RootOnly(root_folder)
+    try:
+        return resolve_bin(pool, bin_path, allow_root=allow_root)
+    except AmbiguousAddress as exc:
+        log.warning("%s; using the first", exc)
+        from .addressing import enumerate_bins
+
+        return next((f for path, f in enumerate_bins(pool) if path in exc.candidates), None)
+    except (AddressNotFound, InvalidAddress):
         return None
-
-    return _search(root_folder)
 
 
 def _enumerate_bins(folder, prefix: str = "") -> list[dict]:
-    """Recursively list all bins as ``{"path": ..., "clip_count": ...}``."""
-    name = folder.GetName()
-    path = f"{prefix}/{name}" if prefix else name
-    clips = folder.GetClipList() or []
-    entries: list[dict] = [{"path": path, "clip_count": len(clips)}]
-    for sub in folder.GetSubFolderList() or []:
-        entries.extend(_enumerate_bins(sub, path))
+    """Every bin under ``folder`` as ``{"path": ..., "clip_count": ...}``."""
+    from .addressing import enumerate_bins
+
+    entries: list[dict] = []
+    for path, bin_folder in enumerate_bins(_RootOnly(folder)):
+        entries.append(
+            {
+                "path": f"{prefix}/{path}" if prefix else path,
+                "clip_count": len(bin_folder.GetClipList() or []),
+            }
+        )
     return entries
 
 
@@ -714,7 +966,9 @@ def resolve_safe_dir_ex(path: str) -> tuple[str, str | None]:
         _is_sandbox = _is_within(path, system_temp)
 
     if _is_sandbox:
-        safe = os.path.join(os.path.expanduser("~"), "Documents", "resolve-exports")
+        safe = os.environ.get("CUTMASTER_SAFE_EXPORT_DIR") or os.path.join(
+            os.path.expanduser("~"), "Documents", "resolve-exports"
+        )
         os.makedirs(safe, exist_ok=True)
         return safe, f"redirected from {path} to {safe} (Resolve cannot write to temp folders)"
     return path, None

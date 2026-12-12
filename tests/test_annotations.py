@@ -73,7 +73,6 @@ def test_code_exec_and_open_world():
         "execute_python",
         "execute_lua",
         "install_fuse",
-        "install_dctl",
         "fusion_bulk_set_expressions",
     ):
         assert "code-exec" in ann.tool_kwargs("cutmaster_" + n)["tags"], n

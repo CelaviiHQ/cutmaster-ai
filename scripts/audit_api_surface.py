@@ -75,6 +75,8 @@ GETTER_CLASS = {
     "GetCurrentStillAlbum": "GalleryStillAlbum",
     "GetMediaPoolItem": "MediaPoolItem",
 }
+# Helpers that take (receiver, "MethodName", ...) and make the call (compat.py).
+COMPAT_CALLERS = {"_try", "_set_metadata_like"}
 FUSION_RECEIVERS = {
     "comp",
     "tool",
@@ -193,9 +195,55 @@ def scan() -> list[dict]:
                 loc = assigned_classes(fn)
                 for sub in ast.walk(fn):
                     scope_of[id(sub)] = loc
+        call_funcs = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
         for node in ast.walk(tree):
             local = scope_of.get(id(node))
             if (
+                isinstance(node, ast.Attribute)
+                and id(node) not in call_funcs
+                and isinstance(node.ctx, ast.Load)
+                and node.attr[:1].isupper()
+                and not node.attr.isupper()
+            ):
+                # a bound method used as a value (`fn = resolve.ExportRenderPreset`,
+                # `a if x else b`): the call happens elsewhere, but it is still wrapped
+                cls, kind = receiver_class(node.value, local)
+                if kind == "resolved":
+                    calls.append(
+                        {
+                            "file": rel,
+                            "line": node.lineno,
+                            "method": node.attr,
+                            "receiver": ast.unparse(node.value)[:40],
+                            "class": cls,
+                            "kind": kind,
+                            "via": "ref",
+                        }
+                    )
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in COMPAT_CALLERS
+                and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)
+                and node.args[1].value[:1].isupper()
+                and not node.args[1].value.isupper()
+            ):
+                # compat.py reaches Resolve through `_try(obj, "Method", ...)`
+                cls, kind = receiver_class(node.args[0], local)
+                calls.append(
+                    {
+                        "file": rel,
+                        "line": node.lineno,
+                        "method": node.args[1].value,
+                        "receiver": ast.unparse(node.args[0])[:40],
+                        "class": cls,
+                        "kind": kind,
+                        "via": node.func.id,
+                    }
+                )
+            elif (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr[:1].isupper()

@@ -37,10 +37,10 @@ import hashlib
 import json
 import logging
 import re
-import shutil
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+
+from ..media import tools
 
 log = logging.getLogger("cutmaster-ai.cutmaster.audio_cues")
 
@@ -124,8 +124,20 @@ def _save_cached(wav_path: Path, cues: list[dict]) -> None:
 
 
 def _require_ffmpeg() -> None:
-    if not shutil.which("ffmpeg"):
-        raise FileNotFoundError("ffmpeg is not on PATH.")
+    tools.require_tool("ffmpeg")
+
+
+def _scan(cmd: list[str], what: str, wav_path: Path):
+    """Run one analysis pass; ``None`` (with a warning) when it fails or times out."""
+    try:
+        r = tools.run(cmd, tools.SCAN_TIMEOUT_S, f"{what} on {wav_path.name}")
+    except RuntimeError as exc:
+        log.warning("%s", exc)
+        return None
+    if r.returncode != 0:
+        log.warning("%s failed on %s: %s", what, wav_path.name, r.stderr.strip()[:200])
+        return None
+    return r
 
 
 _SILENCE_START_RE = re.compile(r"silence_start:\s*([\d.]+)")
@@ -149,10 +161,7 @@ def probe_silences(
     "no silence signal" and continues with pause-only cues.
     """
     _require_ffmpeg()
-    cmd = [
-        "ffmpeg",
-        "-nostdin",
-        "-hide_banner",
+    cmd = tools.ffmpeg(
         "-i",
         str(wav_path),
         "-af",
@@ -160,10 +169,9 @@ def probe_silences(
         "-f",
         "null",
         "-",
-    ]
-    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if r.returncode != 0:
-        log.warning("silencedetect failed on %s: %s", wav_path.name, r.stderr.strip()[:200])
+    )
+    r = _scan(cmd, "silencedetect", wav_path)
+    if r is None:
         return []
 
     silences: list[tuple[float, float]] = []
@@ -205,10 +213,7 @@ def probe_rms_envelope(
     _require_ffmpeg()
     # Samples per window = sample_rate * window_ms / 1000.
     nsamples = max(1, int(sample_rate * window_ms / 1000))
-    cmd = [
-        "ffmpeg",
-        "-nostdin",
-        "-hide_banner",
+    cmd = tools.ffmpeg(
         "-i",
         str(wav_path),
         "-af",
@@ -221,10 +226,9 @@ def probe_rms_envelope(
         "-f",
         "null",
         "-",
-    ]
-    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if r.returncode != 0:
-        log.warning("astats pass failed on %s: %s", wav_path.name, r.stderr.strip()[:200])
+    )
+    r = _scan(cmd, "astats pass", wav_path)
+    if r is None:
         return []
 
     # ametadata=print emits to stdout for stream 0 audio; different

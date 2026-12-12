@@ -18,16 +18,16 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import shutil
-import subprocess
+import tempfile
 from pathlib import Path
+
+from . import tools
 
 log = logging.getLogger("cutmaster-ai.cutmaster.ffmpeg_frames")
 
 
 def _require_ffmpeg() -> None:
-    if not shutil.which("ffmpeg"):
-        raise FileNotFoundError("ffmpeg is not on PATH.")
+    tools.require_tool("ffmpeg")
 
 
 def source_key(source_path: str | Path) -> str:
@@ -102,37 +102,43 @@ def extract_frames(
 
 
 def _extract_one(src: Path, ts_s: float, *, width: int, jpeg_quality: int) -> bytes:
-    """Run ffmpeg once, return the JPEG as bytes (piped through stdout).
+    """Run ffmpeg once, return the JPEG as bytes.
 
     ``-ss`` before ``-i`` uses ffmpeg's fast seek which lands on the nearest
     keyframe; accuracy is bounded by GOP size which is fine for shot
     classification / boundary review (both tolerant of ±100ms). If a caller
     later needs frame-accurate extraction they can move ``-ss`` after ``-i``
     — at ~5x the decode cost.
+
+    The frame goes through a temporary file: the child's output is decoded as
+    UTF-8 text by the shared runner, which would corrupt JPEG bytes on a pipe.
     """
-    cmd = [
-        "ffmpeg",
-        "-nostdin",
-        "-loglevel",
-        "error",
-        "-ss",
-        f"{max(0.0, ts_s):.3f}",
-        "-i",
-        str(src),
-        "-frames:v",
-        "1",
-        "-vf",
-        f"scale={int(width)}:-1",
-        "-q:v",
-        str(int(jpeg_quality)),
-        "-f",
-        "image2pipe",
-        "-vcodec",
-        "mjpeg",
-        "-",
-    ]
-    r = subprocess.run(cmd, capture_output=True, check=False)
-    if r.returncode != 0 or not r.stdout:
-        stderr = r.stderr.decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"ffmpeg frame extract failed on {src.name} @ {ts_s:.3f}s: {stderr}")
-    return r.stdout
+    tools.refuse_option_like(src)
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "frame.jpg"
+        r = tools.run(
+            tools.ffmpeg(
+                "-y",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{max(0.0, ts_s):.3f}",
+                "-i",
+                str(src),
+                "-frames:v",
+                "1",
+                "-vf",
+                f"scale={int(width)}:-1",
+                "-q:v",
+                str(int(jpeg_quality)),
+                str(out),
+            ),
+            tools.FRAME_TIMEOUT_S,
+            f"ffmpeg frame extract on {src.name} @ {ts_s:.3f}s",
+        )
+        data = out.read_bytes() if out.exists() else b""
+        if r.returncode != 0 or not data:
+            raise RuntimeError(
+                f"ffmpeg frame extract failed on {src.name} @ {ts_s:.3f}s: {r.stderr.strip()}"
+            )
+        return data

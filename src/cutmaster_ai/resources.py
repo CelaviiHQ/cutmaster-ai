@@ -4,13 +4,49 @@ Resources let the LLM inspect Resolve state without a tool call, reducing
 token overhead for context gathering.
 """
 
+import contextlib
+import functools
 import json
 
+from . import resolve_gate
 from .config import mcp
-from .resolve import _boilerplate, _enumerate_bins, get_resolve, is_studio
+from .errors import ResolveError, gate_default
+from .resolve import (
+    _boilerplate,
+    _enumerate_bins,
+    get_resolve,
+    is_studio,
+    resolve_build,
+    scripting_preference,
+)
+
+
+def _error(exc: Exception) -> str:
+    """A failure as JSON with a stable ``code`` (typed errors carry their own)."""
+    return json.dumps({"error": str(exc), "code": getattr(exc, "code", "ERROR")})
+
+
+def resource_call(fn):
+    """Give a resource the protections a tool has (L0-R-021).
+
+    The body holds the Resolve call gate when the gate is on (``CUTMASTER_GATE=1``,
+    the same switch as for tools), and a typed failure becomes a JSON error with a
+    ``code`` instead of an unhandled exception.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            with resolve_gate.hold("resource") if gate_default() else contextlib.nullcontext():
+                return fn(*args, **kwargs)
+        except (ResolveError, ValueError) as exc:
+            return _error(exc)
+
+    return wrapper
 
 
 @mcp.resource("resolve://version")
+@resource_call
 def resource_version() -> str:
     """Resolve version, edition (Free vs Studio), and current page."""
     resolve = get_resolve()
@@ -36,6 +72,8 @@ def resource_version() -> str:
             "product": product,
             "version": ver,
             "studio": is_studio(),
+            "build": resolve_build().version,
+            "scripting_preference": scripting_preference(),
             "current_page": page,
         },
         indent=2,
@@ -43,6 +81,7 @@ def resource_version() -> str:
 
 
 @mcp.resource("resolve://project")
+@resource_call
 def resource_project() -> str:
     """Current project name, timeline count, and key settings."""
     resolve = get_resolve()
@@ -77,6 +116,7 @@ def resource_project() -> str:
 
 
 @mcp.resource("resolve://timelines")
+@resource_call
 def resource_timelines() -> str:
     """All timelines in the current project with track counts."""
     try:
@@ -108,6 +148,7 @@ def resource_timelines() -> str:
 
 
 @mcp.resource("resolve://bins")
+@resource_call
 def resource_bins() -> str:
     """Media pool bin tree with clip counts per folder."""
     try:
@@ -121,6 +162,7 @@ def resource_bins() -> str:
 
 
 @mcp.resource("resolve://render-queue")
+@resource_call
 def resource_render_queue() -> str:
     """Render jobs in the queue with statuses."""
     try:
@@ -155,5 +197,20 @@ def resource_render_queue() -> str:
             "job_count": len(job_list),
             "is_rendering": is_rendering,
         },
+        indent=2,
+    )
+
+
+@mcp.resource("resolve://doctor")
+@resource_call
+def resource_doctor() -> str:
+    """The read-only setup diagnosis that ``cutmaster-ai doctor`` prints."""
+    from dataclasses import asdict
+
+    from .doctor import FAIL, run_checks
+
+    checks = run_checks()
+    return json.dumps(
+        {"ok": not any(c.status == FAIL for c in checks), "checks": [asdict(c) for c in checks]},
         indent=2,
     )

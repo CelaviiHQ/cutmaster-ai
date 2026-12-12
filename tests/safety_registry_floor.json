@@ -11,12 +11,6 @@
   "confirm": true,
   "trap": "ProjectManager.ArchiveProject"
  },
- "cutmaster_clear_clip_color": {
-  "rating": "medium",
-  "snapshot": "none",
-  "confirm": false,
-  "trap": null
- },
  "cutmaster_clear_clip_transcription": {
   "rating": "medium",
   "snapshot": "none",

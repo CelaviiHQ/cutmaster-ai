@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from fastmcp.exceptions import ToolError
 
 from cutmaster_ai.tools import dctl, fuse_plugins, fusion_inspect
 from cutmaster_ai.workflows import multicam
@@ -109,7 +110,7 @@ class TestFuseTemplates:
                 "pass_through",
                 {
                     "NAME": "MyFuse",
-                    "CLASS_ID": "Fuse.MyFuse",
+                    "CLASS_ID": "MyFuse",
                     "CATEGORY": "Custom",
                     "DESCRIPTION": "A test fuse",
                 },
@@ -267,15 +268,15 @@ class TestDCTLInstallRemove:
 
 
 class TestMulticamValidation:
-    def test_too_few_clips_returns_string(self):
-        out = multicam.cutmaster_auto_sync_audio(["only_one.mp4"])
-        assert isinstance(out, str)
-        assert "at least 2" in out
+    def test_too_few_clips_is_an_mcp_error(self, monkeypatch):
+        monkeypatch.setenv("CUTMASTER_MCP_ERRORS", "1")
+        with pytest.raises(ToolError, match="at least 2"):
+            multicam.cutmaster_auto_sync_audio(["only_one.mp4"])
 
-    def test_invalid_sync_mode(self):
-        out = multicam.cutmaster_auto_sync_audio(["a.mp4", "b.wav"], sync_mode="cosmic")
-        assert isinstance(out, str)
-        assert "cosmic" in out or "Invalid sync_mode" in out
+    def test_invalid_sync_mode(self, monkeypatch):
+        monkeypatch.setenv("CUTMASTER_MCP_ERRORS", "1")
+        with pytest.raises(ToolError, match="Invalid sync_mode"):
+            multicam.cutmaster_auto_sync_audio(["a.mp4", "b.wav"], sync_mode="cosmic")
 
     def test_tool_exists(self):
         assert callable(multicam.cutmaster_auto_sync_audio)

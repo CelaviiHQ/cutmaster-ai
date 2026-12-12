@@ -25,7 +25,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from ..media.frame_math import _source_fps, _timeline_fps
 from .segments import ResolvedCutSegment
+from .source_mapper import _item_clip_speed, item_source_in_frame
 from .subclips import SubclipSegment
 
 log = logging.getLogger("cutmaster-ai.cutmaster.resolve_ops.secondary_tracks")
@@ -89,6 +91,10 @@ def collect_secondary_track_overlaps(
 
     new_tl_start = new_tl.GetStartFrame()
     seg_new_starts = _new_tl_segment_starts(resolved, new_tl_start)
+    try:
+        tl_fps: float | None = _timeline_fps(source_tl)
+    except Exception:
+        tl_fps = None
 
     for track_type in ("video", "audio"):
         n_tracks = source_tl.GetTrackCount(track_type)
@@ -107,7 +113,25 @@ def collect_secondary_track_overlaps(
                     )
                     continue
                 source_item_id = mp_item.GetUniqueId()
-                left_offset = int(item.GetLeftOffset())  # frame in source clip at item_start
+                # Source frame at item_start, in the media's own rate. ``None`` when the
+                # read fails: defaulting to 0 would put the source at the file's start.
+                left_offset = item_source_in_frame(item)
+                if left_offset is None:
+                    warnings.append(
+                        f"{track_type} track {track_idx}: item '{item.GetName()}' "
+                        f"[{item_start}, {item_end}] has no readable source in-point — skipped"
+                    )
+                    continue
+                if _item_clip_speed(item, mp_item) != 1.0:
+                    warnings.append(
+                        f"{track_type} track {track_idx}: item '{item.GetName()}' "
+                        f"[{item_start}, {item_end}] is speed-changed — skipped "
+                        "(source ranges of retimed items are not translated)"
+                    )
+                    continue
+                # Timeline frames -> source frames: the item's media can run at another rate.
+                src_fps = _source_fps(mp_item, fallback=tl_fps or 0.0) if tl_fps else 0.0
+                ratio = src_fps / tl_fps if tl_fps and src_fps > 0 else 1.0
 
                 for seg_idx, seg in enumerate(resolved):
                     seg_in = seg.timeline_start_frame
@@ -131,8 +155,8 @@ def collect_secondary_track_overlaps(
                     if ovl_out <= ovl_in:
                         continue
                     # Source-clip frame range corresponding to the overlap.
-                    clip_in = left_offset + (ovl_in - item_start)
-                    clip_out = clip_in + (ovl_out - ovl_in)
+                    clip_in = left_offset + round((ovl_in - item_start) * ratio)
+                    clip_out = clip_in + round((ovl_out - ovl_in) * ratio)
                     # New-timeline position: same offset into the picked segment.
                     record_frame = new_seg_start + (ovl_in - seg_in)
 

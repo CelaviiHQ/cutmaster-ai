@@ -1,11 +1,146 @@
-"""Timeline management tools — CRUD, tracks, import/export, duplication."""
+"""Timeline management tools — CRUD, tracks, import/export, duplication.
 
+Conventions in this file (lane L3):
+
+* ``timeline`` (a name or unique id; empty = the current timeline) is accepted by
+  every timeline-scoped tool.  An ambiguous name is an error, never a guess.
+* Resolve's own return values are not believed: every write is read back.
+* ``DuplicateTimeline``, ``CreateEmptyTimeline``, ``CreateTimelineFromClips`` and
+  ``ImportTimelineFromFile`` leave a different timeline current; each tool puts the
+  caller's timeline back unless ``make_current`` is set.
+"""
+
+import contextlib
 import json
+import os
+import re
 
+from .. import addressing, clipinfo, compat, context, readback
 from ..config import mcp
-from ..constants import EXPORT_TYPES, TRACK_TYPES
-from ..errors import safe_resolve_call
-from ..resolve import _boilerplate, _find_clip_by_name
+from ..errors import (
+    AddressNotFound,
+    AmbiguousAddress,
+    InvalidAddress,
+    InvalidClipInfo,
+    OutputPathRefused,
+    ResolveVersionTooOld,
+    TimelineNotFound,
+    WriteNotApplied,
+    safe_resolve_call,
+)
+from ..resolve import _boilerplate, resolve_safe_dir_ex
+from ..utils import paths as _paths
+from .timeline_edit import _check_track_type, _timeline_scope
+
+MAX_TRACKS = 32
+
+# ---------------------------------------------------------------------------
+# Small shared helpers
+# ---------------------------------------------------------------------------
+
+
+def _build_of(resolve) -> str | None:
+    """The connected build string, or None when unreadable."""
+    try:
+        value = resolve.GetVersionString()
+    except Exception:
+        return None
+    return value if isinstance(value, str) and value else None
+
+
+def _existing_names(project) -> list[str]:
+    return [tl.GetName() for tl in addressing.list_timelines(project)]
+
+
+def _current_id(project) -> str | None:
+    cur = project.GetCurrentTimeline()
+    return cur.GetUniqueId() if cur else None
+
+
+def _count_items(tl, types=("video", "audio")) -> int:
+    """Items on the video and audio tracks, counted from ``GetItemListInTrack``."""
+    total = 0
+    for kind in types:
+        for i in range(1, int(tl.GetTrackCount(kind) or 0) + 1):
+            total += len(tl.GetItemListInTrack(kind, i) or [])
+    return total
+
+
+def _next_version_name(name: str, names: list[str]) -> str:
+    """``<name>_vNN``, past every version that exists."""
+    pattern = re.compile(rf"^{re.escape(name)}_v(\d+)$")
+    highest = 0
+    for existing in names:
+        m = pattern.match(existing or "")
+        if m:
+            highest = max(highest, int(m.group(1)))
+    return f"{name}_v{highest + 1:02d}"
+
+
+def _find_folder_for(mp, clips):
+    """The one media pool bin that holds every clip in ``clips``."""
+    wanted = {c.GetUniqueId() for c in clips}
+    for _path, folder in addressing.enumerate_bins(mp):
+        ids = {c.GetUniqueId() for c in folder.GetClipList() or []}
+        if wanted <= ids:
+            return folder
+    raise InvalidClipInfo(
+        "the clips are not all in one media pool bin; CreateTimelineFromClips reads the "
+        "current bin, so create the timeline from one bin's clips",
+        code="CLIP_NOT_IN_CURRENT_FOLDER",
+    )
+
+
+def _set_folder_checked(mp, folder) -> None:
+    want = folder.GetUniqueId()
+    res = readback.verify_by_readback(
+        lambda: mp.SetCurrentFolder(folder),
+        lambda: mp.GetCurrentFolder().GetUniqueId() if mp.GetCurrentFolder() else None,
+        want,
+    )
+    if res["verified"] is not True:
+        raise WriteNotApplied("SetCurrentFolder did not make the clips' bin current")
+
+
+def _append_and_verify(resolve, project, mp, tl, rows: list[dict], warnings: list[str]) -> dict:
+    """``AppendToTimeline`` for validated rows, then prove it from the tracks (R-056).
+
+    Re-checks that ``tl`` is still the current timeline immediately before the call
+    (the append writes to whichever timeline is current), refuses a falsy or short
+    return, saves the project and re-counts the track items (placements from an
+    errored chunk vanish on save), and never trusts the returned items' ids.
+    """
+    tl_id = tl.GetUniqueId()
+    before = _count_items(tl)
+    clipinfo.current_timeline_unchanged(project, tl_id)
+    items = compat.append_to_timeline(mp, rows)
+    res = clipinfo.check_result(len(rows), items)
+    pm = resolve.GetProjectManager()
+    saved = readback.save_project_if_safe(pm, project) if pm else {"saved": False}
+    after = _count_items(tl)
+    gained = after - before
+    if res["short"]:
+        raise WriteNotApplied(
+            f"requested {res['requested']} clip(s) but Resolve returned {res['placed']} item(s); "
+            f"the tracks gained {gained}"
+        )
+    if gained < len(rows):
+        raise WriteNotApplied(
+            f"requested {len(rows)} clip(s); Resolve returned {res['placed']} item(s) but after "
+            f"saving the tracks gained only {gained}: the placement did not stick"
+        )
+    if res["empty_ids"]:
+        warnings.append(
+            f"{len(res['empty_ids'])} returned item(s) had empty ids; counted from the tracks instead"
+        )
+    return {
+        "requested": len(rows),
+        "placed": res["placed"],
+        "items_before": before,
+        "items_after": after,
+        "saved": saved,
+    }
+
 
 # ---------------------------------------------------------------------------
 # Timeline CRUD
@@ -15,287 +150,866 @@ from ..resolve import _boilerplate, _find_clip_by_name
 @mcp.tool
 @safe_resolve_call
 def cutmaster_list_timelines() -> str:
-    """List all timelines in the current project."""
+    """List all timelines in the current project.
+
+    Each row has a 1-based ``index``, the ``name``, the ``unique_id`` (address a
+    timeline by it when names repeat) and ``is_current``.
+    """
     _, project, _ = _boilerplate()
-    count = project.GetTimelineCount() or 0
-    if count == 0:
+    timelines = addressing.list_timelines(project)
+    if not timelines:
         return "No timelines in the current project."
-    timelines = []
-    for i in range(1, count + 1):
+    current = _current_id(project)
+    rows = []
+    for i in range(1, int(project.GetTimelineCount() or 0) + 1):
         tl = project.GetTimelineByIndex(i)
         if tl:
-            timelines.append({"index": i, "name": tl.GetName()})
-    return json.dumps({"timelines": timelines, "count": count}, indent=2)
+            uid = tl.GetUniqueId()
+            rows.append(
+                {"index": i, "name": tl.GetName(), "unique_id": uid, "is_current": uid == current}
+            )
+    return json.dumps({"timelines": rows, "count": len(rows)}, indent=2)
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_get_current_timeline() -> str:
-    """Get info about the currently active timeline."""
+def cutmaster_get_current_timeline(timeline: str = "") -> str:
+    """Get info about the current timeline (or the one named by ``timeline``).
+
+    ``start_frame`` is timeline-absolute (86400 at 24 fps for a 01:00:00:00 start);
+    ``end_frame`` is exclusive and ``duration_frames`` is ``end_frame - start_frame``.
+
+    Args:
+        timeline: Timeline name or unique id; empty = the current timeline.
+    """
     _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No timeline is currently active."
-    info = {
-        "name": tl.GetName(),
-        "unique_id": tl.GetUniqueId(),
-        "start_frame": tl.GetStartFrame(),
-        "end_frame": tl.GetEndFrame(),
-    }
-    try:
-        info["start_timecode"] = tl.GetStartTimecode()
-    except (AttributeError, TypeError):
-        pass
-    for tt in ("video", "audio", "subtitle"):
-        try:
-            info[f"{tt}_tracks"] = tl.GetTrackCount(tt) or 0
-        except (AttributeError, TypeError):
-            pass
+    reads = (
+        "GetName",
+        "GetUniqueId",
+        "GetStartFrame",
+        "GetEndFrame",
+        "GetStartTimecode",
+        "GetTrackCount",
+        "GetSettings",
+    )
+    with _timeline_scope(project, timeline, reads) as tl:
+        start, end = tl.GetStartFrame(), tl.GetEndFrame()
+        info = {
+            "name": tl.GetName(),
+            "unique_id": tl.GetUniqueId(),
+            "start_frame": start,
+            "end_frame": end,
+            "duration_frames": None if start is None or end is None else end - start,
+            "frame_rate": addressing.timeline_frame_rate(tl),
+            "note": "end_frame is exclusive; duration_frames = end_frame - start_frame",
+        }
+        with contextlib.suppress(AttributeError, TypeError):
+            info["start_timecode"] = tl.GetStartTimecode()
+        for tt in ("video", "audio", "subtitle"):
+            with contextlib.suppress(AttributeError, TypeError):
+                info[f"{tt}_tracks"] = tl.GetTrackCount(tt) or 0
     return json.dumps(info, indent=2)
 
 
+def _unused_name(project, name: str, if_exists: str, allow_reuse: bool):
+    """``(final_name, existing_timeline_or_None)`` for the ``if_exists`` policy."""
+    if if_exists not in ("fail", "version", "reuse"):
+        raise InvalidAddress("if_exists must be 'fail', 'version' or 'reuse'")
+    if if_exists == "reuse" and not allow_reuse:
+        raise InvalidAddress("if_exists='reuse' is only available on cutmaster_create_timeline")
+    same = [t for t in addressing.list_timelines(project) if t.GetName() == name]
+    if not same:
+        return name, None
+    if if_exists == "reuse":
+        if len(same) > 1:
+            ids = [t.GetUniqueId() for t in same]
+            raise AmbiguousAddress(
+                f"timeline name {name!r} matches {len(same)} timelines (ids: {ids})",
+                candidates=ids,
+            )
+        return name, same[0]
+    if if_exists == "version":
+        return _next_version_name(name, _existing_names(project)), None
+    raise InvalidAddress(
+        f"a timeline named {name!r} already exists; pass if_exists='version' for the next "
+        "free _vNN name, or choose another name"
+    )
+
+
 @mcp.tool
 @safe_resolve_call
-def cutmaster_create_timeline(name: str) -> str:
+def cutmaster_create_timeline(
+    name: str,
+    start_timecode: str = "",
+    if_exists: str = "fail",
+    make_current: bool = False,
+) -> str:
     """Create a new empty timeline.
+
+    ``CreateEmptyTimeline`` returns ``None`` for an empty name, a name already in
+    use, or invalid characters, and says nothing more; this tool checks the name
+    first.  The caller's current timeline is restored unless ``make_current``.
 
     Args:
         name: Name for the new timeline.
+        start_timecode: Optional start timecode, e.g. '01:00:00:00'.
+        if_exists: 'fail' (refuse an existing name), 'version' (use the next free
+            ``<name>_vNN``) or 'reuse' (return the existing timeline's id).
+        make_current: Leave the new timeline current.
     """
-    _, _, mp = _boilerplate()
-    tl = mp.CreateEmptyTimeline(name)
-    return f"Timeline '{name}' created." if tl else f"Failed to create timeline '{name}'."
+    _, project, mp = _boilerplate()
+    final, existing = _unused_name(project, name, if_exists, allow_reuse=True)
+    if existing is not None:
+        return json.dumps(
+            {"name": final, "unique_id": existing.GetUniqueId(), "created": False, "reused": True},
+            indent=2,
+        )
+    guard = contextlib.nullcontext() if make_current else context.restoring_timeline(project)
+    with guard:
+        tl = mp.CreateEmptyTimeline(final, start_timecode) if start_timecode else None
+        if not start_timecode:
+            tl = mp.CreateEmptyTimeline(final)
+        if not tl:
+            raise WriteNotApplied(
+                f"Resolve did not create timeline {final!r}. CreateEmptyTimeline returns None for "
+                "an empty name, a name already used, or invalid characters"
+            )
+        new_id = tl.GetUniqueId()
+        if new_id not in [t.GetUniqueId() for t in addressing.list_timelines(project)]:
+            raise WriteNotApplied(f"timeline {final!r} is not in the project after creation")
+        if make_current:
+            readback.set_current_timeline_checked(project, tl)
+    return json.dumps(
+        {"name": final, "unique_id": new_id, "created": True, "is_current": make_current},
+        indent=2,
+    )
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_create_timeline_from_clips(name: str, clip_names: list[str]) -> str:
+def cutmaster_create_timeline_from_clips(
+    name: str,
+    clip_names: list[str],
+    if_exists: str = "fail",
+    make_current: bool = False,
+) -> str:
     """Create a timeline populated with the specified clips.
+
+    Every name (or clip id or file path) must resolve to exactly one clip, or
+    nothing is created.  ``CreateTimelineFromClips`` takes no track or media-type
+    field: clips land where Resolve puts them.  The media pool's current bin is set
+    to the clips' bin for the call and restored.  Ordinary clips are checked by pool
+    id after creation.  The caller's current timeline is restored unless
+    ``make_current``.
 
     Args:
         name: Timeline name.
-        clip_names: List of clip names from the media pool.
+        clip_names: Clip names, ids or file paths from the media pool (one bin).
+        if_exists: 'fail' or 'version' (the next free ``<name>_vNN``).
+        make_current: Leave the new timeline current.
     """
-    _, _, mp = _boilerplate()
-    clips = [c for n in clip_names if (c := _find_clip_by_name(mp, n))]
-    if not clips:
-        return "No matching clips found in the media pool."
-    tl = mp.CreateTimelineFromClips(name, clips)
-    return (
-        f"Timeline '{name}' created with {len(clips)} clip(s)."
-        if tl
-        else "Failed to create timeline."
+    resolve, project, mp = _boilerplate()
+    final, _ = _unused_name(project, name, if_exists, allow_reuse=False)
+    clips = addressing.resolve_clips(mp, clip_names)
+    folder = _find_folder_for(mp, clips)
+    warnings: list[str] = []
+    rows = clipinfo.validate_clip_infos(
+        None,
+        [{"mediaPoolItem": c} for c in clips],
+        kind="create",
+        build=_build_of(resolve),
+        media_pool=None,
+        warnings=warnings,
+    )
+    warnings = [w for w in warnings if "current media-pool folder not checked" not in w]
+    guard = contextlib.nullcontext() if make_current else context.restoring_timeline(project)
+    with guard, context.restoring_folder(mp):
+        _set_folder_checked(mp, folder)
+        tl = compat.create_timeline_from_clips(mp, final, rows)
+        if not tl:
+            raise WriteNotApplied(f"Resolve did not create timeline {final!r} from the clips")
+        new_id = tl.GetUniqueId()
+        if new_id not in [t.GetUniqueId() for t in addressing.list_timelines(project)]:
+            raise WriteNotApplied(f"timeline {final!r} is not in the project after creation")
+        placed = {
+            pool.GetUniqueId()
+            for kind in ("video", "audio")
+            for i in range(1, int(tl.GetTrackCount(kind) or 0) + 1)
+            for it in (tl.GetItemListInTrack(kind, i) or [])
+            if (pool := it.GetMediaPoolItem())
+        }
+        missing = [c.GetName() for c in clips if c.GetUniqueId() not in placed]
+        items = _count_items(tl)
+        if items == 0:
+            raise WriteNotApplied(f"timeline {final!r} was created but holds no items")
+        if missing:
+            warnings.append(
+                f"{len(missing)} clip(s) not found by pool id on the new timeline: {missing}"
+            )
+        if make_current:
+            readback.set_current_timeline_checked(project, tl)
+    return json.dumps(
+        {
+            "name": final,
+            "unique_id": new_id,
+            "clips_requested": len(clips),
+            "items": items,
+            "warnings": warnings,
+        },
+        indent=2,
     )
 
 
 @mcp.tool
 @safe_resolve_call
 def cutmaster_set_current_timeline(name: str) -> str:
-    """Switch to a timeline by name.
+    """Switch to a timeline by name or unique id and prove the switch took.
+
+    ``SetCurrentTimeline`` can answer True and stay put, so the current timeline's
+    id is read back.  An ambiguous name is an error listing the candidate ids.
 
     Args:
-        name: Timeline name.
+        name: Timeline name or unique id.
     """
     _, project, _ = _boilerplate()
-    count = project.GetTimelineCount() or 0
-    for i in range(1, count + 1):
-        tl = project.GetTimelineByIndex(i)
-        if tl and tl.GetName() == name:
-            result = project.SetCurrentTimeline(tl)
-            return f"Switched to timeline '{name}'." if result else "Failed to switch."
-    return f"Timeline '{name}' not found."
+    tl = addressing.resolve_timeline(project, name)
+    readback.set_current_timeline_checked(project, tl)
+    actual = _current_id(project)
+    return json.dumps(
+        {
+            "requested": name,
+            "name": tl.GetName(),
+            "actual": actual,
+            "verified": actual == tl.GetUniqueId(),
+        },
+        indent=2,
+    )
 
 
 @mcp.tool
 @safe_resolve_call
 def cutmaster_delete_timelines(names: list[str]) -> str:
-    """Delete timelines by name.
+    """Delete timelines by name or unique id.
+
+    Every entry must resolve to exactly one timeline or nothing is deleted.  The
+    count is read back.  If the current timeline is deleted the result says which
+    timeline Resolve fell back to; otherwise the current timeline is restored.
 
     Args:
-        names: List of timeline names to delete.
+        names: Timeline names or unique ids to delete.
     """
     _, project, mp = _boilerplate()
-    count = project.GetTimelineCount() or 0
-    timelines = []
-    for i in range(1, count + 1):
-        tl = project.GetTimelineByIndex(i)
-        if tl and tl.GetName() in names:
-            timelines.append(tl)
-    if not timelines:
-        return "No matching timelines found."
-    result = mp.DeleteTimelines(timelines)
-    return f"Deleted {len(timelines)} timeline(s)." if result else "Failed to delete timelines."
+    if isinstance(names, str) or not names:
+        raise InvalidAddress("names must be a non-empty list of timeline names or ids")
+    targets, unresolved, ambiguous = [], [], []
+    for ref in names:
+        try:
+            tl = addressing.resolve_timeline(project, ref)
+        except AddressNotFound:
+            unresolved.append(ref)
+            continue
+        except AmbiguousAddress as exc:
+            ambiguous.append({"ref": ref, "candidates": exc.candidates})
+            continue
+        if all(t.GetUniqueId() != tl.GetUniqueId() for t in targets):
+            targets.append(tl)
+    if unresolved or ambiguous:
+        raise AddressNotFound(
+            f"nothing deleted. Not found: {unresolved}; ambiguous (address by id): {ambiguous}",
+            unresolved=unresolved + [a["ref"] for a in ambiguous],
+        )
+    current = project.GetCurrentTimeline()
+    current_id = current.GetUniqueId() if current else None
+    ids = [t.GetUniqueId() for t in targets]
+    before = int(project.GetTimelineCount() or 0)
+    if not mp.DeleteTimelines(targets):
+        raise WriteNotApplied("Resolve returned False from DeleteTimelines; nothing was deleted")
+    after = int(project.GetTimelineCount() or 0)
+    remaining = {t.GetUniqueId() for t in addressing.list_timelines(project)}
+    if before - after != len(targets) or remaining & set(ids):
+        raise WriteNotApplied(
+            f"asked to delete {len(targets)} timeline(s); the project went from {before} to "
+            f"{after} and {sorted(remaining & set(ids))} still exist"
+        )
+    out: dict = {"deleted": len(targets), "ids": ids, "timelines_remaining": after}
+    if current_id in ids:
+        fallback = project.GetCurrentTimeline()
+        out["current_deleted"] = True
+        out["fell_back_to"] = (
+            {"name": fallback.GetName(), "unique_id": fallback.GetUniqueId()} if fallback else None
+        )
+    elif current is not None:
+        now = project.GetCurrentTimeline()
+        if not now or now.GetUniqueId() != current_id:
+            readback.set_current_timeline_checked(project, current)
+        out["current_restored"] = True
+    return json.dumps(out, indent=2)
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_duplicate_timeline(new_name: str = "") -> str:
-    """Duplicate the current timeline.
+def cutmaster_duplicate_timeline(
+    new_name: str = "",
+    make_current: bool = False,
+    timeline: str = "",
+) -> str:
+    """Duplicate a timeline.
+
+    ``DuplicateTimeline`` makes the copy current; this tool puts the caller's
+    timeline and the media pool's current bin back unless ``make_current``.  An
+    existing name is refused (older builds block on a modal dialog for it).
 
     Args:
-        new_name: Name for the duplicate. Uses auto-name if empty.
+        new_name: Name for the duplicate; empty = '<name> copy'.
+        make_current: Leave the duplicate current.
+        timeline: Timeline to duplicate (name or unique id); empty = the current one.
     """
-    _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline to duplicate."
-    dup = tl.DuplicateTimeline(new_name) if new_name else tl.DuplicateTimeline()
-    return f"Timeline duplicated as '{dup.GetName()}'." if dup else "Failed to duplicate timeline."
+    _, project, mp = _boilerplate()
+    guard = contextlib.nullcontext() if make_current else context.restoring_timeline(project)
+    with context.restoring_folder(mp), guard:
+        with _timeline_scope(project, timeline) as tl:
+            names = _existing_names(project)
+            source_name = tl.GetName()
+            wanted = new_name or f"{source_name} copy"
+            if wanted in names:
+                if new_name:
+                    raise InvalidAddress(f"a timeline named {wanted!r} already exists")
+                wanted = _next_version_name(wanted, names)
+            source_items = _count_items(tl)
+            dup = tl.DuplicateTimeline(wanted)
+            if not dup:
+                raise WriteNotApplied(f"Resolve did not duplicate timeline {source_name!r}")
+            dup_id = dup.GetUniqueId()
+            copy_items = _count_items(dup)
+        if dup_id not in [t.GetUniqueId() for t in addressing.list_timelines(project)]:
+            raise WriteNotApplied(f"the duplicate {wanted!r} is not in the project")
+        if make_current:
+            readback.set_current_timeline_checked(project, dup)
+    out = {
+        "name": dup.GetName(),
+        "unique_id": dup_id,
+        "source_items": source_items,
+        "copy_items": copy_items,
+        "is_current": make_current,
+    }
+    if source_items != copy_items:
+        out["warnings"] = ["the duplicate's item count differs from the source"]
+    return json.dumps(out, indent=2)
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_set_timeline_name(name: str) -> str:
-    """Rename the current timeline.
+def cutmaster_set_timeline_name(name: str, timeline: str = "") -> str:
+    """Rename a timeline (the current one unless ``timeline`` names another).
+
+    Resolve accepts only a unique name.  Some builds refuse to rename the active
+    timeline: the tool then switches to another timeline, renames, and switches
+    back.  The new name is read back.
 
     Args:
         name: New name for the timeline.
+        timeline: Timeline to rename (name or unique id); empty = the current one.
     """
     _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    result = tl.SetName(name)
-    return f"Timeline renamed to '{name}'." if result else "Failed to rename timeline."
+    with _timeline_scope(project, timeline) as tl:
+        target_id = tl.GetUniqueId()
+        if name in _existing_names(project):
+            raise InvalidAddress(f"a timeline named {name!r} already exists; names must be unique")
+        tl.SetName(name)
+        if tl.GetName() != name and _current_id(project) == target_id:
+            others = [t for t in addressing.list_timelines(project) if t.GetUniqueId() != target_id]
+            if not others:
+                raise WriteNotApplied(
+                    "Resolve refused to rename the active timeline and there is no other "
+                    "timeline to switch to first"
+                )
+            with context.restoring_timeline(project, others[0]):
+                tl.SetName(name)
+        actual = tl.GetName()
+    if actual != name:
+        raise WriteNotApplied(f"SetName did not take: the timeline is still called {actual!r}")
+    return json.dumps({"unique_id": target_id, "name": actual, "verified": True}, indent=2)
 
 
 # ---------------------------------------------------------------------------
 # Tracks
 # ---------------------------------------------------------------------------
 
+_AUDIO_SUBTYPE = re.compile(r"^(mono|stereo|5\.1(film)?|7\.1(film)?|adaptive\d{1,2})$")
+
+
+def _require_track(tl, track_type: str, track_index: int) -> int:
+    """Validate the type and ``1 <= index <= GetTrackCount``; return the count."""
+    _check_track_type(track_type)
+    if isinstance(track_index, bool) or not isinstance(track_index, int):
+        raise InvalidAddress(f"track_index must be a whole number, got {track_index!r}")
+    count = int(tl.GetTrackCount(track_type) or 0)
+    if track_index < 1 or track_index > count:
+        raise AddressNotFound(
+            f"{track_type} track {track_index} does not exist (1..{count}; indexes are 1-based)",
+            unresolved=[(track_type, track_index)],
+        )
+    return count
+
+
+def _track_signature(tl) -> list[tuple[str, tuple]]:
+    sig = []
+    for kind in ("video", "audio", "subtitle"):
+        for i in range(1, int(tl.GetTrackCount(kind) or 0) + 1):
+            ids = tuple(it.GetUniqueId() for it in (tl.GetItemListInTrack(kind, i) or []))
+            sig.append((kind, ids))
+    return sig
+
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_get_track_count(track_type: str = "video") -> str:
+def cutmaster_get_track_count(track_type: str = "video", timeline: str = "") -> str:
     """Get the number of tracks of a given type.
 
     Args:
         track_type: 'video', 'audio', or 'subtitle'.
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
-    if track_type not in TRACK_TYPES:
-        return f"Invalid track type. Valid: {', '.join(sorted(TRACK_TYPES))}"
+    _check_track_type(track_type)
     _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    count = tl.GetTrackCount(track_type) or 0
+    with _timeline_scope(project, timeline, ("GetTrackCount",)) as tl:
+        count = tl.GetTrackCount(track_type) or 0
     return f"{count} {track_type} track(s)."
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_add_track(track_type: str, sub_type: str = "") -> str:
-    """Add a track to the current timeline.
+def cutmaster_add_track(
+    track_type: str,
+    sub_type: str = "",
+    index: int | None = None,
+    timeline: str = "",
+) -> str:
+    """Add a track to a timeline (at most 32 per type).
+
+    Audio levels: A1 plays at source level, mono strips added as A2 to A16 play 3 dB
+    down per channel, and an audio track cloned offline without a Fairlight strip
+    renders silent.
+
+    ``index`` places the new track.  Blackmagic documents only the ``sub_type`` form
+    of ``AddTrack``; the placing form is undocumented, so the tool checks that the
+    track landed where asked and returns an error for ``index`` when it did not (it
+    never silently appends).
 
     Args:
         track_type: 'video', 'audio', or 'subtitle'.
-        sub_type: Optional sub-type (e.g. 'mono', 'stereo', '5.1' for audio).
+        sub_type: Audio only: 'mono', 'stereo', '5.1', '5.1film', '7.1', '7.1film',
+            'adaptive1'..'adaptive24'.
+        index: 1-based position for the new track; empty = append.
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
-    if track_type not in TRACK_TYPES:
-        return f"Invalid track type. Valid: {', '.join(sorted(TRACK_TYPES))}"
+    _check_track_type(track_type)
+    if sub_type:
+        if track_type != "audio":
+            raise InvalidAddress("sub_type applies to audio tracks only")
+        if not _AUDIO_SUBTYPE.match(sub_type):
+            raise InvalidAddress(
+                f"Invalid audio sub_type {sub_type!r}. Valid: mono, stereo, 5.1, 5.1film, 7.1, "
+                "7.1film, adaptive1..adaptive24"
+            )
     _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    result = tl.AddTrack(track_type, sub_type) if sub_type else tl.AddTrack(track_type)
-    return f"Added {track_type} track." if result else "Failed to add track."
+    with _timeline_scope(project, timeline) as tl:
+        before = int(tl.GetTrackCount(track_type) or 0)
+        if before >= MAX_TRACKS:
+            raise InvalidAddress(f"{track_type} already has {before} tracks (limit {MAX_TRACKS})")
+        if index is not None and (index < 1 or index > before + 1):
+            raise InvalidAddress(f"index must be between 1 and {before + 1}")
+        sig_before = _track_signature(tl)
+        if index is None:
+            ok = tl.AddTrack(track_type, sub_type) if sub_type else tl.AddTrack(track_type)
+        else:
+            opts: dict = {"index": index}
+            if sub_type:
+                opts["audioType"] = sub_type
+            ok = tl.AddTrack(track_type, opts)
+        after = int(tl.GetTrackCount(track_type) or 0)
+        if not ok or after != before + 1:
+            raise WriteNotApplied(
+                f"AddTrack returned {ok!r}; {track_type} tracks went from {before} to {after}"
+                + (" (the 'index' form is undocumented and may be unsupported)" if index else "")
+            )
+        landed = None
+        note = None
+        if index is not None:
+            expected = list(sig_before)
+            kind_positions = [i for i, (k, _) in enumerate(expected) if k == track_type]
+            insert_at = (
+                kind_positions[index - 1]
+                if index - 1 < len(kind_positions)
+                else (kind_positions[-1] + 1 if kind_positions else len(expected))
+            )
+            appended = list(expected)
+            end_at = kind_positions[-1] + 1 if kind_positions else len(expected)
+            expected.insert(insert_at, (track_type, ()))
+            appended.insert(end_at, (track_type, ()))
+            if expected == appended:
+                # Every track from index on is empty: a placed track and an appended one look
+                # the same, so the placement cannot be proved from the tracks.
+                landed = None
+                note = (
+                    f"could not prove the track landed at index {index}: the tracks after it are "
+                    "empty, so an appended track looks identical"
+                )
+            else:
+                landed = _track_signature(tl) == expected
+                if not landed:
+                    raise WriteNotApplied(
+                        f"the new {track_type} track was added but not at index {index}: the "
+                        "placing form of AddTrack is not supported on this build (the track "
+                        "was appended)"
+                    )
+    out = {"track_type": track_type, "tracks_before": before, "tracks_after": after}
+    if index is not None:
+        out["index"] = index
+        out["placement_checked"] = landed
+        if note:
+            out["warnings"] = [note]
+    return json.dumps(out, indent=2)
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_delete_track(track_type: str, track_index: int) -> str:
-    """Delete a track from the current timeline.
+def cutmaster_delete_track(
+    track_type: str, track_index: int, force: bool = False, timeline: str = ""
+) -> str:
+    """Delete a track from a timeline.
+
+    A track that holds items is refused unless ``force`` is set.
 
     Args:
         track_type: 'video', 'audio', or 'subtitle'.
         track_index: 1-based track index.
+        force: Delete even when the track holds items.
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
-    if track_type not in TRACK_TYPES:
-        return f"Invalid track type. Valid: {', '.join(sorted(TRACK_TYPES))}"
     _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    result = tl.DeleteTrack(track_type, track_index)
-    return f"Deleted {track_type} track {track_index}." if result else "Failed to delete track."
+    with _timeline_scope(project, timeline) as tl:
+        before = _require_track(tl, track_type, track_index)
+        items = tl.GetItemListInTrack(track_type, track_index) or []
+        if items and not force:
+            raise InvalidAddress(
+                f"{track_type} track {track_index} holds {len(items)} item(s); pass force=True "
+                "to delete it anyway"
+            )
+        ok = tl.DeleteTrack(track_type, track_index)
+        after = int(tl.GetTrackCount(track_type) or 0)
+        if not ok or after != before - 1:
+            raise WriteNotApplied(
+                f"DeleteTrack returned {ok!r}; {track_type} tracks went from {before} to {after}"
+            )
+    return json.dumps(
+        {
+            "deleted": f"{track_type} {track_index}",
+            "items_deleted": len(items),
+            "tracks_after": after,
+        }
+    )
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_get_track_name(track_type: str, track_index: int) -> str:
+def cutmaster_get_track_name(track_type: str, track_index: int, timeline: str = "") -> str:
     """Get the name of a track.
 
     Args:
         track_type: 'video', 'audio', or 'subtitle'.
         track_index: 1-based track index.
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
     _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    name = tl.GetTrackName(track_type, track_index)
+    with _timeline_scope(project, timeline, ("GetTrackName", "GetTrackCount")) as tl:
+        _require_track(tl, track_type, track_index)
+        name = tl.GetTrackName(track_type, track_index)
     return f"{track_type} track {track_index}: '{name}'"
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_set_track_name(track_type: str, track_index: int, name: str) -> str:
-    """Rename a track.
+def cutmaster_set_track_name(
+    track_type: str, track_index: int, name: str, timeline: str = ""
+) -> str:
+    """Rename a track and read the name back.
 
     Args:
         track_type: 'video', 'audio', or 'subtitle'.
         track_index: 1-based track index.
         name: New track name.
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
     _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    result = tl.SetTrackName(track_type, track_index, name)
-    return f"Track renamed to '{name}'." if result else "Failed to rename track."
+    with _timeline_scope(project, timeline) as tl:
+        _require_track(tl, track_type, track_index)
+        res = readback.verify_by_readback(
+            lambda: tl.SetTrackName(track_type, track_index, name),
+            lambda: tl.GetTrackName(track_type, track_index),
+            name,
+        )
+    if res["verified"] is not True:
+        raise WriteNotApplied(
+            f"SetTrackName returned {res['write_result']!r} but the track reads {res['readback']!r}"
+        )
+    return json.dumps({"track": f"{track_type} {track_index}", "name": name, "verified": True})
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_set_track_enabled(track_type: str, track_index: int, enabled: bool) -> str:
-    """Enable or disable a track.
+def cutmaster_set_track_enabled(
+    track_type: str, track_index: int, enabled: bool, timeline: str = ""
+) -> str:
+    """Enable or disable a track and read the state back.
 
     Args:
         track_type: 'video', 'audio', or 'subtitle'.
         track_index: 1-based track index.
         enabled: True to enable, False to disable.
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
     _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    result = tl.SetTrackEnable(track_type, track_index, enabled)
-    state = "enabled" if enabled else "disabled"
-    return f"Track {track_type} {track_index} {state}." if result else f"Failed to {state} track."
+    with _timeline_scope(project, timeline) as tl:
+        _require_track(tl, track_type, track_index)
+        res = readback.verify_by_readback(
+            lambda: tl.SetTrackEnable(track_type, track_index, enabled),
+            lambda: tl.GetIsTrackEnabled(track_type, track_index),
+            bool(enabled),
+            compare=lambda e, a: bool(a) == e,
+        )
+    if res["verified"] is not True:
+        raise WriteNotApplied(
+            f"SetTrackEnable returned {res['write_result']!r} but the track reads "
+            f"enabled={res['readback']!r}"
+        )
+    return json.dumps(
+        {"track": f"{track_type} {track_index}", "enabled": bool(enabled), "verified": True}
+    )
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_set_track_lock(track_type: str, track_index: int, locked: bool) -> str:
-    """Lock or unlock a track.
+def cutmaster_set_track_lock(
+    track_type: str, track_index: int, locked: bool, timeline: str = ""
+) -> str:
+    """Lock or unlock a track and read the state back.
 
     Args:
         track_type: 'video', 'audio', or 'subtitle'.
         track_index: 1-based track index.
         locked: True to lock, False to unlock.
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
     _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    result = tl.SetTrackLock(track_type, track_index, locked)
-    state = "locked" if locked else "unlocked"
-    return f"Track {track_type} {track_index} {state}." if result else f"Failed to {state} track."
+    with _timeline_scope(project, timeline) as tl:
+        _require_track(tl, track_type, track_index)
+        res = readback.verify_by_readback(
+            lambda: tl.SetTrackLock(track_type, track_index, locked),
+            lambda: tl.GetIsTrackLocked(track_type, track_index),
+            bool(locked),
+            compare=lambda e, a: bool(a) == e,
+        )
+    if res["verified"] is not True:
+        raise WriteNotApplied(
+            f"SetTrackLock returned {res['write_result']!r} but the track reads "
+            f"locked={res['readback']!r}"
+        )
+    return json.dumps(
+        {"track": f"{track_type} {track_index}", "locked": bool(locked), "verified": True}
+    )
 
 
 # ---------------------------------------------------------------------------
-# Timeline import / export
+# Timeline export
 # ---------------------------------------------------------------------------
+
+_EXPORT_SIMPLE = {
+    "DRT": "EXPORT_DRT",
+    "FCP7XML": "EXPORT_FCP_7_XML",
+    "OTIO": "EXPORT_OTIO",
+    "CSV": "EXPORT_TEXT_CSV",
+    "TAB": "EXPORT_TEXT_TAB",
+    "ALE": "EXPORT_ALE",
+    "ALE_CDL": "EXPORT_ALE_CDL",
+    "DOLBY_VISION_2_9": "EXPORT_DOLBY_VISION_VER_2_9",
+    "DOLBY_VISION_4_0": "EXPORT_DOLBY_VISION_VER_4_0",
+    "DOLBY_VISION_5_1": "EXPORT_DOLBY_VISION_VER_5_1",
+}
+_EXPORT_AAF = {"NEW": "EXPORT_AAF_NEW", "EXISTING": "EXPORT_AAF_EXISTING"}
+_EXPORT_EDL = {
+    "NONE": "EXPORT_NONE",
+    "CDL": "EXPORT_CDL",
+    "SDL": "EXPORT_SDL",
+    "MISSING_CLIPS": "EXPORT_MISSING_CLIPS",
+}
+_EXPORT_FCPXML = {
+    "1.8": "EXPORT_FCPXML_1_8",
+    "1.9": "EXPORT_FCPXML_1_9",
+    "1.10": "EXPORT_FCPXML_1_10",
+}
+_EXPORT_HDR = {"A": "EXPORT_HDR_10_PROFILE_A", "B": "EXPORT_HDR_10_PROFILE_B"}
+_EXPORT_ALIASES = {"FCP_7_XML": "FCP7XML", "FCP7": "FCP7XML", "TEXT_CSV": "CSV", "TEXT_TAB": "TAB"}
+
+_EXPORT_WARNINGS = {
+    "OTIO": ["OTIO drops timeline markers", "OTIO source frames are timecode-absolute"],
+    "DRT": ["DRT drops item markers"],
+    "EDL": [
+        "EDL is video-only; the reel is AX and names are in '* FROM CLIP NAME' comments",
+    ],
+    "AAF": ["AAF writes one slot per audio channel with identical legs"],
+    "FCP7XML": [
+        "FCP7 XML flattens a compound clip to one media-less clipitem",
+        "FCP7 XML source frames are timecode-absolute (86400 = 01:00:00:00 at 24 fps)",
+    ],
+}
+
+EXPORT_KINDS = (
+    "AAF",
+    "DRT",
+    "EDL",
+    "FCP7XML",
+    "FCPXML",
+    "OTIO",
+    "CSV",
+    "TAB",
+    "ALE",
+    "ALE_CDL",
+    "HDR10",
+    "DOLBY_VISION_2_9",
+    "DOLBY_VISION_4_0",
+    "DOLBY_VISION_5_1",
+)
+
+
+def _constant(resolve, name: str):
+    """A Resolve constant, tested with ``is None`` (``EXPORT_AAF`` is 0.0)."""
+    value = getattr(resolve, name, None)
+    if value is None:
+        raise ResolveVersionTooOld(
+            f"Resolve constant {name} is not exposed on this build "
+            "(constants register after a timeline has been fetched)"
+        )
+    return value
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[\s\-.]+", "_", str(text).strip().upper())
+
+
+def _export_spec(resolve, tl, kind: str, subtype: str = "") -> dict:
+    """The one place export constants are chosen (L3-R-001).
+
+    Returns ``{type, subtype, kind, subtype_name, warnings}``.  ``tl`` is required
+    so the constants have been registered (they load after a timeline is fetched);
+    they are read at call time and tested with ``is None``, never by truthiness.
+    ``Timeline.Export`` takes all three arguments; the subtype is ``EXPORT_NONE``
+    except for AAF (``new`` or ``existing``) and EDL (``none``, ``cdl``, ``sdl`` or
+    ``missing_clips``), where Resolve requires it.
+    """
+    if tl is None:
+        raise InvalidAddress("no timeline to export")
+    canonical = _norm(kind)
+    canonical = _EXPORT_ALIASES.get(canonical, canonical)
+    sub = _norm(subtype) if subtype else ""
+    subtype_name = ""
+    type_name: str
+    sub_name = "EXPORT_NONE"
+    if canonical == "AAF":
+        subtype_name = sub or "NEW"
+        if subtype_name not in _EXPORT_AAF:
+            raise InvalidAddress(f"AAF subtype must be one of {sorted(_EXPORT_AAF)}")
+        type_name, sub_name = "EXPORT_AAF", _EXPORT_AAF[subtype_name]
+    elif canonical == "EDL":
+        subtype_name = sub or "NONE"
+        if subtype_name not in _EXPORT_EDL:
+            raise InvalidAddress(f"EDL subtype must be one of {sorted(_EXPORT_EDL)}")
+        type_name, sub_name = "EXPORT_EDL", _EXPORT_EDL[subtype_name]
+    elif canonical == "FCPXML":
+        version = subtype.strip().lower().lstrip("v").replace("_", ".") if subtype else "1.10"
+        if version not in _EXPORT_FCPXML:
+            raise InvalidAddress(
+                f"FCPXML version must be one of {sorted(_EXPORT_FCPXML)} "
+                "(1.3 to 1.7 are unsupported since 18.1)"
+            )
+        subtype_name = version
+        type_name = _EXPORT_FCPXML[version]
+    elif canonical in ("HDR10", "HDR10_A", "HDR10_B"):
+        profile = sub or (canonical[-1] if canonical != "HDR10" else "A")
+        profile = profile.replace("PROFILE_", "")
+        if profile not in _EXPORT_HDR:
+            raise InvalidAddress("HDR10 profile must be A or B")
+        canonical, subtype_name = "HDR10", profile
+        type_name = _EXPORT_HDR[profile]
+    elif canonical in _EXPORT_SIMPLE:
+        type_name = _EXPORT_SIMPLE[canonical]
+    else:
+        raise InvalidAddress(f"Invalid export type {kind!r}. Valid: {', '.join(EXPORT_KINDS)}")
+    return {
+        "type": _constant(resolve, type_name),
+        "subtype": _constant(resolve, sub_name),
+        "kind": canonical,
+        "subtype_name": subtype_name,
+        "warnings": list(_EXPORT_WARNINGS.get(canonical, [])),
+    }
+
+
+def _safe_output_path(path: str) -> tuple[str, str | None]:
+    """Redirect temp folders Resolve cannot write to, then confine the path."""
+    full = os.path.abspath(os.path.expanduser(path))
+    directory, base = os.path.split(full)
+    safe_dir, note = resolve_safe_dir_ex(directory)
+    if note:
+        full = os.path.join(safe_dir, base)
+    try:
+        full = _paths.confine_output_path(full)
+    except _paths.OutputPathRefused as exc:
+        raise OutputPathRefused(str(exc)) from exc
+    return full, note
+
+
+def _exported_size(path: str) -> tuple[str | None, int]:
+    """``(path_found, bytes)`` for a file, or an ``Info.fcpxml`` inside a bundle."""
+    candidates = [path]
+    if path.lower().endswith(".fcpxml"):
+        candidates.append(path + "d")
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate, os.path.getsize(candidate)
+        if os.path.isdir(candidate):
+            info = os.path.join(candidate, "Info.fcpxml")
+            if os.path.isfile(info):
+                return candidate, os.path.getsize(info)
+    return None, 0
+
+
+def _export_timeline_file(resolve, project, tl, path: str, kind: str, subtype: str = "") -> dict:
+    """Save, export ``tl`` and check the file exists and is not empty."""
+    spec = _export_spec(resolve, tl, kind, subtype)
+    final, note = _safe_output_path(path)
+    os.makedirs(os.path.dirname(final) or ".", exist_ok=True)
+    warnings = list(spec["warnings"])
+    if note:
+        warnings.append(note)
+    pm = resolve.GetProjectManager()
+    saved = readback.save_project_if_safe(pm, project) if pm else {"saved": False}
+    if saved.get("skipped"):
+        warnings.append(f"project not saved before export ({saved['skipped']})")
+    if not tl.Export(final, spec["type"], spec["subtype"]):
+        raise WriteNotApplied(
+            f"Timeline.Export returned False for {spec['kind']} at {final} "
+            "(check the folder is writable and the project is saved)"
+        )
+    found, size = _exported_size(final)
+    if not found or size <= 0:
+        raise WriteNotApplied(f"export reported success but no non-empty file exists at {final}")
+    return {
+        "path": found,
+        "bytes": size,
+        "type": spec["kind"],
+        "subtype": spec["subtype_name"],
+        "warnings": warnings,
+    }
 
 
 @mcp.tool
@@ -304,57 +1018,80 @@ def cutmaster_export_timeline(
     path: str,
     export_type: str = "FCPXML",
     export_subtype: str = "",
+    timeline: str = "",
 ) -> str:
-    """Export the current timeline to a file.
+    """Export a timeline to a file and verify the file.
+
+    The project is saved first (Resolve exports the saved state).  The result is
+    ``{path, bytes, type, subtype, warnings}``; warnings list what the format drops
+    (OTIO drops timeline markers, DRT drops item markers, EDL is video-only, ...).
 
     Args:
-        path: Output file path.
-        export_type: Format — AAF, DRT, EDL, FCP7XML, FCPXML, CSV, TAB, OTIO.
-        export_subtype: Optional subtype (e.g. FCPXML version).
+        path: Output file path (temp folders Resolve cannot write to are redirected).
+        export_type: AAF, DRT, EDL, FCP7XML, FCPXML, OTIO, CSV, TAB, ALE, ALE_CDL, HDR10,
+            DOLBY_VISION_2_9, DOLBY_VISION_4_0 or DOLBY_VISION_5_1.
+        export_subtype: AAF: 'new' or 'existing'. EDL: 'none', 'cdl', 'sdl' or
+            'missing_clips'. FCPXML: '1.8', '1.9' or '1.10' (default). HDR10: 'A' or 'B'.
+            Ignored by every other type.
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
-    _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    type_val = EXPORT_TYPES.get(export_type.upper())
-    if type_val is None:
-        return f"Invalid export type '{export_type}'. Valid: {', '.join(EXPORT_TYPES.keys())}"
-    if export_subtype:
-        result = tl.Export(path, type_val, export_subtype)
-    else:
-        result = tl.Export(path, type_val)
-    return f"Timeline exported to {path} as {export_type}." if result else "Failed to export."
+    resolve, project, _ = _boilerplate()
+    with _timeline_scope(project, timeline) as tl:
+        result = _export_timeline_file(resolve, project, tl, path, export_type, export_subtype)
+    return json.dumps(result, indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Timeline import / append
+# ---------------------------------------------------------------------------
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_import_timeline(path: str) -> str:
-    """Import a timeline from a file (AAF, EDL, XML, FCPXML, OTIO).
+def cutmaster_import_timeline(path: str, make_current: bool = False) -> str:
+    """Import a timeline from a file (AAF, EDL, XML, FCPXML, DRT, OTIO).
+
+    Same as ``cutmaster_import_timeline_file`` without options; the caller's
+    timeline is restored unless ``make_current``.
 
     Args:
         path: Path to the timeline file.
+        make_current: Leave the imported timeline current.
     """
-    _, _, mp = _boilerplate()
-    timelines = mp.ImportTimelineFromFile(path)
-    if timelines:
-        names = [tl.GetName() for tl in timelines if tl]
-        return f"Imported {len(timelines)} timeline(s): {', '.join(names)}"
-    return f"Failed to import timeline from {path}."
+    from .interchange import _import_timeline  # lazy: interchange imports this module
+
+    resolve, project, mp = _boilerplate()
+    return json.dumps(
+        _import_timeline(resolve, project, mp, path, make_current=make_current), indent=2
+    )
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_append_clips_to_timeline(clip_names: list[str]) -> str:
-    """Append clips from the media pool to the end of the current timeline.
+def cutmaster_append_clips_to_timeline(clip_names: list[str], timeline: str = "") -> str:
+    """Append clips from the media pool to the end of a timeline.
+
+    Every name must resolve to one clip or nothing is appended.  A Subtitle pool
+    item is refused (appending one aborts Resolve 21+).  The result is proved from
+    the track item counts after saving, not from Resolve's return value.
 
     Args:
-        clip_names: List of clip names to append.
+        clip_names: Clip names, ids or file paths to append.
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
-    _, _, mp = _boilerplate()
-    clips = [c for n in clip_names if (c := _find_clip_by_name(mp, n))]
-    if not clips:
-        return "No matching clips found."
-    items = mp.AppendToTimeline(clips)
-    if items:
-        return f"Appended {len(items)} clip(s) to the timeline."
-    return "Failed to append clips."
+    resolve, project, mp = _boilerplate()
+    clips = addressing.resolve_clips(mp, clip_names)
+    warnings: list[str] = []
+    with context.restoring_timeline(project, timeline or None) as tl:
+        if tl is None:
+            raise TimelineNotFound("No current timeline.")
+        rows = clipinfo.validate_clip_infos(
+            tl,
+            [{"mediaPoolItem": c} for c in clips],
+            kind="append",
+            build=_build_of(resolve),
+            warnings=warnings,
+        )
+        result = _append_and_verify(resolve, project, mp, tl, rows, warnings)
+    result["warnings"] = warnings
+    return json.dumps(result, indent=2)

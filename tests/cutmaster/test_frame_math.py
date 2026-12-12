@@ -66,3 +66,107 @@ def test_missing_fps_raises():
 
     with pytest.raises(ValueError, match="timelineFrameRate"):
         seconds_to_frame(NoFps(), 1.0)
+
+
+# --- L8-R-027: unreadable start frame raises, canonical settings read --------
+
+
+def test_unreadable_start_frame_raises_instead_of_zero():
+    from cutmaster_ai.cutmaster.media.frame_math import _timeline_start_frame
+
+    class Bad(FakeTimeline):
+        def GetStartFrame(self):
+            return None
+
+    with pytest.raises(ValueError, match="start frame"):
+        _timeline_start_frame(Bad(24.0))
+
+
+def test_frame_rate_prefers_get_settings():
+    from cutmaster_ai.cutmaster.media.frame_math import _timeline_fps
+
+    class Canonical:
+        def GetSettings(self):
+            return {"timelineFrameRate": "29.97"}
+
+    assert _timeline_fps(Canonical()) == 29.97
+
+
+def test_tools_raise_when_there_is_no_current_timeline(monkeypatch):
+    """The body raises ``TimelineNotFound``; ``safe_resolve_call`` turns it into the legacy
+    ``Error:`` text by default and into an MCP error with ``CUTMASTER_MCP_ERRORS=1``."""
+    from fastmcp.exceptions import ToolError
+
+    from cutmaster_ai.cutmaster.media import frame_math
+
+    class Project:
+        def GetCurrentTimeline(self):
+            return None
+
+    monkeypatch.setattr(frame_math, "_boilerplate", lambda: (None, Project(), None))
+    assert frame_math.cutmaster_seconds_to_frame(1.0).startswith("Error: No current timeline")
+    monkeypatch.setenv("CUTMASTER_MCP_ERRORS", "1")
+    with pytest.raises(ToolError, match="No current timeline"):
+        frame_math.cutmaster_seconds_to_frame(1.0)
+    with pytest.raises(ToolError, match="No current timeline"):
+        frame_math.cutmaster_frame_to_seconds(10)
+
+
+# --- L8-R-030: pure timecode helpers -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("tc", "fps", "drop", "frames"),
+    [
+        ("01:00:00;00", 29.97, None, 107892),
+        ("01:00:00:00", 29.97, None, 108000),
+        ("00:01:00;02", 29.97, None, 1800),
+        ("00:10:00;00", 29.97, None, 17982),
+        ("01:00:00;00", 59.94, None, 215784),
+        ("01:00:00:00", 24, None, 86400),
+        ("01:00:00;00", 23.976, None, 86400),  # a ';' at a non-drop rate drops nothing
+        ("01:00:00.00", 29.97, None, 107892),  # '.' also means drop-frame
+        ("01:00:00:00", 29.97, True, 107892),  # explicit flag overrides the separator
+        ("01:00:00;00", 29.97, False, 108000),
+    ],
+)
+def test_timecode_to_frames_table(tc, fps, drop, frames):
+    from cutmaster_ai.cutmaster.media.frame_math import timecode_to_frames
+
+    assert timecode_to_frames(tc, fps, drop) == frames
+
+
+@pytest.mark.parametrize("tc", ["00:01:00;00", "00:01:00;01"])
+def test_dropped_labels_raise(tc):
+    from cutmaster_ai.cutmaster.media.frame_math import timecode_to_frames
+
+    with pytest.raises(ValueError):
+        timecode_to_frames(tc, 29.97)
+
+
+def test_not_a_timecode_raises_value_error():
+    from cutmaster_ai.cutmaster.media.frame_math import timecode_to_frames
+
+    with pytest.raises(ValueError):
+        timecode_to_frames("nonsense", 24)
+
+
+@pytest.mark.parametrize(
+    ("fps", "drop"), [(29.97, True), (29.97, False), (59.94, True), (24, False)]
+)
+def test_timecode_round_trips_over_an_hour(fps, drop):
+    from cutmaster_ai.cutmaster.media.frame_math import frames_to_timecode, timecode_to_frames
+
+    base = int(round(fps))
+    for n in range(0, base * 3600 + 5, 7):  # every 7th frame keeps the run fast
+        assert timecode_to_frames(frames_to_timecode(n, fps, drop), fps, drop) == n
+    for n in (1799, 1800, 1801, 17981, 17982, base * 3600):  # minute and ten-minute edges
+        assert timecode_to_frames(frames_to_timecode(n, fps, drop), fps, drop) == n
+
+
+def test_frames_to_timecode_labels():
+    from cutmaster_ai.cutmaster.media.frame_math import frames_to_timecode
+
+    assert frames_to_timecode(107892, 29.97, True) == "01:00:00;00"
+    assert frames_to_timecode(108000, 29.97, False) == "01:00:00:00"
+    assert frames_to_timecode(86400, 23.976, True) == "01:00:00:00"

@@ -120,12 +120,12 @@
     "snapshot": "none"
   },
   "cutmaster_apply_fairlight_preset": {
-    "class": "write",
+    "class": "destructive",
     "code_exec": false,
     "confirm": false,
-    "destructive": false,
+    "destructive": true,
     "open_world": false,
-    "snapshot": "none"
+    "snapshot": "timeline"
   },
   "cutmaster_apply_grade_from_drx": {
     "class": "destructive",
@@ -160,20 +160,20 @@
     "snapshot": "none"
   },
   "cutmaster_auto_sync_audio": {
-    "class": "write",
+    "class": "destructive",
     "code_exec": false,
     "confirm": false,
-    "destructive": false,
+    "destructive": true,
     "open_world": false,
-    "snapshot": "none"
+    "snapshot": "project"
   },
   "cutmaster_batch_apply_lut": {
-    "class": "write",
+    "class": "destructive",
     "code_exec": false,
     "confirm": false,
-    "destructive": false,
+    "destructive": true,
     "open_world": false,
-    "snapshot": "none"
+    "snapshot": "timeline"
   },
   "cutmaster_batch_deliver": {
     "class": "write",
@@ -200,10 +200,10 @@
     "snapshot": "none"
   },
   "cutmaster_clear_clip_color": {
-    "class": "destructive",
+    "class": "write",
     "code_exec": false,
     "confirm": false,
-    "destructive": true,
+    "destructive": false,
     "open_world": false,
     "snapshot": "none"
   },
@@ -261,7 +261,7 @@
     "confirm": true,
     "destructive": true,
     "open_world": false,
-    "snapshot": "timeline"
+    "snapshot": "project"
   },
   "cutmaster_copy_grades": {
     "class": "destructive",
@@ -269,7 +269,7 @@
     "confirm": true,
     "destructive": true,
     "open_world": false,
-    "snapshot": "timeline"
+    "snapshot": "project"
   },
   "cutmaster_create_bin": {
     "class": "write",
@@ -288,20 +288,20 @@
     "snapshot": "none"
   },
   "cutmaster_create_compound_clip": {
-    "class": "write",
+    "class": "destructive",
     "code_exec": false,
     "confirm": false,
-    "destructive": false,
+    "destructive": true,
     "open_world": false,
-    "snapshot": "none"
+    "snapshot": "timeline"
   },
   "cutmaster_create_fusion_clip": {
-    "class": "write",
+    "class": "destructive",
     "code_exec": false,
     "confirm": false,
-    "destructive": false,
+    "destructive": true,
     "open_world": false,
-    "snapshot": "none"
+    "snapshot": "timeline"
   },
   "cutmaster_create_magic_mask": {
     "class": "write",
@@ -421,7 +421,7 @@
     "confirm": true,
     "destructive": true,
     "open_world": false,
-    "snapshot": "none"
+    "snapshot": "project"
   },
   "cutmaster_delete_project_folder": {
     "class": "destructive",
@@ -1048,7 +1048,7 @@
     "snapshot": "none"
   },
   "cutmaster_get_render_settings": {
-    "class": "read",
+    "class": "write",
     "code_exec": false,
     "confirm": false,
     "destructive": false,
@@ -1257,7 +1257,7 @@
   },
   "cutmaster_install_dctl": {
     "class": "write",
-    "code_exec": true,
+    "code_exec": false,
     "confirm": false,
     "destructive": false,
     "open_world": false,
@@ -2112,12 +2112,12 @@
     "snapshot": "none"
   },
   "cutmaster_setup_log_grade": {
-    "class": "write",
+    "class": "destructive",
     "code_exec": false,
     "confirm": false,
-    "destructive": false,
+    "destructive": true,
     "open_world": false,
-    "snapshot": "none"
+    "snapshot": "timeline"
   },
   "cutmaster_smart_reframe": {
     "class": "write",
@@ -2229,13 +2229,13 @@
     "confirm": false,
     "destructive": true,
     "open_world": false,
-    "snapshot": "none"
+    "snapshot": "project"
   },
   "cutmaster_update_layout_preset": {
-    "class": "write",
+    "class": "destructive",
     "code_exec": false,
     "confirm": false,
-    "destructive": false,
+    "destructive": true,
     "open_world": false,
     "snapshot": "none"
   },

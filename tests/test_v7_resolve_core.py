@@ -256,6 +256,7 @@ def test_resolve_build_and_floor(monkeypatch):
 )
 def test_safe_dir_darwin_table(path, redirected, monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CUTMASTER_SAFE_EXPORT_DIR", raising=False)
     out, note = resolve.resolve_safe_dir_ex(path)
     if redirected:
         assert out == os.path.join(str(tmp_path), "Documents", "resolve-exports")

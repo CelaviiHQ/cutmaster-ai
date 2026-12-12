@@ -12,6 +12,7 @@ import asyncio
 import logging
 from pathlib import Path
 
+from ... import compat
 from ..analysis.scrubber import ScrubParams, scrub
 from . import state
 from .timeouts import MARKER_TIMEOUT_S, STT_TIMEOUT_S, with_timeout
@@ -75,7 +76,7 @@ def _find_timeline_by_name(project, name: str):
 
 def _read_int_setting(obj, key: str) -> int:
     try:
-        v = obj.GetSetting(key)
+        v = compat.get_setting(obj, key)
     except Exception:
         return 0
     try:
@@ -86,7 +87,7 @@ def _read_int_setting(obj, key: str) -> int:
 
 def _read_float_setting(obj, key: str) -> float:
     try:
-        v = obj.GetSetting(key)
+        v = compat.get_setting(obj, key)
     except Exception:
         return 0.0
     try:
@@ -114,8 +115,38 @@ def _read_source_meta(tl, items: list) -> dict:
     }
 
 
+def _read_vfr_sources(tl, run: dict, video_track: int) -> list[str]:
+    """Resolve section of the VFR check: read the track, return unique source paths.
+
+    Transitions are dropped from the item list so ``clip_count`` counts clips
+    (one interview clip with a fade-in is a raw capture, not an assembled
+    timeline). Persists ``run["source_meta"]`` so auto-detect Tier 0 and the
+    ``/source-aspect`` endpoint can read it without re-querying Resolve. ffprobe
+    runs afterwards, outside this function, and holds no Resolve handle.
+    """
+    from ..resolve_ops.track_items import non_transition_items
+
+    items = non_transition_items(tl, "video", video_track)
+    run["source_meta"] = _read_source_meta(tl, items)
+    state.save(run)
+
+    seen: list[str] = []
+    for item in items:
+        mp_item = item.GetMediaPoolItem()
+        if not mp_item:
+            continue
+        src = compat.get_clip_property(mp_item, "File Path")
+        if src and src not in seen:
+            seen.append(src)
+    return seen
+
+
 async def _vfr_check(tl, run, emit, *, video_track: int = 1) -> bool:
-    """Scan source files on ``video_track`` for VFR. Returns True on pass."""
+    """Scan source files on ``video_track`` for VFR. Returns True on pass.
+
+    Resolve section: ``_read_vfr_sources`` only. The ffprobe loop below holds no
+    Resolve handle.
+    """
     await emit(
         run,
         stage="vfr_check",
@@ -125,23 +156,11 @@ async def _vfr_check(tl, run, emit, *, video_track: int = 1) -> bool:
 
     from ..media.vfr import detect_vfr  # lazy — avoids ffprobe requirement at import
 
-    items = tl.GetItemListInTrack("video", video_track) or []
+    paths = _read_vfr_sources(tl, run, video_track)
 
-    # Persist source metadata up-front so auto-detect Tier 0 and the
-    # /source-aspect endpoint can read it without re-querying Resolve.
-    run["source_meta"] = _read_source_meta(tl, items)
-    state.save(run)
-
-    seen: set[str] = set()
+    seen: set[str] = set(paths)
     problems: list[dict] = []
-    for item in items:
-        mp_item = item.GetMediaPoolItem()
-        if not mp_item:
-            continue
-        src = mp_item.GetClipProperty("File Path")
-        if not src or src in seen:
-            continue
-        seen.add(src)
+    for src in paths:
         try:
             result = await asyncio.to_thread(detect_vfr, Path(src))
         except Exception as exc:
@@ -808,6 +827,13 @@ async def run_analyze(
     Loads state by run_id, runs stages in sequence, emits events. Exceptions
     are caught and converted to a final ``error`` event so the SSE stream
     always terminates cleanly.
+
+    Resolve sections (the only places a Resolve handle is touched; transcription,
+    Director, shot-frame extraction, audio cues and boundary validation hold none):
+    ``_boilerplate()`` + ``_find_timeline_by_name`` + ``pick_video_track`` /
+    ``pick_audio_tracks``; ``_read_vfr_sources``; the item listing inside
+    ``extract_timeline_audio`` (``read_audio_sources``); and
+    ``shot_tagger.build_video_item_specs``.
     """
     run = state.load(run_id)
     if run is None:

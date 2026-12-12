@@ -38,6 +38,9 @@ def _offline_guard(request, monkeypatch, tmp_path):
     if "live" in request.keywords:  # the live tier talks to a real Resolve on purpose
         yield
         return
+    # Tests live under the system temp dir, which the safe-dir redirect would send to the
+    # user's real ~/Documents/resolve-exports.
+    monkeypatch.setenv("CUTMASTER_SAFE_EXPORT_DIR", str(tmp_path / "resolve-exports"))
     from cutmaster_ai import resolve
 
     def _no_connect(*_a, **_k):

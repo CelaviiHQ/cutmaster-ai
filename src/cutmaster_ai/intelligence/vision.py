@@ -2,75 +2,100 @@
 
 These tools export frames from the Resolve timeline and send them to
 Google's Gemini model for visual analysis. Requires GEMINI_API_KEY.
+
+Data leaving the machine: the frame (and the reference image, when one is
+passed) goes to the Google Gemini API. ``cutmaster_frame_info`` sends nothing.
 """
 
 import json
+import os
 
-from ..config import get_gemini_client, mcp
+from .. import resolve_gate
+from ..config import mcp
 from ..errors import safe_resolve_call
-from ..utils.media import export_current_frame, get_timeline_frame_info
+from ..utils.media import captured_frame, get_timeline_frame_info
+from . import llm
+
+#: Shown when the key is missing; names the tools that need no key.
+KEY_FREE_HINT = (
+    "To look at the frame yourself instead, call `cutmaster_capture_frame` or "
+    "`cutmaster_contact_sheet`."
+)
+
+DESTINATION = "Google Gemini API"
+
+#: Largest reference image that is read and sent.
+_MAX_REFERENCE_BYTES = 20 * 1024 * 1024
+
+_REFERENCE_MIME = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".webp": "image/webp",
+}
 
 
-def _require_gemini():
-    """Return the Gemini client or raise ValueError."""
-    client = get_gemini_client()
-    if client is None:
+def _require_gemini(feature: str = "AI vision tools"):
+    """Return the Gemini client or raise ValueError (names the key-free tools)."""
+    return llm.require_gemini(feature, KEY_FREE_HINT)
+
+
+def _data_sent(images: int, agent: str = "vision") -> dict:
+    """What leaves the machine on one call, for the result JSON."""
+    return {"destination": DESTINATION, "images": images, "model": llm.model_for(agent)}
+
+
+def _load_reference(path: str) -> tuple[bytes, str]:
+    """Read a reference image the caller named; returns ``(bytes, mime type)``.
+
+    The path is resolved first (symlinks followed), must be a regular file with an image
+    extension and no larger than 20 MB: whatever it names is sent to Google.
+    """
+    if not path or not isinstance(path, str):
+        raise ValueError("reference_path is required")
+    real = os.path.realpath(os.path.expanduser(path))
+    if not os.path.isfile(real):
+        raise ValueError(f"Reference file '{path}' not found or not a regular file.")
+    ext = os.path.splitext(real)[1].lower()
+    mime = _REFERENCE_MIME.get(ext)
+    if mime is None:
         raise ValueError(
-            "AI vision tools require GEMINI_API_KEY. Set it in your environment or .env file."
+            f"Reference '{path}' is not an image file I will send "
+            f"(allowed: {', '.join(sorted(_REFERENCE_MIME))})."
         )
-    return client
+    size = os.path.getsize(real)
+    if size > _MAX_REFERENCE_BYTES:
+        raise ValueError(
+            f"Reference '{path}' is {size / 1048576:.1f} MB; the limit is "
+            f"{_MAX_REFERENCE_BYTES // 1048576} MB."
+        )
+    with open(real, "rb") as fh:
+        return fh.read(), mime
 
 
-def _analyze_frame(prompt: str, model: str = "gemini-2.0-flash") -> str:
+def _current_frame_jpeg() -> tuple[bytes, dict]:
+    """Export the playhead frame as JPEG; returns ``(bytes, export result)`` and cleans up."""
+    with captured_frame(format="jpg") as frame, open(frame["path"], "rb") as fh:
+        return fh.read(), frame
+
+
+def _analyze_frame(prompt: str) -> str:
     """Export the current frame and analyze it with Gemini.
 
     Internal helper used by all vision tools.
     """
-    client = _require_gemini()
-
-    # Export current frame
-    frame = export_current_frame(format="jpg")
-    if "error" in frame:
-        return f"Error exporting frame: {frame['error']}"
-
-    base64_data = frame.get("base64")
-    if not base64_data:
-        return "Error: Could not encode frame for analysis. Try jpg or png format."
-
-    # Build Gemini request
-    response = client.models.generate_content(
-        model=model,
-        contents=[
-            {
-                "parts": [
-                    {"text": prompt},
-                    {
-                        "inline_data": {
-                            "mime_type": "image/jpeg",
-                            "data": base64_data,
-                        }
-                    },
-                ]
-            }
-        ],
-    )
-
+    _require_gemini()
+    data, frame = _current_frame_jpeg()
+    with resolve_gate.released():  # the model round trip needs no Resolve call
+        text = llm.call_text("vision", prompt, images=[(data, "image/jpeg")])
     result = {
-        "analysis": response.text,
-        "timecode": frame.get("timecode", "unknown"),
-        "timeline": frame.get("timeline", "unknown"),
+        "analysis": text,
+        "timecode": frame.get("timecode") or "unknown",
+        "timeline": frame.get("timeline") or "unknown",
+        "data_sent": _data_sent(1),
     }
-
-    # Clean up exported file
-    import os
-
-    path = frame.get("path")
-    if path and os.path.isfile(path):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-
     return json.dumps(result, indent=2)
 
 
@@ -82,7 +107,7 @@ def cutmaster_analyze_frame(
     """Analyze the current timeline frame using Gemini vision AI.
 
     Exports the frame at the playhead and sends it to Gemini for analysis.
-    Requires GEMINI_API_KEY to be set.
+    Requires GEMINI_API_KEY to be set. Sends 1 frame to the Google Gemini API.
 
     Args:
         prompt: Custom analysis prompt. Default provides a comprehensive description.
@@ -98,7 +123,7 @@ def cutmaster_ocr_frame(
     """Extract text from the current frame using Gemini OCR.
 
     Reads any visible text in the current frame — titles, lower thirds,
-    signs, subtitles, watermarks, etc.
+    signs, subtitles, watermarks, etc. Sends 1 frame to the Google Gemini API.
 
     Args:
         language: Expected language of the text. Helps improve accuracy.
@@ -120,6 +145,7 @@ def cutmaster_describe_shot() -> str:
 
     Analyzes shot type, camera angle, lens, lighting, and composition.
     Useful for logging, metadata, or editorial notes.
+    Sends 1 frame to the Google Gemini API.
     """
     prompt = (
         "Analyze this video frame from a cinematography perspective. Describe:\n"
@@ -145,43 +171,15 @@ def cutmaster_compare_frames(
 
     Exports the current frame and sends both images to Gemini for comparison.
     Useful for color matching, continuity checking, or A/B review.
+    Sends 2 images (the frame and the reference) to the Google Gemini API.
 
     Args:
-        reference_path: Path to the reference image file.
+        reference_path: Path to the reference image (jpg, png, tif, webp; up to 20 MB).
         comparison_prompt: Custom comparison prompt. Default compares color and composition.
     """
-    import base64 as b64
-    import os
-
-    client = _require_gemini()
-
-    # Export current frame
-    frame = export_current_frame(format="jpg")
-    if "error" in frame:
-        return f"Error exporting frame: {frame['error']}"
-
-    current_b64 = frame.get("base64")
-    if not current_b64:
-        return "Error: Could not encode current frame."
-
-    # Load reference image
-    if not os.path.isfile(reference_path):
-        return f"Error: Reference file '{reference_path}' not found."
-
-    with open(reference_path, "rb") as f:
-        ref_bytes = f.read()
-    ref_b64 = b64.b64encode(ref_bytes).decode("utf-8")
-
-    # Determine reference mime type
-    ext = os.path.splitext(reference_path)[1].lower()
-    mime_map = {
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".png": "image/png",
-        ".tif": "image/tiff",
-        ".tiff": "image/tiff",
-    }
-    ref_mime = mime_map.get(ext, "image/jpeg")
+    _require_gemini()
+    ref_bytes, ref_mime = _load_reference(reference_path)
+    data, frame = _current_frame_jpeg()
 
     prompt = comparison_prompt or (
         "Compare these two video frames:\n"
@@ -195,44 +193,15 @@ def cutmaster_compare_frames(
         "5. Suggest CDL adjustments (slope, offset, power, saturation) to make "
         "the current frame match the reference."
     )
-
-    response = client.models.generate_content(
-        model="gemini-2.0-flash",
-        contents=[
-            {
-                "parts": [
-                    {"text": prompt},
-                    {
-                        "inline_data": {
-                            "mime_type": "image/jpeg",
-                            "data": current_b64,
-                        }
-                    },
-                    {
-                        "inline_data": {
-                            "mime_type": ref_mime,
-                            "data": ref_b64,
-                        }
-                    },
-                ]
-            }
-        ],
-    )
+    with resolve_gate.released():
+        text = llm.call_text("vision", prompt, images=[(data, "image/jpeg"), (ref_bytes, ref_mime)])
 
     result = {
-        "comparison": response.text,
-        "timecode": frame.get("timecode", "unknown"),
+        "comparison": text,
+        "timecode": frame.get("timecode") or "unknown",
         "reference": reference_path,
+        "data_sent": _data_sent(2),
     }
-
-    # Clean up
-    path = frame.get("path")
-    if path and os.path.isfile(path):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-
     return json.dumps(result, indent=2)
 
 
@@ -242,7 +211,7 @@ def cutmaster_frame_info() -> str:
     """Get metadata about the current frame without AI analysis.
 
     Returns timecode, timeline name, and current clip info.
-    No Gemini API key required.
+    No Gemini API key required; sends nothing off this machine.
     """
     info = get_timeline_frame_info()
     return json.dumps(info, indent=2)

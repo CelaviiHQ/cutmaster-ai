@@ -1,6 +1,6 @@
 {
-  "_comment": "Phase 1 budget for tools/list. Raise deliberately per phase (L0-F-031); baseline measured 2026-12-12: 286 tools, 167514 bytes.",
-  "phase": "1",
-  "tools": 300,
-  "bytes": 185000
+  "_comment": "Phase 2 budget for tools/list. Raised deliberately (L0-F-011). Phase 1 baseline: 286 tools, 167,514 bytes. Annotations, titles and tags added about 46 KB (213,325 bytes). The Phase 2 lanes' longer tool descriptions took it to 296,928 at the first regeneration (2026-12-12); budget is that plus headroom for new tools. Lower it at the Phase 2 gate if descriptions are trimmed.",
+  "phase": "2",
+  "tools": 330,
+  "bytes": 320000
 }

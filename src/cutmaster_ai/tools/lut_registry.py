@@ -12,16 +12,19 @@ Once installed, `cutmaster_setup_log_grade(camera="osmo pocket 3")` picks them u
 automatically — no more "apply CST manually" messages.
 """
 
+import hashlib
 import json
 import logging
 import os
 import platform
+import shlex
 import shutil
 import zipfile
 from pathlib import Path
 
 from ..config import mcp
-from ..errors import safe_resolve_call
+from ..errors import InvalidAddress, WriteNotApplied, safe_resolve_call
+from ..utils.paths import confine_output_path, is_within
 
 log = logging.getLogger("cutmaster-ai")
 
@@ -43,6 +46,30 @@ else:  # Linux
     _USER_LUT_BASE = Path.home() / ".local/share/DaVinciResolve/LUT"
 
 CUTMASTER_LUT_DIR = _USER_LUT_BASE / "CutMaster"
+
+#: LUT file types Resolve reads (``.ilut``/``.olut`` are Blackmagic's own forms).
+LUT_EXTENSIONS = (".3dl", ".cube", ".dat", ".lut", ".olut")
+#: Folder inside the master LUT folder where this package stages LUTs for ``SetLUT``.
+MCP_SUBDIR = "MCP"
+
+
+def master_lut_candidates() -> list[Path]:
+    """Master LUT folders for this platform, most likely first (the folder ``SetLUT`` resolves)."""
+    if _SYSTEM == "Darwin":
+        return [Path("/Library/Application Support/Blackmagic Design/DaVinci Resolve/LUT")]
+    if _SYSTEM == "Windows":
+        base = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
+        return [Path(base) / "Blackmagic Design/DaVinci Resolve/Support/LUT"]
+    return [Path("/opt/resolve/LUT"), Path("/home") / "resolve" / "LUT"]
+
+
+def master_lut_dir() -> Path | None:
+    """The master LUT folder that exists on this machine, else None."""
+    for cand in master_lut_candidates():
+        if cand.is_dir():
+            return cand
+    return None
+
 
 # ---------------------------------------------------------------------------
 # LUT Registry — camera → LUT metadata
@@ -80,6 +107,9 @@ LUT_REGISTRY: dict[str, dict] = {
             "DJI_DLogM_to_Rec709.cube",
         ],
         "cst_lut": "DJI_DLogM_to_Rec709.cube",
+        # Shipped in Resolve's own master LUT folder (21.0): Osmo Pocket 3 only.
+        "builtin_lut": "DJI/DJI OSMO Pocket 3 D-Log M to Rec.709 V1.cube",
+        "builtin_cameras": ["Osmo Pocket 3"],
         "download_url": None,  # DJI requires manual download from their site
         "download_page": "https://www.dji.com/downloads/products/mini-4-pro",
         "install_notes": (
@@ -408,11 +438,38 @@ def _get_installed_luts(registry_key: str) -> list[Path]:
     return installed
 
 
-def get_cst_lut_for_camera(camera: str) -> str | None:
-    """Return the installed CST LUT path for a camera, or None.
+def builtin_lut_for_camera(camera: str) -> str | None:
+    """Master-relative path of a LUT Resolve itself ships for ``camera``, or None.
 
-    Used by cutmaster_setup_log_grade to auto-detect installed LUTs.
+    Only returned when the file exists in this machine's master LUT folder.
+    The registry entry's ``builtin_cameras`` limits it to the models the LUT
+    was made for (D-Log M has one for the Osmo Pocket 3 only).
     """
+    key = _resolve_registry_key(camera)
+    entry = LUT_REGISTRY.get(key or "")
+    rel = (entry or {}).get("builtin_lut")
+    master = master_lut_dir()
+    if not rel or master is None or not (master / rel).is_file():
+        return None
+    models = [m.lower() for m in entry.get("builtin_cameras", [])]
+    low = camera.lower().strip()
+    if models and not any(m in low or low in m for m in models):
+        return None
+    return rel
+
+
+def get_cst_lut_for_camera(camera: str) -> str | None:
+    """Return a CST LUT path for a camera that ``set_lut_staged`` can apply, or None.
+
+    Resolve's own master-folder LUT comes first and is returned master-relative
+    (the form ``SetLUT`` resolves and ``GetLUT`` reports).  An installed file in
+    the per-user CutMaster folder is returned as its absolute path;
+    ``set_lut_staged`` copies it under ``<master>/MCP/`` when Resolve will not
+    take it as given.
+    """
+    builtin = builtin_lut_for_camera(camera)
+    if builtin:
+        return builtin
     key = _resolve_registry_key(camera)
     if not key:
         return None
@@ -426,6 +483,168 @@ def get_cst_lut_for_camera(camera: str) -> str | None:
     if path.is_file():
         return str(path)
     return None
+
+
+# ---------------------------------------------------------------------------
+# Staging: make Resolve's SetLUT take a LUT (L4-R-026)
+# ---------------------------------------------------------------------------
+#
+# Upstream measured (19.1.3.7, 21.1.0.14) that Graph/TimelineItem SetLUT resolves
+# only against the master LUT folder.  Blackmagic's 21.2.1 README says an absolute
+# path or one relative to the custom LUT paths or the master folder works for LUT
+# paths Resolve "has already discovered" (Project.RefreshLUTList).  Neither is
+# measured here on 21.2.1, so the helper tries the README route first and keeps
+# staging as the last resort; the result names the form that worked.
+
+
+def _norm(path: str) -> str:
+    return str(path).replace("\\", "/").strip().lower()
+
+
+def lut_readback_matches(readback, form: str) -> bool:
+    """True when ``GetLUT`` output ``readback`` names the LUT requested as ``form``.
+
+    Resolve reports a master-relative path, so a match is the same file name and
+    one path ending with the other.
+    """
+    if not readback:
+        return False
+    a, b = _norm(readback), _norm(form)
+    if os.path.basename(a) != os.path.basename(b):
+        return False
+    return a == b or b.endswith("/" + a) or a.endswith("/" + b)
+
+
+def _file_digest(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def stage_lut(src: str | os.PathLike, master: Path | None = None) -> dict:
+    """Byte-copy ``src`` to ``<master>/MCP/<name>``; never overwrite different content.
+
+    Returns ``{staged, relative, copied}`` or ``{staged: False, reason, manual_command}``.
+    A name taken by a different file gets a ``-<sha8>`` suffix.  The copy is
+    byte for byte (a ``.cube`` with a latin-1 ``TITLE`` must not raise) and the
+    destination is confined by path segments (``MCP_old/`` is not ``MCP/``).
+    """
+    source = Path(src)
+    if not source.is_file():
+        return {"staged": False, "reason": f"LUT file not found: {src}"}
+    master = master or master_lut_dir()
+    if master is None:
+        return {
+            "staged": False,
+            "reason": "Resolve's master LUT folder was not found on this machine",
+        }
+    dest_dir = master / MCP_SUBDIR
+    name = source.name
+    dest = dest_dir / name
+    if not is_within(dest, dest_dir) or os.path.dirname(str(dest)) != str(dest_dir):
+        return {"staged": False, "reason": f"unsafe LUT file name: {name!r}"}
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        digest = _file_digest(source)
+        if dest.exists() and _file_digest(dest) != digest:
+            dest = dest_dir / f"{source.stem}-{digest[:8]}{source.suffix}"
+        copied = not dest.exists()
+        if copied:
+            shutil.copyfile(source, dest)
+    except OSError as exc:
+        manual = f"mkdir -p {shlex.quote(str(dest_dir))} && cp {shlex.quote(str(source))} {shlex.quote(str(dest_dir))}/"
+        return {
+            "staged": False,
+            "reason": f"could not write to {dest_dir}: {exc}",
+            "manual_command": manual,
+        }
+    return {"staged": True, "relative": f"{MCP_SUBDIR}/{dest.name}", "copied": copied}
+
+
+def _refresh_lut_list(project) -> bool | None:
+    """``Project.RefreshLUTList()`` with its bool; None when there is no project handle."""
+    if project is None:
+        return None
+    ok = project.RefreshLUTList()
+    return bool(ok)
+
+
+def set_lut_staged(graph, node_index: int, lut_path: str, *, project=None, master=None) -> dict:
+    """Apply a LUT to a node, trying the forms Resolve may accept, and read it back.
+
+    Order: the path as given; ``RefreshLUTList()`` and the path again (the
+    README route); then, for a file that exists, a byte copy under
+    ``<master>/MCP/`` and ``MCP/<name>``.  Returns ``{requested, set_form,
+    readback, verified, applied, steps}``; ``set_form`` is the string that
+    worked (None when none did) and ``steps`` lists each attempt.  When the
+    master folder is not writable the result carries ``manual_command``.
+
+    ``graph`` must be a Graph fetched for this call (a Graph is invalid after
+    ``ApplyGradeFromDRX``).  A plain function: no MCP tool, importable by other
+    lanes.
+    """
+    if not lut_path or not str(lut_path).strip():
+        raise InvalidAddress("lut_path must be a non-empty path")
+    count = int(graph.GetNumNodes() or 0)
+    if isinstance(node_index, bool) or not isinstance(node_index, int):
+        raise InvalidAddress("node_index must be an integer")
+    if not 1 <= node_index <= count:
+        raise InvalidAddress(f"node_index {node_index} is outside 1..{count}")
+    result: dict = {
+        "requested": lut_path,
+        "set_form": None,
+        "readback": None,
+        "verified": False,
+        "applied": False,
+        "steps": [],
+    }
+
+    def attempt(form: str, label: str) -> bool:
+        ok = graph.SetLUT(node_index, form)
+        read = graph.GetLUT(node_index)
+        matched = bool(ok) and lut_readback_matches(read, form)
+        result["steps"].append(
+            {"step": label, "form": form, "returned": bool(ok), "readback": read}
+        )
+        if matched:
+            result.update(set_form=form, readback=read, verified=True, applied=True)
+        return matched
+
+    if attempt(lut_path, "as given"):
+        return result
+    refreshed = _refresh_lut_list(project)
+    if refreshed is not None:
+        result["steps"].append({"step": "RefreshLUTList", "returned": refreshed})
+        if attempt(lut_path, "as given after RefreshLUTList"):
+            return result
+    if os.path.isfile(lut_path):
+        staged = stage_lut(lut_path, master)
+        result["steps"].append({"step": "stage", **staged})
+        if staged["staged"]:
+            refreshed = _refresh_lut_list(project)
+            if refreshed is not None:
+                result["steps"].append({"step": "RefreshLUTList", "returned": refreshed})
+            if attempt(staged["relative"], "staged copy"):
+                return result
+        elif staged.get("manual_command"):
+            result["manual_command"] = staged["manual_command"]
+    return result
+
+
+def require_lut_applied(outcome: dict) -> dict:
+    """Raise ``WriteNotApplied`` unless ``set_lut_staged`` proved the LUT; else return it."""
+    if outcome.get("applied"):
+        return outcome
+    hint = (
+        f" Copy it yourself: {outcome['manual_command']}" if outcome.get("manual_command") else ""
+    )
+    raise WriteNotApplied(
+        f"SetLUT did not apply {outcome.get('requested')!r} (tried "
+        f"{[s.get('step') for s in outcome.get('steps', [])]}).{hint}",
+        remediation="Put the LUT under Resolve's master LUT folder and run RefreshLUTList.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -456,6 +675,9 @@ def cutmaster_lut_library_status() -> str:
                 "installed_files": [str(p) for p in installed],
                 "expected_files": [str(vendor_dir / f) for f in entry["lut_files"]],
                 "has_resolve_cst": entry.get("resolve_cst") is not None,
+                "builtin_lut": builtin_lut_for_camera(entry["cameras"][0])
+                if entry.get("builtin_lut")
+                else None,
                 "download_page": entry.get("download_page", ""),
             }
         )
@@ -485,84 +707,128 @@ def cutmaster_lut_library_status() -> str:
     )
 
 
+def _project_or_none():
+    """The open project, or None when Resolve is not reachable (installing needs no Resolve)."""
+    try:
+        from ..resolve import _boilerplate
+
+        return _boilerplate()[1]
+    except Exception:  # noqa: BLE001 - install is file work; a refresh is a bonus
+        return None
+
+
+def _copy_lut(data_src, dest: Path, roots: list, overwrite: bool, warnings: list) -> dict:
+    """Write one LUT byte for byte to ``dest`` (inside ``roots``); report what happened."""
+    target = Path(confine_output_path(dest, roots=roots))
+    existed = target.exists()
+    if existed and not overwrite:
+        warnings.append(f"{target.name} already exists; not overwritten (pass overwrite=True)")
+        return {"file": str(target), "overwritten": False, "skipped": True}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(data_src, Path):
+        shutil.copyfile(data_src, target)
+    else:
+        with data_src as src, open(target, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+    return {"file": str(target), "overwritten": existed, "skipped": False}
+
+
 @mcp.tool
 @safe_resolve_call
 def cutmaster_install_lut_file(
     file_path: str,
     camera: str,
+    overwrite: bool = False,
 ) -> str:
     """Install a downloaded LUT file into the CutMaster LUT library.
 
-    Use this after downloading a manufacturer LUT. The file will be
-    copied to the correct location and automatically picked up by
-    cutmaster_setup_log_grade next time you use it.
+    Use this after downloading a manufacturer LUT. The file is copied byte for
+    byte into the per-user CutMaster folder, mirrored under Resolve's master
+    LUT folder (``MCP/``) so ``SetLUT`` finds it, and ``RefreshLUTList()`` is
+    called. The result lists each file, whether it replaced an existing one
+    (read from the disk, not from the argument) and its final name.
 
     Args:
-        file_path: Path to the .cube file (or .zip containing .cube files).
+        file_path: Path to a LUT file (.cube .3dl .dat .lut .olut) or a .zip holding them.
         camera: Camera name or registry key (e.g. 'osmo pocket 3', 'insta360',
                 'gopro', 'iphone', 'canon c70', 'nikon z8', 'fuji x-h2s').
+        overwrite: Replace a file that already exists (default: keep it and say so).
     """
     key = _resolve_registry_key(camera)
     if not key:
-        return (
+        raise InvalidAddress(
             f"Camera '{camera}' not found in registry. "
             f"Available: {', '.join(sorted(LUT_REGISTRY.keys()))}"
         )
-
     entry = LUT_REGISTRY[key]
     vendor_dir = _get_vendor_dir(entry["vendor"])
-    vendor_dir.mkdir(parents=True, exist_ok=True)
-
     source = Path(file_path)
     if not source.exists():
-        return f"Error: File not found: {file_path}"
+        raise InvalidAddress(f"File not found: {file_path}")
+    master = master_lut_dir()
+    roots = [vendor_dir] + ([master / MCP_SUBDIR] if master else [])
+    suffix = source.suffix.lower()
+    warnings: list[str] = []
+    installed: list[dict] = []
 
-    installed = []
-
-    if source.suffix.lower() == ".zip":
-        # Extract .cube files from zip
+    if suffix == ".zip":
         try:
             with zipfile.ZipFile(source, "r") as zf:
                 for name in zf.namelist():
-                    if name.lower().endswith(".cube") and not name.startswith("__MACOSX"):
-                        # Extract to vendor directory
-                        cube_name = Path(name).name
-                        target = vendor_dir / cube_name
-                        with zf.open(name) as src, open(target, "wb") as dst:
-                            dst.write(src.read())
-                        installed.append(str(target))
-        except zipfile.BadZipFile:
-            return f"Error: '{file_path}' is not a valid zip file."
-
-    elif source.suffix.lower() == ".cube":
-        # Copy single .cube file
-        # Use the expected filename from the registry if it's the CST LUT
-        target_name = entry.get("cst_lut", source.name)
-        target = vendor_dir / target_name
-        shutil.copy2(source, target)
-        installed.append(str(target))
-
+                    base = Path(name).name
+                    if (
+                        name.startswith("__MACOSX")
+                        or base.startswith(".")
+                        or Path(base).suffix.lower() not in LUT_EXTENSIONS
+                    ):
+                        continue
+                    if ".." in Path(name.replace("\\", "/")).parts:
+                        raise InvalidAddress(f"zip member {name!r} climbs out of the archive")
+                    installed.append(
+                        _copy_lut(zf.open(name), vendor_dir / base, roots, overwrite, warnings)
+                    )
+        except zipfile.BadZipFile as exc:
+            raise InvalidAddress(f"'{file_path}' is not a valid zip file.") from exc
+    elif suffix in LUT_EXTENSIONS:
+        expected = entry.get("cst_lut", source.name)
+        final = expected if Path(expected).suffix.lower() == suffix else source.name
+        item = _copy_lut(source, vendor_dir / final, roots, overwrite, warnings)
+        if final != source.name:
+            item["renamed_from"] = source.name
+        installed.append(item)
     else:
-        return f"Error: Unsupported file type '{source.suffix}'. Expected .cube or .zip."
+        raise InvalidAddress(
+            f"Unsupported file type '{source.suffix}'. Expected one of "
+            f"{', '.join(LUT_EXTENSIONS)} or .zip."
+        )
 
+    written = [i for i in installed if not i["skipped"]]
     if not installed:
-        return "No .cube files found in the archive."
+        raise InvalidAddress("No LUT files found in the archive.")
 
-    # Verify the CST LUT is now available
+    # Mirror into <master>/MCP/ so the first SetLUT needs no second copy.
+    staged = []
+    for item in written:
+        outcome = stage_lut(item["file"], master)
+        if not outcome["staged"]:
+            warnings.append(outcome.get("manual_command") or outcome["reason"])
+        staged.append({"file": item["file"], **outcome})
+    refreshed = _refresh_lut_list(_project_or_none()) if written else None
+
     cst_path = get_cst_lut_for_camera(camera)
-
     return json.dumps(
         {
             "installed": installed,
+            "staged": staged,
+            "refresh_lut_list": refreshed,
             "vendor": entry["vendor"],
             "camera": camera,
             "registry_key": key,
             "cst_lut_ready": cst_path is not None,
             "cst_lut_path": cst_path,
+            "warnings": warnings,
             "next": (
-                f"Your LUT is installed! Now run:\n"
-                f"  cutmaster_setup_log_grade(camera='{camera}')\n"
-                f"and the CST will be applied automatically to node 5."
+                f"Run cutmaster_setup_log_grade(camera='{camera}'); the CST is applied to node 5."
             ),
         },
         indent=2,
@@ -644,46 +910,67 @@ def cutmaster_get_lut_install_guide(camera: str) -> str:
     return json.dumps(guide, indent=2)
 
 
+_SCAN_CAP = 500
+
+
+def _scan_root(root: Path, label: str, relative_to: Path | None, absolute: bool) -> dict:
+    """LUT files under ``root``: ``set_lut_path`` is what SetLUT accepts for each."""
+    out: list[dict] = []
+    total = 0
+    if root.is_dir():
+        for f in sorted(p for p in root.rglob("*") if p.suffix.lower() in LUT_EXTENSIONS):
+            total += 1
+            if len(out) >= _SCAN_CAP:
+                continue
+            rel = f.relative_to(relative_to or root).as_posix()
+            out.append(
+                {
+                    "name": f.name,
+                    "path": str(f),
+                    "set_lut_path": str(f) if absolute else rel,
+                    "size_kb": round(f.stat().st_size / 1024, 1),
+                    "type": f.suffix.lower().lstrip("."),
+                }
+            )
+    return {
+        "label": label,
+        "dir": str(root),
+        "exists": root.is_dir(),
+        "total": total,
+        "truncated": total > len(out),
+        "luts": out,
+    }
+
+
 @mcp.tool
 @safe_resolve_call
 def cutmaster_scan_lut_folder() -> str:
-    """Scan the Resolve LUT folders and show all installed LUTs.
+    """Scan every folder Resolve's SetLUT reads and show the LUTs in each.
 
-    Checks both the system LUT folder and the CutMaster user LUT folder.
-    Useful for finding LUTs you've already installed manually.
+    Scans Resolve's master LUT folder, its ``MCP/`` staging subfolder, the
+    per-user LUT folder and the CutMaster registry folder (capped at 500 per
+    folder, sorted). Each LUT carries ``set_lut_path``, the exact string to give
+    ``cutmaster_set_lut``: master-relative for the first two, an absolute path
+    (staged on first use) for the others.
     """
-    results = {
-        "cutmaster_lut_dir": str(CUTMASTER_LUT_DIR),
-        "cutmaster_luts": [],
-        "system_lut_dir": str(_USER_LUT_BASE),
-        "system_vendors": {},
-    }
-
-    # Scan CutMaster directory
-    if CUTMASTER_LUT_DIR.is_dir():
-        for cube in sorted(CUTMASTER_LUT_DIR.rglob("*.cube")):
-            rel = str(cube.relative_to(CUTMASTER_LUT_DIR))
-            size_kb = cube.stat().st_size / 1024
-            results["cutmaster_luts"].append(
-                {
-                    "path": rel,
-                    "size_kb": round(size_kb, 1),
-                }
-            )
-
-    # Scan system LUT directory by vendor
-    if _USER_LUT_BASE.is_dir():
-        for vendor_dir in sorted(_USER_LUT_BASE.iterdir()):
-            if vendor_dir.is_dir() and vendor_dir.name != "CutMaster":
-                cubes = sorted(vendor_dir.rglob("*.cube"))
-                dats = sorted(vendor_dir.rglob("*.dat"))
-                files = cubes + dats
-                if files:
-                    results["system_vendors"][vendor_dir.name] = [
-                        str(f.relative_to(_USER_LUT_BASE)) for f in files[:20]
-                    ]
-
-    results["total_cutmaster"] = len(results["cutmaster_luts"])
-    results["total_system_vendors"] = len(results["system_vendors"])
-
-    return json.dumps(results, indent=2)
+    master = master_lut_dir()
+    folders = []
+    if master is not None:
+        folders.append(_scan_root(master, "master", master, absolute=False))
+        folders.append(_scan_root(master / MCP_SUBDIR, "master/MCP", master, absolute=False))
+    folders.append(_scan_root(_USER_LUT_BASE, "user", None, absolute=True))
+    folders.append(_scan_root(CUTMASTER_LUT_DIR, "cutmaster", None, absolute=True))
+    # The master folder walk already includes MCP/; list those files once, under MCP.
+    if master is not None and folders[0]["luts"]:
+        mcp_prefix = f"{MCP_SUBDIR}/"
+        folders[0]["luts"] = [
+            e for e in folders[0]["luts"] if not e["set_lut_path"].startswith(mcp_prefix)
+        ]
+    return json.dumps(
+        {
+            "master_lut_dir": str(master) if master else None,
+            "folders": folders,
+            "total": sum(f["total"] for f in folders),
+        },
+        indent=2,
+    )

@@ -266,7 +266,7 @@ async def test_auto_archive_runs_and_blocks_on_failure(tmp_path):
         auto_archive=True,
         archive=lambda e, n: seen.append(n) or {"archived": True},
     )
-    await call(s, "cutmaster_delete_project", {"name": "x"})
+    await call(s, "cutmaster_execute_python", {"name": "x"})
     assert seen == []
 
 

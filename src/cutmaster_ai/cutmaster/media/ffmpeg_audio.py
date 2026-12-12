@@ -12,51 +12,33 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
-import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 
+from ...addressing import resolve_timeline
 from ...config import mcp
-from ...errors import safe_resolve_call
+from ...errors import TimelineNotFound, safe_resolve_call
 from ...resolve import _boilerplate
+from . import tools
 from .frame_math import _timeline_fps
 
 
-def _require_ffmpeg() -> None:
-    for tool in ("ffmpeg", "ffprobe"):
-        if not shutil.which(tool):
-            raise FileNotFoundError(f"{tool} is not on PATH.")
+def read_audio_sources(
+    tl, track_index: int | None = None
+) -> tuple[int, list[tuple[Path, float, float]], list[str]]:
+    """Resolve section of the audio extract: list a track's items and map them to source files.
 
-
-def _run(cmd: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, check=False)
-
-
-def extract_timeline_audio(
-    tl,
-    out_path: Path,
-    track_index: int | None = None,
-    sample_rate: int = 16000,
-    channels: int = 1,
-) -> dict:
-    """Concatenate audio from the timeline's source files into ``out_path``.
-
-    ``track_index`` is 1-based. ``None`` (default) auto-picks via
-    :func:`track_picker.pick_audio_tracks`, which prefers dialogue-
-    labelled tracks and falls back to the lowest-numbered non-music
-    track. Pass an explicit int to force a specific track.
-
-    Returns ``{"path": str, "duration_s": float, "segments": int, "sample_rate": int}``.
+    Returns ``(track_index, segments, skipped)`` where each segment is
+    ``(source path, in_s, out_s)``. It touches Resolve (item list, media pool
+    items, compound walks) and holds no child process; the ffmpeg work happens
+    afterwards in :func:`extract_timeline_audio` outside any Resolve handle.
 
     Raises:
-        FileNotFoundError: ffmpeg/ffprobe not on PATH, or a source file is gone.
-        ValueError: the track is empty or items have no media pool item.
+        FileNotFoundError: a source file is gone.
+        ValueError: the track is empty or no item has a resolvable source.
     """
     from ..resolve_ops.track_picker import pick_audio_tracks
     from .source_resolver import resolve_item_to_segments
-
-    _require_ffmpeg()
 
     if track_index is None:
         track_index = pick_audio_tracks(tl)[0]
@@ -94,6 +76,37 @@ def extract_timeline_audio(
             f"No audio segments resolved on track {track_index} — every item "
             f"was unresolvable. Skipped: {'; '.join(skipped) if skipped else 'none'}"
         )
+    return track_index, segments, skipped
+
+
+def extract_timeline_audio(
+    tl,
+    out_path: Path,
+    track_index: int | None = None,
+    sample_rate: int = 16000,
+    channels: int = 1,
+) -> dict:
+    """Concatenate audio from the timeline's source files into ``out_path``.
+
+    ``track_index`` is 1-based. ``None`` (default) auto-picks via
+    :func:`track_picker.pick_audio_tracks`, which prefers dialogue-
+    labelled tracks and falls back to the lowest-numbered non-music
+    track. Pass an explicit int to force a specific track.
+
+    Resolve is read once, up front (:func:`read_audio_sources`); the ffmpeg runs
+    that follow hold no Resolve handle.
+
+    Returns ``{"path": str, "duration_s": float, "segments": int, "sample_rate": int}``.
+
+    Raises:
+        FileNotFoundError: ffmpeg/ffprobe not found, or a source file is gone.
+        ValueError: the track is empty, items have no media pool item, or
+            ``out_path`` starts with ``-``.
+    """
+    tools.refuse_option_like(out_path)
+    tools.require_tool("ffmpeg", "ffprobe")
+
+    track_index, segments, _skipped = read_audio_sources(tl, track_index)
 
     out_path = Path(out_path).expanduser().resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -103,9 +116,8 @@ def extract_timeline_audio(
         seg_wavs: list[Path] = []
         for i, (src, in_s, out_s) in enumerate(segments):
             wav = tmp_dir / f"seg_{i:03d}.wav"
-            r = _run(
-                [
-                    "ffmpeg",
+            r = tools.run(
+                tools.ffmpeg(
                     "-y",
                     "-loglevel",
                     "error",
@@ -121,7 +133,9 @@ def extract_timeline_audio(
                     "-ar",
                     str(sample_rate),
                     str(wav),
-                ]
+                ),
+                tools.SEGMENT_TIMEOUT_S,
+                f"ffmpeg extract of {src.name}",
             )
             if r.returncode != 0:
                 raise RuntimeError(f"ffmpeg extract failed on {src.name}: {r.stderr.strip()}")
@@ -130,9 +144,8 @@ def extract_timeline_audio(
         concat_list = tmp_dir / "concat.txt"
         concat_list.write_text("".join(f"file '{w}'\n" for w in seg_wavs))
 
-        r = _run(
-            [
-                "ffmpeg",
+        r = tools.run(
+            tools.ffmpeg(
                 "-y",
                 "-loglevel",
                 "error",
@@ -145,7 +158,9 @@ def extract_timeline_audio(
                 "-c",
                 "copy",
                 str(out_path),
-            ]
+            ),
+            tools.CONCAT_TIMEOUT_S,
+            "ffmpeg concat",
         )
         if r.returncode != 0:
             raise RuntimeError(f"ffmpeg concat failed: {r.stderr.strip()}")
@@ -172,6 +187,7 @@ def cutmaster_extract_timeline_audio(
     track_index: int = 1,
     sample_rate: int = 16000,
     channels: int = 1,
+    timeline: str = "",
 ) -> str:
     """Extract the current timeline's audio to a WAV via ffmpeg (source files).
 
@@ -181,6 +197,7 @@ def cutmaster_extract_timeline_audio(
         track_index: 1-based audio track to read (default A1).
         sample_rate: Output sample rate (default 16000 Hz, optimal for STT).
         channels: Output channel count (default 1 mono).
+        timeline: Timeline unique id (or name) to read; empty = the current timeline.
 
     Returns a JSON payload with ``path``, ``duration_s``, ``segments``.
 
@@ -191,9 +208,12 @@ def cutmaster_extract_timeline_audio(
           ``cutmaster_quick_deliver`` with an audio-only preset.
     """
     _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "Error: No current timeline."
+    if timeline:
+        tl = resolve_timeline(project, timeline)
+    else:
+        tl = project.GetCurrentTimeline()
+        if not tl:
+            raise TimelineNotFound("No current timeline.")
 
     if not out_path:
         ts = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")

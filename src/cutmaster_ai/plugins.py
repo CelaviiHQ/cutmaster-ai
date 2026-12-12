@@ -20,7 +20,9 @@ names, consumed by ``GET /pro/status`` and ``licensing.current_tier()``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from importlib.metadata import entry_points
 from typing import TYPE_CHECKING
 
@@ -57,6 +59,48 @@ def _load_group(group: str) -> list[tuple[str, object]]:
     return loaded
 
 
+def _tool_annotations(mcp) -> dict | None:
+    """``{tool name: annotations}`` for the server, or ``None`` when it cannot be listed."""
+    try:
+        coro = mcp.list_tools()
+        if not asyncio.iscoroutine(coro):
+            return None
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            tools = asyncio.run(coro)
+        else:  # called from inside a loop: run the listing on its own thread
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                tools = pool.submit(asyncio.run, coro).result()
+        return {t.name: t.annotations for t in tools}
+    except Exception:
+        log.debug("could not list tools to check plugin annotations", exc_info=True)
+        return None
+
+
+def _warn_unannotated(plugin: str, before: dict | None, after: dict | None) -> None:
+    """One warning per plugin naming the tools it registered without annotations.
+
+    An unannotated MCP tool is treated by clients as destructive and open-world.
+    The OSS completeness test cannot see plugin tools.  A plugin opts out of the
+    warning by passing ``annotations=`` itself, or by naming its tools so
+    ``safety/classes.py`` classifies them (the registration wrapper then annotates).
+    """
+    if before is None or after is None:
+        return
+    from .safety.annotations import is_annotated
+
+    bare = sorted(n for n, a in after.items() if n not in before and not is_annotated(a))
+    if bare:
+        log.warning(
+            "plugin %s registered %d tool(s) without annotations (clients treat them as "
+            "destructive and open-world): %s",
+            plugin,
+            len(bare),
+            ", ".join(bare),
+        )
+
+
 def discover_tools(mcp: FastMCP) -> list[str]:
     """Discover and register MCP tool plugins.
 
@@ -66,9 +110,11 @@ def discover_tools(mcp: FastMCP) -> list[str]:
     """
     names: list[str] = []
     for name, register in _load_group(TOOLS_GROUP):
+        before = _tool_annotations(mcp)
         try:
             register(mcp)  # type: ignore[operator]
             names.append(name)
+            _warn_unannotated(name, before, _tool_annotations(mcp))
             log.info("Registered MCP tool plugin: %s", name)
         except Exception:
             log.exception("Plugin %s failed during register_tools()", name)

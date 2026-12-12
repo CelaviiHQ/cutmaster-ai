@@ -11,42 +11,40 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .. import resolve_gate
+from ..addressing import resolve_timeline
 from ..config import mcp
 from ..cutmaster.media.ffmpeg_audio import extract_timeline_audio
 from ..cutmaster.stt.base import DEFAULT_PROVIDER, transcribe_audio
-from ..errors import safe_resolve_call
+from ..errors import TimelineNotFound, safe_resolve_call
 from ..resolve import _boilerplate, _resolve_safe_dir
 
 _VALID_FORMATS = ("json", "srt", "vtt", "txt")
 
 
-def _find_timeline(project, name: str):
-    """Return a timeline by name, or the current timeline when ``name`` is empty."""
-    if not name:
-        tl = project.GetCurrentTimeline()
-        if tl is None:
-            raise ValueError("No current timeline — open one or pass timeline_name.")
-        return tl
+def _find_timeline(project, name: str = "", timeline_id: str = ""):
+    """Return a timeline by id, else by name, else the current one.
 
-    count = int(project.GetTimelineCount() or 0)
-    for i in range(1, count + 1):
-        tl = project.GetTimelineByIndex(i)
-        if tl is None:
-            continue
-        if (tl.GetName() or "") == name:
-            return tl
-    raise ValueError(f"Timeline '{name}' not found in current project.")
+    Addressed without switching Resolve's current timeline; a name that matches two
+    timelines raises ``AmbiguousAddress`` listing their ids.
+    """
+    ref = timeline_id or name
+    if ref:
+        return resolve_timeline(project, ref)
+    tl = project.GetCurrentTimeline()
+    if tl is None:
+        raise TimelineNotFound("No current timeline — open one or pass timeline_name.")
+    return tl
 
 
 def _fmt_ts(seconds: float, *, vtt: bool = False) -> str:
     """``HH:MM:SS,mmm`` (SRT) or ``HH:MM:SS.mmm`` (VTT)."""
-    if seconds < 0:
-        seconds = 0.0
-    h, rem = divmod(seconds, 3600)
-    m, s = divmod(rem, 60)
-    ms = int(round((s - int(s)) * 1000))
+    total_ms = max(0, int(round(seconds * 1000)))  # carry first: 1.9996 s is 2000 ms, not 1.1000
+    h, rem = divmod(total_ms, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    sec, ms = divmod(rem, 1000)
     sep = "." if vtt else ","
-    return f"{int(h):02d}:{int(m):02d}:{int(s):02d}{sep}{ms:03d}"
+    return f"{h:02d}:{m:02d}:{sec:02d}{sep}{ms:03d}"
 
 
 def _group_into_cues(
@@ -129,16 +127,19 @@ def cutmaster_transcribe_timeline(
     provider: str = "",
     output_format: str = "json",
     keep_audio: bool = False,
+    timeline_id: str = "",
 ) -> str:
     """Transcribe an entire timeline's audio in one call.
 
     Extracts the timeline's audio to a temp WAV (via ffmpeg on source
     files — no Resolve render queue), then transcribes with Deepgram or
     Gemini. Word-level timestamps with diarization (Deepgram) are
-    preserved.
+    preserved. Sends the timeline's audio to the chosen provider (Deepgram or
+    Google Gemini).
 
     Args:
-        timeline_name: Timeline to transcribe. Empty = current timeline.
+        timeline_name: Timeline to transcribe. Empty = current timeline. A name that
+            matches two timelines is refused; pass ``timeline_id`` then.
         output_dir: Directory to write the transcript into. Empty =
             ``~/Documents/resolve-exports/transcripts``.
         audio_track: 1-based audio track index. ``0`` = auto-pick
@@ -150,6 +151,8 @@ def cutmaster_transcribe_timeline(
             preserves per-word timestamps + speaker IDs + confidence.
         keep_audio: If True, leave the intermediate WAV next to the
             transcript instead of deleting it.
+        timeline_id: Timeline unique id; takes precedence over ``timeline_name``.
+            Resolve's current timeline is not changed either way.
 
     Returns:
         JSON string with ``path``, ``timeline``, ``provider``,
@@ -159,7 +162,7 @@ def cutmaster_transcribe_timeline(
         raise ValueError(f"output_format must be one of {_VALID_FORMATS}, got {output_format!r}.")
 
     _, project, _ = _boilerplate()
-    tl = _find_timeline(project, timeline_name)
+    tl = _find_timeline(project, timeline_name, timeline_id)
     tl_name = tl.GetName() or "timeline"
 
     out_root = output_dir.strip() or str(
@@ -179,7 +182,8 @@ def cutmaster_transcribe_timeline(
         audio_info = extract_timeline_audio(tl, audio_dest, track_index=track_arg)
 
         chosen_provider = (provider or DEFAULT_PROVIDER).lower()
-        transcript = transcribe_audio(audio_dest, provider=chosen_provider)
+        with resolve_gate.released():  # speech-to-text needs no Resolve call
+            transcript = transcribe_audio(audio_dest, provider=chosen_provider)
         words = [w.model_dump() for w in transcript.words]
 
         if output_format == "json":

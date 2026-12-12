@@ -102,3 +102,9 @@ from . import resources  # noqa: F401, E402
 from .plugins import discover_tools  # noqa: E402
 
 discover_tools(mcp)
+
+# Safe mode, code-execution switch and audit log (L0-F-013).  Applied last so the
+# tag rules see every tool; done at import so `python -m cutmaster_ai` is covered.
+from .safety import destructive as _destructive  # noqa: E402
+
+_destructive.install(mcp)

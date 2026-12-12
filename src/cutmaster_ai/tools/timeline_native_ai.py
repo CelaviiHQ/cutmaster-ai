@@ -2,23 +2,31 @@
 
 Studio-only. Each wrapper triggers a documented timeline method:
 
-- ``CreateSubtitlesFromAudio({autoCaptionSettings})`` — README line 395, settings
-  spec at lines 720–760. Returns ``Bool``.
-- ``DetectSceneCuts()``                              — README line 398. Returns
-  ``Bool``. **Destructive** — inserts scene cuts into the current timeline; we
-  snapshot the project first via ``snapshot_project``.
+- ``CreateSubtitlesFromAudio({autoCaptionSettings})`` — non-blocking since 21.1.1;
+  progress is read from ``Project.GetCreateSubtitlesFromAudioStatus()``.  A *string*
+  return is Resolve's failure reason (an Extras pack missing, for example).
+- ``DetectSceneCuts()`` — non-blocking since 21.1.1; progress is read from
+  ``Project.GetDetectSceneCutsStatus()``.  **Destructive** — inserts scene cuts into
+  the timeline; we snapshot the project first via ``snapshot_project``.
+
+Neither call's return value means the work is done.  The tools wait on the status
+getter (``wait_seconds``), hold the target timeline until the job ends, and count
+subtitle tracks / timeline items only after the status is ``Complete``.
 
 Caption settings constants are looked up at runtime from the live ``resolve``
 handle (e.g. ``resolve.AUTO_CAPTION_ENGLISH``) so we don't hard-code the
-numeric enum values — they can shift between Resolve builds. Verified live on
-Resolve 21.0.0b.20 Studio. See ``api_verification.md``.
+numeric enum values — they can shift between Resolve builds. See
+``api_verification.md``.
 """
 
 import json
 
+from .. import context
 from ..config import mcp
-from ..errors import safe_resolve_call
+from ..errors import InvalidAddress, WriteNotApplied, api_has, safe_resolve_call
 from ..resolve import _boilerplate, _require_studio
+from ..utils import jobwait
+from .timeline_mgmt import _count_items
 
 # Caption language friendly-name → Resolve constant suffix
 _LANGUAGES: dict[str, str] = {
@@ -55,7 +63,11 @@ _LINE_BREAKS: dict[str, str] = {
 
 
 def _resolve_constant(resolve, suffix: str, label: str) -> float | int:
-    """Look up a constant on the live resolve object; raise if missing."""
+    """Look up a constant on the live resolve object; raise if missing.
+
+    Constants register after a timeline has been fetched, and the test is
+    ``is None``: a value of 0.0 is a real constant.
+    """
     value = getattr(resolve, suffix, None)
     if value is None:
         raise ValueError(
@@ -63,6 +75,84 @@ def _resolve_constant(resolve, suffix: str, label: str) -> float | int:
             "Resolve build — likely a version mismatch."
         )
     return value
+
+
+def _caption_settings(
+    resolve,
+    form: str,
+    lang_key: str,
+    preset_key: str,
+    break_key: str,
+    gap_frames: int,
+    chars_per_line: int,
+    extended: bool,
+) -> dict:
+    """The ``autoCaptionSettings`` dict in one of two key forms.
+
+    ``enum``: the ``SUBTITLE_*`` constants as keys (what the code has always sent;
+    measured on 21.0).  ``string``: the keys the 21.2.1 stub types
+    (``language``, ``captionPreset``, ``charsPerLine``, ``lineBreak``, ``gap``,
+    ``extendedLanguageSupport``).  Which one 21.2.1 accepts is unresolved until a
+    scratch-project probe; the caller picks, and a rejected key form is silent, so
+    this never retries with the other one.
+    """
+    lang = _resolve_constant(resolve, _LANGUAGES[lang_key], "language value")
+    preset = _resolve_constant(resolve, _PRESETS[preset_key], "caption preset value")
+    brk = _resolve_constant(resolve, _LINE_BREAKS[break_key], "line break value")
+    if form == "string":
+        settings: dict = {
+            "language": lang,
+            "captionPreset": preset,
+            "lineBreak": brk,
+            "gap": gap_frames,
+        }
+        if chars_per_line:
+            settings["charsPerLine"] = chars_per_line
+        if extended:
+            settings["extendedLanguageSupport"] = True
+        return settings
+    if form != "enum":
+        raise InvalidAddress("settings_form must be 'enum' or 'string'")
+    if extended:
+        raise InvalidAddress("extended_language_support needs settings_form='string'")
+    settings = {
+        _resolve_constant(resolve, "SUBTITLE_LANGUAGE", "language key"): lang,
+        _resolve_constant(resolve, "SUBTITLE_CAPTION_PRESET", "caption preset key"): preset,
+        _resolve_constant(resolve, "SUBTITLE_LINE_BREAK", "line break key"): brk,
+        _resolve_constant(resolve, "SUBTITLE_GAP", "gap key"): gap_frames,
+    }
+    if chars_per_line:
+        settings[_resolve_constant(resolve, "SUBTITLE_CHARS_PER_LINE", "chars-per-line key")] = (
+            chars_per_line
+        )
+    return settings
+
+
+def _job_summary(rec: dict) -> dict:
+    return {
+        "state": rec.get("state"),
+        "status": rec.get("status"),
+        "percent": rec.get("percent"),
+        "error": rec.get("error"),
+        "elapsed": round(float(rec.get("elapsed") or 0.0), 2),
+        "timed_out": bool(rec.get("timed_out")),
+        "note": rec.get("note"),
+    }
+
+
+def _missing_extras(resolve) -> list:
+    """Extras packages that are not installed (best effort; shape is read defensively)."""
+    if not api_has(resolve, "GetExtrasPackages"):
+        return []
+    try:
+        packages = resolve.GetExtrasPackages() or []
+    except Exception:
+        return []
+    out = []
+    for pkg in packages:
+        if isinstance(pkg, dict) and str(pkg.get("status", "")).lower() != "installed":
+            out.append({"name": pkg.get("name") or pkg.get("id"), "status": pkg.get("status")})
+    return out
 
 
 @mcp.tool
@@ -73,8 +163,20 @@ def cutmaster_create_subtitles_from_audio(
     chars_per_line: int = 0,
     line_break: str = "single",
     gap_frames: int = 0,
+    wait_seconds: float = 120.0,
+    extended_language_support: bool = False,
+    settings_form: str = "enum",
+    timeline: str = "",
 ) -> str:
-    """Generate a subtitle track on the current timeline via Resolve's AI.
+    """Generate a subtitle track on a timeline via Resolve's AI.
+
+    The call returns before captions exist (non-blocking since Resolve 21.1.1).  The
+    tool polls ``GetCreateSubtitlesFromAudioStatus`` until the job is ``Complete``,
+    ``Cancelled`` or ``Failed``, holds the target timeline until then, and counts
+    subtitle tracks before and after: the count is the verdict, since an accepted
+    job can still add nothing.  A call that outlives ``wait_seconds`` returns
+    ``complete: false`` and the job keeps running (nothing is cancelled).  A subtitle
+    track must be styled once in the UI before text applies.
 
     Args:
         language: ``auto`` (Resolve detects), or one of: ``english`` /
@@ -90,8 +192,15 @@ def cutmaster_create_subtitles_from_audio(
             chosen preset.
         line_break: ``single`` (one line per caption) or ``double``.
         gap_frames: 0–10. ``0`` = no gap between cues.
+        wait_seconds: How long to wait for the job (0 returns the first status at once).
+        extended_language_support: Enable extended languages (21.1.2+; fails when the
+            extended models are not installed). Needs ``settings_form='string'``.
+        settings_form: ``enum`` (SUBTITLE_* constants as keys, the form measured on
+            21.0) or ``string`` (the string keys the 21.2.1 stub documents). Which one
+            21.2.1 accepts is unmeasured; a rejected form is silent.
+        timeline: Timeline name or unique id; empty = the current timeline.
 
-    Studio only. Inserts a new subtitle track on the current timeline.
+    Studio only.
     """
     _require_studio("CreateSubtitlesFromAudio")
     lang_key = language.strip().lower()
@@ -107,43 +216,57 @@ def cutmaster_create_subtitles_from_audio(
         raise ValueError("gap_frames must be 0..10.")
     if chars_per_line and not (1 <= chars_per_line <= 60):
         raise ValueError("chars_per_line must be 0 (default) or 1..60.")
+    if wait_seconds < 0:
+        raise ValueError("wait_seconds must be 0 or more.")
 
     resolve, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if tl is None:
-        return "No current timeline."
-
-    # Build the autoCaptionSettings dict using live constant lookups.
-    settings = {
-        _resolve_constant(resolve, "SUBTITLE_LANGUAGE", "language key"): _resolve_constant(
-            resolve, _LANGUAGES[lang_key], "language value"
-        ),
-        _resolve_constant(
-            resolve, "SUBTITLE_CAPTION_PRESET", "caption preset key"
-        ): _resolve_constant(resolve, _PRESETS[preset_key], "caption preset value"),
-        _resolve_constant(resolve, "SUBTITLE_LINE_BREAK", "line break key"): _resolve_constant(
-            resolve, _LINE_BREAKS[break_key], "line break value"
-        ),
-        _resolve_constant(resolve, "SUBTITLE_GAP", "gap key"): gap_frames,
-    }
-    if chars_per_line:
-        settings[_resolve_constant(resolve, "SUBTITLE_CHARS_PER_LINE", "chars-per-line key")] = (
-            chars_per_line
+    with context.restoring_timeline(project, timeline or None) as tl:
+        if tl is None:
+            return "No current timeline."
+        settings = _caption_settings(
+            resolve,
+            settings_form,
+            lang_key,
+            preset_key,
+            break_key,
+            gap_frames,
+            chars_per_line,
+            extended_language_support,
         )
-
-    ok = tl.CreateSubtitlesFromAudio(settings)
-    if not ok:
-        return (
-            "Resolve refused to generate subtitles. Common causes: timeline "
-            "audio missing, no speech detected, or transcription engine not yet "
-            "ready (try again in a moment)."
+        tracks_before = int(tl.GetTrackCount("subtitle") or 0)
+        rec = jobwait.run_and_wait(
+            lambda: tl.CreateSubtitlesFromAudio(settings),
+            "subtitles",
+            timeout=float(wait_seconds),
+            project=project,
         )
+        tracks_after = int(tl.GetTrackCount("subtitle") or 0)
+        timeline_name = tl.GetName()
+    job = _job_summary(rec)
+    if rec["state"] == "not-started":
+        extras = _missing_extras(resolve)
+        raise WriteNotApplied(
+            f"Resolve did not start the caption job: {rec.get('error') or rec.get('note')}"
+            + (f". Extras packages not installed: {extras}" if extras else "")
+        )
+    if rec["state"] in ("failed", "cancelled"):
+        extras = _missing_extras(resolve)
+        raise WriteNotApplied(
+            f"the caption job {rec['state']}: {rec.get('error') or rec.get('status')}"
+            + (f". Extras packages not installed: {extras}" if extras else "")
+        )
+    complete = rec["state"] in ("complete", "blocking-build")
     return json.dumps(
         {
-            "created": True,
-            "timeline": tl.GetName(),
+            "timeline": timeline_name,
             "language": lang_key,
             "preset": preset_key,
+            "settings_form": settings_form,
+            "job": job,
+            "complete": complete,
+            "subtitle_tracks_before": tracks_before,
+            "subtitle_tracks_after": tracks_after,
+            "created": complete and tracks_after > tracks_before,
         },
         indent=2,
     )
@@ -151,47 +274,59 @@ def cutmaster_create_subtitles_from_audio(
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_detect_scene_cuts(timeline_name: str = "") -> str:
+def cutmaster_detect_scene_cuts(
+    timeline_name: str = "", wait_seconds: float = 120.0, timeline: str = ""
+) -> str:
     """Run Resolve's AI scene-cut detector on a timeline.
 
     Args:
-        timeline_name: Timeline to operate on. Empty = current timeline.
+        timeline_name: Deprecated alias of ``timeline``.
+        wait_seconds: How long to wait for the job (0 returns the first status at once).
+        timeline: Timeline name or unique id to operate on. Empty = current timeline.
 
-    **Destructive** — inserts cuts directly into the timeline. The
-    wrapper snapshots the project first via
-    ``snapshot_project(... label="pre_detect_scene_cuts")`` so the
-    operation is reversible via existing snapshot tooling. Studio only.
+    **Destructive** — inserts cuts directly into the timeline. The call returns
+    before the work is done (non-blocking since Resolve 21.1.1): the tool polls
+    ``GetDetectSceneCutsStatus`` until the job ends, holds the timeline until then,
+    restores the caller's timeline, and reports the item-count delta counted after
+    ``Complete``.  A call that outlives ``wait_seconds`` returns ``complete: false``
+    and the job keeps running.  The wrapper snapshots the project first via
+    ``snapshot_project(... label="pre_detect_scene_cuts")``. Studio only.
     """
     from ..cutmaster.core.snapshot import snapshot_project  # local import
 
     _require_studio("DetectSceneCuts")
+    if wait_seconds < 0:
+        raise ValueError("wait_seconds must be 0 or more.")
     resolve, project, _ = _boilerplate()
+    target = timeline or timeline_name or None
 
-    if timeline_name:
-        tl = None
-        count = int(project.GetTimelineCount() or 0)
-        for i in range(1, count + 1):
-            candidate = project.GetTimelineByIndex(i)
-            if candidate is not None and (candidate.GetName() or "") == timeline_name:
-                tl = candidate
-                break
-        if tl is None:
-            return f"Timeline '{timeline_name}' not found."
-        # Make it current — DetectSceneCuts operates on the current timeline.
-        project.SetCurrentTimeline(tl)
-    else:
-        tl = project.GetCurrentTimeline()
+    with context.restoring_timeline(project, target) as tl:
         if tl is None:
             return "No current timeline."
-
-    snap = snapshot_project(resolve, project, label="pre_detect_scene_cuts")
-    ok = tl.DetectSceneCuts()
-    if not ok:
-        return f"Resolve refused to detect scene cuts on '{tl.GetName()}'."
+        snap = snapshot_project(resolve, project, label="pre_detect_scene_cuts")
+        items_before = _count_items(tl, ("video",))
+        rec = jobwait.run_and_wait(
+            lambda: tl.DetectSceneCuts(),
+            "scene_cuts",
+            timeout=float(wait_seconds),
+            project=project,
+        )
+        items_after = _count_items(tl, ("video",))
+        name = tl.GetName()
+    if rec["state"] in ("not-started", "failed", "cancelled"):
+        raise WriteNotApplied(
+            f"scene-cut detection on '{name}' did not run to completion "
+            f"({rec['state']}: {rec.get('error') or rec.get('note') or rec.get('status')})"
+        )
+    complete = rec["state"] in ("complete", "blocking-build")
     return json.dumps(
         {
-            "detected": True,
-            "timeline": tl.GetName(),
+            "timeline": name,
+            "job": _job_summary(rec),
+            "complete": complete,
+            "items_before": items_before,
+            "items_after": items_after if complete else None,
+            "cuts_added": (items_after - items_before) if complete else None,
             "snapshot": snap.get("path"),
         },
         indent=2,

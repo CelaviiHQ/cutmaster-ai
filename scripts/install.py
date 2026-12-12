@@ -199,6 +199,11 @@ MCP_CLIENTS = [
 # ---------------------------------------------------------------------------
 
 
+def _drop_empty(env: dict) -> dict:
+    """An environment block without empty values (an empty value overrides a real one)."""
+    return {k: v for k, v in env.items() if v not in (None, "")}
+
+
 def build_server_entry(python_path: str, server_dir: str) -> dict:
     """Standard MCP server config entry."""
     return {
@@ -214,7 +219,7 @@ def build_zed_entry(python_path: str, server_dir: str) -> dict:
         "command": {
             "path": python_path,
             "args": ["-m", SERVER_MODULE],
-            "env": {"PYTHONPATH": str(SRC_DIR)},
+            "env": _drop_empty({"PYTHONPATH": str(SRC_DIR)}),
         },
         "settings": {},
     }
@@ -225,32 +230,107 @@ def build_zed_entry(python_path: str, server_dir: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
+class ConfigUnreadable(Exception):
+    """An existing client config does not parse; it must not be overwritten."""
+
+
+def strip_jsonc(text: str) -> str:
+    """Remove ``//`` and ``/* */`` comments and trailing commas, leaving strings alone."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i : j + 1])
+            i = j + 1
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+        else:
+            out.append(ch)
+            i += 1
+    cleaned = "".join(out)
+    # a trailing comma: a comma followed only by whitespace and a closing bracket,
+    # found outside strings (strings were copied whole above, so rescan the same way)
+    result: list[str] = []
+    i, n = 0, len(cleaned)
+    while i < n:
+        ch = cleaned[i]
+        if ch == '"':
+            j = i + 1
+            while j < n and cleaned[j] != '"':
+                j += 2 if cleaned[j] == "\\" else 1
+            result.append(cleaned[i : j + 1])
+            i = j + 1
+        elif ch == ",":
+            k = i + 1
+            while k < n and cleaned[k].isspace():
+                k += 1
+            if k < n and cleaned[k] in "}]":
+                i += 1
+            else:
+                result.append(ch)
+                i += 1
+        else:
+            result.append(ch)
+            i += 1
+    return "".join(result)
+
+
 def read_json(path: Path) -> dict:
-    """Read a JSON file, returning empty dict if missing/invalid."""
+    """Read a JSON or JSONC file.  A missing or empty file is ``{}``.
+
+    A file that exists but does not parse raises :class:`ConfigUnreadable`
+    instead of reading as ``{}``: the caller would then rewrite it with only our
+    server entry and wipe the user's other settings.
+    """
     if not path.is_file():
         return {}
     try:
-        return json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError):
+        text = path.read_text()
+    except OSError as exc:
+        raise ConfigUnreadable(f"cannot read {path}: {exc}") from exc
+    if not text.strip():
         return {}
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        try:
+            data = json.loads(strip_jsonc(text))
+        except json.JSONDecodeError as exc:
+            raise ConfigUnreadable(f"{path} is not valid JSON ({exc}); not overwriting it") from exc
+    if not isinstance(data, dict):
+        raise ConfigUnreadable(f"{path} does not hold a JSON object; not overwriting it")
+    return data
 
 
 def write_json(path: Path, data: dict, dry_run: bool = False) -> bool:
-    """Write JSON with backup. Returns True on success."""
+    """Write JSON atomically, keeping a ``.backup`` of the previous file.  True on success.
+
+    Comments in a JSONC file are not preserved (the ``.backup`` copy keeps them).
+    """
     if dry_run:
         print(f"  [DRY RUN] Would write to {path}")
         print(textwrap.indent(json.dumps(data, indent=2), "    "))
         return True
+    tmp = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        # Backup existing
         if path.is_file():
             backup = path.with_suffix(path.suffix + ".backup")
             shutil.copy2(path, backup)
-        path.write_text(json.dumps(data, indent=2) + "\n")
+        tmp.write_text(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, path)
         return True
     except OSError as exc:
         print(f"  ERROR: Failed to write {path}: {exc}")
+        tmp.unlink(missing_ok=True)
         return False
 
 
@@ -372,7 +452,10 @@ def configure_client(client: dict, venv_python: str, dry_run: bool = False) -> t
         print(textwrap.indent(json.dumps(preview, indent=2), "    "))
         return True, str(config_path)
 
-    existing = read_json(config_path)
+    try:
+        existing = read_json(config_path)
+    except ConfigUnreadable as exc:
+        return False, str(exc)
     if config_key not in existing:
         existing[config_key] = {}
     existing[config_key][SERVER_NAME] = server_entry
@@ -535,6 +618,8 @@ def main():
 
     print(f"  Start the server: {venv_python} -m {SERVER_MODULE}")
     print()
+    if fail_count:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

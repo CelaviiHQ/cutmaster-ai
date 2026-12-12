@@ -9,12 +9,11 @@ an iPhone sample.
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
 from ...config import mcp
 from ...errors import safe_resolve_call
+from . import tools
 
 
 class VFRProbeError(RuntimeError):
@@ -40,30 +39,32 @@ def detect_vfr(path: Path, tolerance: float = 0.01) -> dict:
 
     Raises:
         FileNotFoundError: file does not exist or ffprobe missing.
-        VFRProbeError: ffprobe errored or reported no frame rate.
+        ValueError: ``path`` starts with ``-`` (it would be read as an option).
+        VFRProbeError: ffprobe errored, timed out or reported no frame rate.
     """
-    if not shutil.which("ffprobe"):
-        raise FileNotFoundError("ffprobe not on PATH.")
+    tools.refuse_option_like(path)
+    tools.require_tool("ffprobe")
     if not Path(path).exists():
         raise FileNotFoundError(str(path))
 
-    r = subprocess.run(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=r_frame_rate,avg_frame_rate,nb_frames,duration",
-            "-of",
-            "json",
-            str(path),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        r = tools.run(
+            tools.ffprobe(
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=r_frame_rate,avg_frame_rate,nb_frames,duration",
+                "-of",
+                "json",
+                str(path),
+            ),
+            tools.FFPROBE_TIMEOUT_S,
+            f"ffprobe of {Path(path).name}",
+        )
+    except RuntimeError as exc:
+        raise VFRProbeError(str(exc)) from exc
     if r.returncode != 0:
         raise VFRProbeError(f"ffprobe failed: {r.stderr.strip()}")
 

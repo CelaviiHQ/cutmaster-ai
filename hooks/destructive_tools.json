@@ -3,7 +3,6 @@
   "destructive": [
     "cutmaster_apply_grade_from_drx",
     "cutmaster_archive_project",
-    "cutmaster_clear_clip_color",
     "cutmaster_clear_clip_transcription",
     "cutmaster_clear_item_flags",
     "cutmaster_close_project",

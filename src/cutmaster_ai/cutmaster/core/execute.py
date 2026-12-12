@@ -26,6 +26,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ... import compat, readback
+from ...addressing import walk_clips
+from ...errors import ResolveError, TimelineSwitchFailed
 from ...resolve import _boilerplate
 from ..analysis import captions
 from ..media.formats import FormatSpec, get_format
@@ -34,7 +37,7 @@ from ..resolve_ops.secondary_tracks import collect_secondary_track_overlaps
 from ..resolve_ops.segments import ResolvedCutSegment
 from ..resolve_ops.subclips import append_subclips_with_ranges
 from .pipeline import _find_timeline_by_name
-from .snapshot import snapshot_project
+from .snapshot import SnapshotUnavailable, snapshot_project
 
 log = logging.getLogger("cutmaster-ai.cutmaster.execute")
 
@@ -72,32 +75,106 @@ def _unique_timeline_name(project, base: str) -> str:
     return f"{base}_{n}"
 
 
+def _set_current_checked(project, tl) -> None:
+    """Make ``tl`` current and prove it by reading the current timeline's id back.
+
+    ``SetCurrentTimeline`` can answer True and stay put (or False and stay put);
+    appending after that would write the cut into the user's source timeline.
+    """
+    try:
+        readback.set_current_timeline_checked(project, tl)
+    except TimelineSwitchFailed as exc:
+        raise ExecuteError(str(exc)) from exc
+
+
+def _discard_failed_build(project, media_pool, new_tl, starting) -> None:
+    """Delete a half-built timeline and put the user back on the one they started on.
+
+    Resolve picks "another" current timeline after a delete (in practice the last
+    in the list), so the starting timeline is restored explicitly. Failures here
+    are logged, never raised: the caller is already unwinding a real error.
+    """
+    try:
+        deleted = media_pool.DeleteTimelines([new_tl])
+        if not deleted:
+            log.warning("execute: DeleteTimelines returned %r for the failed build", deleted)
+    except Exception as exc:
+        log.warning("execute: could not delete the failed build (%s)", exc)
+    if starting is None:
+        return
+    try:
+        current = project.GetCurrentTimeline()
+        if not current or current.GetUniqueId() != starting.GetUniqueId():
+            _set_current_checked(project, starting)
+    except Exception as exc:
+        log.warning("execute: could not restore the starting timeline (%s)", exc)
+
+
 def _apply_format(new_tl, spec: FormatSpec) -> dict[str, Any]:
-    """Set the cut timeline's resolution to the target format.
+    """Set the cut timeline's resolution to the target format and read it back.
 
     Timelines inherit resolution from the project by default; we flip
     ``useCustomSettings`` first so our width/height take effect without
     touching project-wide settings (which would affect the source
-    timeline too). Per spec: Resolve's scripting API surface for these
-    keys is empirically validated — we tolerate failures so this phase
-    doesn't block on a per-build API quirk.
+    timeline too). ``SetSettings`` reports failure by returning False, so the
+    width and height are read back: the result carries
+    ``{requested, readback, verified}`` and a mismatch sets
+    ``resolution_warning`` instead of passing a 16:9 cut off as ``vertical_short``.
     """
     result: dict[str, Any] = {
         "format": spec.key,
         "width": spec.width,
         "height": spec.height,
     }
+    custom = {
+        "useCustomSettings": "1",
+        "timelineResolutionWidth": str(spec.width),
+        "timelineResolutionHeight": str(spec.height),
+    }
+    problem: str | None = None
     try:
-        new_tl.SetSetting("useCustomSettings", "1")
-    except Exception as exc:  # pragma: no cover — Resolve edge case
-        log.info("execute: SetSetting useCustomSettings failed (%s)", exc)
-    try:
-        new_tl.SetSetting("timelineResolutionWidth", str(spec.width))
-        new_tl.SetSetting("timelineResolutionHeight", str(spec.height))
+        written = compat.set_settings(new_tl, custom)
+        if not written:
+            # Some builds want the custom-settings switch applied before the size keys.
+            written = compat.set_settings(new_tl, {"useCustomSettings": "1"})
+            if written:
+                written = compat.set_settings(
+                    new_tl,
+                    {k: v for k, v in custom.items() if k != "useCustomSettings"},
+                )
+        if not written:
+            problem = f"SetSettings refused {written.failed_key!r}"
     except Exception as exc:  # pragma: no cover — Resolve edge case
         log.warning("execute: could not set timeline resolution (%s)", exc)
-        result["resolution_warning"] = str(exc)
+        problem = str(exc)
+
+    def _read() -> dict | None:
+        settings = compat.get_settings(new_tl)
+        got = {
+            "width": settings.get("timelineResolutionWidth"),
+            "height": settings.get("timelineResolutionHeight"),
+        }
+        return None if all(v is None for v in got.values()) else got
+
+    check = readback.verify_by_readback(None, _read, {"width": spec.width, "height": spec.height})
+    result.update(
+        requested=check["requested"], readback=check["readback"], verified=check["verified"]
+    )
+    if problem:
+        result["resolution_warning"] = problem
+    elif check["verified"] is False:
+        result["resolution_warning"] = (
+            f"timeline reads {check['readback']} after the write, not {spec.width}x{spec.height}"
+        )
     return result
+
+
+def _timeline_fps_or_raise(tl, what: str) -> float:
+    raw = compat.get_setting(tl, "timelineFrameRate")
+    try:
+        return float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ExecuteError(f"{what}: frame rate is unreadable ({raw!r})") from exc
 
 
 def _write_captions_file(
@@ -157,6 +234,52 @@ def _ensure_tracks(new_tl, track_type: str, wanted: int) -> tuple[bool, str | No
     return True, None
 
 
+def _append_secondary_layers(
+    project, media_pool, source_tl, new_tl, resolved: list[dict], build: str | None
+) -> tuple[int, list[str]]:
+    """v6 secondary pass: carry V2+/A2+ items into the cut. Never raises for Resolve refusals.
+
+    The V1+A1 cut is already in place, so every problem here is a warning.
+    Returns ``(appended, warnings)``.
+    """
+    resolved_models = [ResolvedCutSegment(**piece) for piece in resolved]
+    segments, warnings = collect_secondary_track_overlaps(source_tl, new_tl, resolved_models)
+    if not segments:
+        return 0, warnings
+
+    def skip(reason: str) -> tuple[int, list[str]]:
+        warnings.append(f"secondary-track pass skipped: {reason}")
+        return 0, warnings
+
+    # AppendToTimeline writes to the current timeline; a refused switch skips this
+    # pass rather than appending into whatever timeline is current.
+    try:
+        _set_current_checked(project, new_tl)
+    except ExecuteError as exc:
+        return skip(str(exc))
+
+    # CreateEmptyTimeline defaults to 1V/1A. AppendToTimeline with a trackIndex
+    # pointing at a non-existent track lands on track 1, so add tracks up to the
+    # highest index the helper requested before appending.
+    max_v = max((s["track_index"] for s in segments if s["media_type"] == "video"), default=1)
+    max_a = max((s["track_index"] for s in segments if s["media_type"] == "audio"), default=1)
+    tracks_ok, reason = _ensure_tracks(new_tl, "video", max_v)
+    if tracks_ok:
+        tracks_ok, reason = _ensure_tracks(new_tl, "audio", max_a)
+    if not tracks_ok:
+        return skip(str(reason))
+
+    try:
+        result = append_subclips_with_ranges(
+            project, media_pool, segments, timeline=new_tl, build=build
+        )
+    except Exception as exc:
+        return skip(str(exc))
+    warnings.extend(result.get("errors", []))
+    warnings.extend(result.get("warnings", []))
+    return int(result.get("appended", 0)), warnings
+
+
 def _populate_subtitle_track(resolve, media_pool, new_tl, srt_path: str) -> dict[str, Any]:
     """Best-effort: import the SRT and drop it onto a new subtitle track.
 
@@ -208,9 +331,9 @@ def _populate_subtitle_track(resolve, media_pool, new_tl, srt_path: str) -> dict
 
     # MediaPool path (the documented Resolve 21 route).
     try:
-        items = media_pool.ImportMedia([srt_path]) or []
+        items = compat.import_media(media_pool, [srt_path]) or []
     except Exception as exc:  # pragma: no cover — API quirk
-        return {"ok": False, "reason": f"ImportMedia([srt]) raised: {exc}"}
+        return {"ok": False, "reason": f"ImportMedia(srt) raised: {exc}"}
     if not items:
         return {"ok": False, "reason": "ImportMedia returned no MediaPoolItems for SRT"}
 
@@ -224,7 +347,7 @@ def _populate_subtitle_track(resolve, media_pool, new_tl, srt_path: str) -> dict
     if sub_idx:
         clip_info["trackIndex"] = sub_idx
     try:
-        appended = media_pool.AppendToTimeline([clip_info]) or []
+        appended = compat.append_to_timeline(media_pool, clip_info) or []
     except Exception as exc:  # pragma: no cover — API quirk
         return {"ok": False, "reason": f"AppendToTimeline(srt) raised: {exc}"}
     if not appended:
@@ -294,7 +417,12 @@ def execute_plan(
     either way.
 
     Raises :class:`ExecuteError` on any pre-flight or build failure, or
-    :class:`ExecuteCancelled` if ``cancel_check`` returned True.
+    :class:`ExecuteCancelled` if ``cancel_check`` returned True. When the build
+    fails after the new timeline exists, it is deleted and the timeline the user
+    started on is made current again.
+
+    Resolve section: everything from ``_boilerplate()`` to the return. See the
+    comment at its start for what is and is not Resolve work.
     """
     plan = run.get("plan")
     if not plan:
@@ -315,6 +443,11 @@ def execute_plan(
     captions_enabled = bool(user_settings.get("captions_enabled"))
     safe_zones_enabled = bool(user_settings.get("safe_zones_enabled"))
 
+    # ---- Resolve section: everything from here to the return touches Resolve
+    # (snapshot, timeline create, appends, markers, caption import, restores).
+    # The route runs it as one ``asyncio.to_thread``, so one gate hold covers it
+    # (L9-E-007). Plan validation above and the SRT file write are the only
+    # non-Resolve work in this function.
     resolve, project, media_pool = _boilerplate()
 
     # 1. Pre-flight
@@ -324,17 +457,45 @@ def execute_plan(
             f"Source timeline '{run['timeline_name']}' not found (renamed or deleted since analyze)"
         )
 
-    source_fps = float(source_tl.GetSetting("timelineFrameRate"))
+    source_fps = _timeline_fps_or_raise(source_tl, "source timeline")
+
+    # Every planned segment must still resolve to a media pool item. Checking
+    # now means a missing source costs no timeline create/delete, and the cut
+    # is never silently shortened (every later marker, caption and secondary
+    # layer position assumes the planned cursor).
+    segments_payload: list[dict] = [
+        {
+            "source_item_id": piece["source_item_id"],
+            "start_frame": piece["source_in_frame"],
+            "end_frame": piece["source_out_frame"],
+            "track_index": 1,
+            "media_type": "both",
+        }
+        for piece in resolved
+    ]
+    pool_ids = {clip.GetUniqueId() for _, clip in walk_clips(media_pool.GetRootFolder())}
+    unresolved = sorted(
+        {str(seg["source_item_id"]) for seg in segments_payload} - {str(i) for i in pool_ids}
+    )
+    if unresolved:
+        raise ExecuteError(
+            "segments not placed: source media pool item(s) not found: " + ", ".join(unresolved)
+        )
 
     _check_cancel(cancel_check, "pre-snapshot")
 
     # 2. Snapshot (before any mutation)
     log.info("execute: snapshotting project before build")
-    snap = snapshot_project(resolve, project, label=f"pre_cutmaster_{run['run_id']}")
+    try:
+        snap = snapshot_project(resolve, project, label=f"pre_cutmaster_{run['run_id']}")
+    except SnapshotUnavailable as exc:
+        raise ExecuteError(str(exc)) from exc
 
     _check_cancel(cancel_check, "post-snapshot")
 
-    # 3. Create new timeline
+    # 3. Create new timeline. CreateEmptyTimeline switches the current timeline,
+    # so note where the user started and put them back if the build fails.
+    starting = project.GetCurrentTimeline()
     base_name = (
         custom_name.strip()
         if custom_name and custom_name.strip()
@@ -345,92 +506,56 @@ def execute_plan(
     if not new_tl:
         raise ExecuteError(f"CreateEmptyTimeline('{new_name}') returned None")
 
-    new_fps = float(new_tl.GetSetting("timelineFrameRate"))
-    if abs(new_fps - source_fps) > 0.01:
-        # Abort + clean up so we don't leave a bad timeline behind
-        media_pool.DeleteTimelines([new_tl])
-        raise ExecuteError(
-            f"New timeline fps {new_fps} does not match source {source_fps}. "
-            "Set Project Settings → Timeline frame rate to match and retry."
-        )
-
-    # 3a. Format-specific sizing (v2-10). Applied before append so clips
-    # land into a frame of the intended aspect.
-    format_info = _apply_format(new_tl, fmt_spec)
-    project.SetCurrentTimeline(new_tl)
-
     try:
+        new_fps = _timeline_fps_or_raise(new_tl, "new timeline")
+        if abs(new_fps - source_fps) > 0.01:
+            raise ExecuteError(
+                f"New timeline fps {new_fps} does not match source {source_fps}. "
+                "Set Project Settings → Timeline frame rate to match and retry."
+            )
+
+        # 3a. Format-specific sizing (v2-10). Applied before append so clips
+        # land into a frame of the intended aspect.
+        format_info = _apply_format(new_tl, fmt_spec)
+        _set_current_checked(project, new_tl)
+
         _check_cancel(cancel_check, "pre-append")
-    except ExecuteCancelled:
-        media_pool.DeleteTimelines([new_tl])
-        raise
 
-    # 4. Append segments in order — linked audio follows by default
-    segments_payload: list[dict] = []
-    for piece in resolved:
-        segments_payload.append(
-            {
-                "source_item_id": piece["source_item_id"],
-                "start_frame": piece["source_in_frame"],
-                "end_frame": piece["source_out_frame"],
-                "track_index": 1,
-                "media_type": "both",
-            }
+        # 4. Append segments in order — linked audio follows by default. The
+        # target timeline is passed explicitly: the append helper re-checks the
+        # current timeline immediately before the call.
+        build = resolve.GetVersionString()
+        build = build if isinstance(build, str) else None
+        append_result = append_subclips_with_ranges(
+            project, media_pool, segments_payload, timeline=new_tl, build=build
         )
-
-    append_result = append_subclips_with_ranges(project, media_pool, segments_payload)
-    if append_result["appended"] == 0:
-        media_pool.DeleteTimelines([new_tl])
-        raise ExecuteError(
-            f"AppendToTimeline returned 0 items. errors={append_result.get('errors')}"
-        )
-
-    # v6 — Layer preservation: carry V2+/A2+ items overlapping picked ranges.
-    # Opt-in via user_settings.preserve_secondary_tracks (default off).
-    # Failures here are non-fatal — the V1+A1 cut is already in place, so
-    # log + continue rather than rolling back. Phase 1 scope: skip
-    # speed-ramped segments (deferred). See Implementation/cutmaster_ai/v6/.
-    secondary_appended = 0
-    secondary_warnings: list[str] = []
-    if user_settings.get("preserve_secondary_tracks"):
-        resolved_models = [ResolvedCutSegment(**piece) for piece in resolved]
-        secondary_segments, secondary_warnings = collect_secondary_track_overlaps(
-            source_tl, new_tl, resolved_models
-        )
-        if secondary_segments:
-            # The current timeline must be new_tl so AppendToTimeline targets it.
-            # (CreateEmptyTimeline already set it as current at L283; the main
-            # append left it current. We assert defensively.)
-            project.SetCurrentTimeline(new_tl)
-
-            # CreateEmptyTimeline defaults to 1V/1A. AppendToTimeline with a
-            # trackIndex pointing at a non-existent track silently no-ops, so
-            # we must add tracks up to the highest index the helper requested
-            # before appending.
-            max_v = max(
-                (s["track_index"] for s in secondary_segments if s["media_type"] == "video"),
-                default=1,
+        if append_result["errors"]:
+            raise ExecuteError("segments not placed: " + "; ".join(append_result["errors"]))
+        if append_result["appended"] == 0:
+            raise ExecuteError(
+                f"AppendToTimeline returned 0 items. errors={append_result.get('errors')}"
             )
-            max_a = max(
-                (s["track_index"] for s in secondary_segments if s["media_type"] == "audio"),
-                default=1,
-            )
-            tracks_ok, track_reason = _ensure_tracks(new_tl, "video", max_v)
-            if tracks_ok:
-                tracks_ok, track_reason = _ensure_tracks(new_tl, "audio", max_a)
-            if tracks_ok:
-                secondary_result = append_subclips_with_ranges(
-                    project, media_pool, secondary_segments
-                )
-                secondary_appended = secondary_result.get("appended", 0)
-                secondary_warnings.extend(secondary_result.get("errors", []))
-            else:
-                secondary_warnings.append(f"secondary-track pass skipped: {track_reason}")
 
-    try:
+        # v6 — Layer preservation: carry V2+/A2+ items overlapping picked ranges.
+        # Opt-in via user_settings.preserve_secondary_tracks (default off).
+        # Failures here are non-fatal — the V1+A1 cut is already in place, so
+        # log + continue rather than rolling back. Phase 1 scope: skip
+        # speed-ramped segments (deferred). See Implementation/cutmaster_ai/v6/.
+        secondary_appended = 0
+        secondary_warnings: list[str] = []
+        if user_settings.get("preserve_secondary_tracks"):
+            secondary_appended, secondary_warnings = _append_secondary_layers(
+                project, media_pool, source_tl, new_tl, resolved, build
+            )
+
         _check_cancel(cancel_check, "post-append")
-    except ExecuteCancelled:
-        media_pool.DeleteTimelines([new_tl])
+    except ResolveError as exc:
+        _discard_failed_build(project, media_pool, new_tl, starting)
+        # A typed Resolve refusal (bad clip info, a write that did not take) reaches the
+        # panel as a 400 with its reason, like every other build failure.
+        raise ExecuteError(str(exc)) from exc
+    except Exception:
+        _discard_failed_build(project, media_pool, new_tl, starting)
         raise
 
     # 5. Drop markers mapped to the new timeline's time domain.

@@ -8,6 +8,7 @@ the deterministic surface we can verify without Resolve.
 from __future__ import annotations
 
 import pytest
+from fastmcp.exceptions import ToolError
 
 from cutmaster_ai.tools import clip_ai, native_transcription, timeline_native_ai
 
@@ -118,15 +119,15 @@ class TestCaptionsValidation:
 
 
 class TestTranscriptionTools:
-    def test_transcribe_clip_requires_name(self):
-        out = native_transcription.cutmaster_transcribe_clip("")
-        assert isinstance(out, str)
-        assert "clip_name" in out
+    def test_transcribe_clip_requires_name(self, monkeypatch):
+        monkeypatch.setenv("CUTMASTER_MCP_ERRORS", "1")
+        with pytest.raises(ToolError, match="clip_name"):
+            native_transcription.cutmaster_transcribe_clip("")
 
-    def test_clear_clip_requires_name(self):
-        out = native_transcription.cutmaster_clear_clip_transcription("   ")
-        assert isinstance(out, str)
-        assert "clip_name" in out
+    def test_clear_clip_requires_name(self, monkeypatch):
+        monkeypatch.setenv("CUTMASTER_MCP_ERRORS", "1")
+        with pytest.raises(ToolError, match="clip_name"):
+            native_transcription.cutmaster_clear_clip_transcription("   ")
 
     def test_transcribe_folder_allows_empty_name(self):
         # Folder transcribe with empty folder_name targets the root.

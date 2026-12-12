@@ -53,7 +53,8 @@ def default_output_roots() -> list[str]:
     """Roots a tool may write under: user media folders, volumes, temp, CUTMASTER_OUTPUT_DIR."""
     home = os.path.expanduser("~")
     roots = [os.path.join(home, d) for d in ("Documents", "Movies", "Desktop")]
-    roots += sorted(glob.glob("/Volumes/*"))
+    # A volume that resolves to "/" (the boot volume's /Volumes alias) would allow every path.
+    roots += [v for v in sorted(glob.glob("/Volumes/*")) if os.path.realpath(v) != os.sep]
     roots.append(tempfile.gettempdir())
     extra = os.environ.get("CUTMASTER_OUTPUT_DIR")
     if extra:

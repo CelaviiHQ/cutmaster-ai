@@ -99,6 +99,14 @@ _COPY_TRAP = "TimelineItem.CopyGrades"  # replaces the target graph, returns Tru
 # First-pass seed (L0-F-012).  Phase 2 lane agents correct the entries of the
 # tools in their files.  Keys are bare names; they are stored with the prefix.
 _SEED: dict[str, DestructiveEntry] = {
+    # lane corrections, Phase 2
+    "apply_fairlight_preset": _e("high", "timeline"),
+    "auto_sync_audio": _e("high", "project"),
+    "update_layout_preset": _e("medium"),
+    "batch_apply_lut": _e("medium", "timeline"),
+    "setup_log_grade": _e("high", "timeline"),
+    "create_compound_clip": _e("medium", "timeline"),
+    "create_fusion_clip": _e("medium", "timeline"),
     # critical
     "execute_python": _e("critical", "none", True),  # a snapshot cannot undo arbitrary code
     "execute_lua": _e("critical", "none", True),
@@ -131,7 +139,6 @@ _SEED: dict[str, DestructiveEntry] = {
     "reset_clip_grade": _e("high", "timeline"),
     "unlink_clips": _e("high", "project"),
     # medium
-    "clear_clip_color": _e("medium"),
     "clear_clip_transcription": _e("medium"),
     "clear_item_flags": _e("medium"),
     "close_project": _e("medium"),

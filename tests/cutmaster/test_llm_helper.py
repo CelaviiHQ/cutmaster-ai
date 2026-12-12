@@ -289,3 +289,96 @@ def test_first_attempt_has_no_previous_attempts_block(fake_client):
     first_prompt = fake_client.models.generate_content.call_args.kwargs["contents"][0]
     assert "PREVIOUS ATTEMPTS" not in first_prompt
     assert first_prompt == "base prompt"
+
+
+# ---------------------------------------------------------------------------
+# L7-R-006 / R-007: call_text, the three tool agents, model_for and require_gemini
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("agent", "env"),
+    [
+        ("vision", "CUTMASTER_VISION_MODEL"),
+        ("color_assist", "CUTMASTER_COLOR_ASSIST_MODEL"),
+        ("critique", "CUTMASTER_CRITIQUE_MODEL"),
+    ],
+)
+def test_tool_agents_have_a_default_and_an_env_override(monkeypatch, agent, env):
+    monkeypatch.delenv(env, raising=False)
+    assert llm.model_for(agent) == "gemini-3.1-flash-lite"
+    monkeypatch.setenv(env, "other-model")
+    assert llm.model_for(agent) == "other-model"
+
+
+def test_model_for_unknown_agent_is_a_clear_value_error(monkeypatch):
+    monkeypatch.delenv("CUTMASTER_NOPE_MODEL", raising=False)
+    with pytest.raises(ValueError, match="nope"):
+        llm.model_for("nope")
+
+
+def test_require_gemini_names_the_feature_and_the_hint(monkeypatch):
+    monkeypatch.setattr(llm, "get_gemini_client", lambda: None)
+    with pytest.raises(ValueError) as err:
+        llm.require_gemini("Vision tools", "Call the other tool.")
+    assert str(err.value).startswith("Vision tools needs GEMINI_API_KEY")
+    assert str(err.value).endswith("Call the other tool.")
+
+
+class _Sem:
+    def __init__(self):
+        self.entered = 0
+
+    def __enter__(self):
+        self.entered += 1
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_call_text_returns_text_with_the_agent_model(fake_client, monkeypatch):
+    monkeypatch.setenv("CUTMASTER_CRITIQUE_MODEL", "my-critic")
+    sem = _Sem()
+    monkeypatch.setattr(llm, "_VISION_SEM", sem)
+    fake_client.models.generate_content.return_value = _canned(text="hello")
+    assert llm.call_text("critique", "prompt") == "hello"
+    kwargs = fake_client.models.generate_content.call_args.kwargs
+    assert kwargs["model"] == "my-critic"
+    assert kwargs["contents"] == ["prompt"]
+    assert sem.entered == 0  # no images, no semaphore
+
+
+def test_call_text_with_images_takes_the_vision_semaphore(fake_client, monkeypatch):
+    sem = _Sem()
+    monkeypatch.setattr(llm, "_VISION_SEM", sem)
+    fake_client.models.generate_content.return_value = _canned(text="seen")
+    assert llm.call_text("vision", "look", images=[(b"abc", "image/jpeg")]) == "seen"
+    assert sem.entered == 1
+    assert len(fake_client.models.generate_content.call_args.kwargs["contents"]) == 2
+
+
+def test_call_text_logs_token_counts(fake_client, caplog):
+    resp = _canned(text="ok")
+    resp.usage_metadata.prompt_token_count = 11
+    resp.usage_metadata.candidates_token_count = 7
+    fake_client.models.generate_content.return_value = resp
+    with caplog.at_level("INFO", logger="cutmaster-ai.intelligence.llm"):
+        llm.call_text("vision", "p")
+    assert any(
+        "tokens_in=11" in r.getMessage() and "tokens_out=7" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_call_text_empty_answer_and_empty_image_are_errors(fake_client):
+    fake_client.models.generate_content.return_value = _canned(text="  ")
+    with pytest.raises(llm.AgentError):
+        llm.call_text("vision", "p")
+    with pytest.raises(ValueError, match="image"):
+        llm.call_text("vision", "p", images=[(b"", "image/jpeg")])
+
+
+def test_call_text_without_a_key(monkeypatch):
+    monkeypatch.setattr(llm, "get_gemini_client", lambda: None)
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+        llm.call_text("vision", "p")

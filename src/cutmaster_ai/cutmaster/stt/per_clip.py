@@ -32,10 +32,10 @@ import asyncio
 import hashlib
 import json
 import logging
-import shutil
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from ..media import tools
 
 log = logging.getLogger("cutmaster-ai.cutmaster.per_clip_stt")
 
@@ -177,8 +177,38 @@ def build_clip_audio_specs(tl, track_index: int | None = None, project=None) -> 
 
 
 def _require_ffmpeg() -> None:
-    if not shutil.which("ffmpeg"):
-        raise FileNotFoundError("ffmpeg is not on PATH.")
+    tools.require_tool("ffmpeg")
+
+
+def _extract_wav(
+    seg_path: str, in_s: float, out_s: float, wav: Path, sample_rate: int, channels: int
+) -> None:
+    """One ffmpeg range-extract to a mono WAV. Raises ``RuntimeError`` on failure or timeout."""
+    r = tools.run(
+        tools.ffmpeg(
+            "-y",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{in_s:.3f}",
+            "-to",
+            f"{out_s:.3f}",
+            "-i",
+            seg_path,
+            "-vn",
+            "-ac",
+            str(channels),
+            "-ar",
+            str(sample_rate),
+            str(wav),
+        ),
+        tools.SEGMENT_TIMEOUT_S,
+        f"ffmpeg per-clip extract on {Path(seg_path).name}",
+    )
+    if r.returncode != 0:
+        raise RuntimeError(
+            f"ffmpeg per-clip extract failed on {Path(seg_path).name}: {r.stderr.strip()}"
+        )
 
 
 def extract_per_clip_audio(
@@ -211,6 +241,7 @@ def extract_per_clip_audio(
 
         # Validate sources up front so we fail fast rather than mid-concat.
         for seg_path, _, _ in segments:
+            tools.refuse_option_like(seg_path)
             p = Path(seg_path)
             if not p.exists():
                 raise FileNotFoundError(f"Source file missing: {p}")
@@ -220,33 +251,7 @@ def extract_per_clip_audio(
             # Single-segment fast path.
             if out_s is None:
                 out_s = in_s + spec.duration_s
-            r = subprocess.run(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-loglevel",
-                    "error",
-                    "-ss",
-                    f"{in_s:.3f}",
-                    "-to",
-                    f"{out_s:.3f}",
-                    "-i",
-                    seg_path,
-                    "-vn",
-                    "-ac",
-                    str(channels),
-                    "-ar",
-                    str(sample_rate),
-                    str(wav),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if r.returncode != 0:
-                raise RuntimeError(
-                    f"ffmpeg per-clip extract failed on {Path(seg_path).name}: {r.stderr.strip()}"
-                )
+            _extract_wav(seg_path, in_s, out_s, wav, sample_rate, channels)
         else:
             # Multi-segment: extract each to a temp wav then concat.
             with tempfile.TemporaryDirectory() as tmp:
@@ -254,41 +259,16 @@ def extract_per_clip_audio(
                 seg_wavs: list[Path] = []
                 for i, (seg_path, in_s, out_s) in enumerate(segments):
                     seg_wav = tmp_dir / f"seg_{i:03d}.wav"
-                    r = subprocess.run(
-                        [
-                            "ffmpeg",
-                            "-y",
-                            "-loglevel",
-                            "error",
-                            "-ss",
-                            f"{in_s:.3f}",
-                            "-to",
-                            f"{out_s:.3f}",
-                            "-i",
-                            seg_path,
-                            "-vn",
-                            "-ac",
-                            str(channels),
-                            "-ar",
-                            str(sample_rate),
-                            str(seg_wav),
-                        ],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    if r.returncode != 0:
-                        raise RuntimeError(
-                            f"ffmpeg per-clip extract (segment {i}) failed on "
-                            f"{Path(seg_path).name}: {r.stderr.strip()}"
-                        )
+                    try:
+                        _extract_wav(seg_path, in_s, out_s, seg_wav, sample_rate, channels)
+                    except RuntimeError as exc:
+                        raise RuntimeError(f"{exc} (segment {i})") from exc
                     seg_wavs.append(seg_wav)
 
                 concat_list = tmp_dir / "concat.txt"
                 concat_list.write_text("".join(f"file '{w}'\n" for w in seg_wavs))
-                r = subprocess.run(
-                    [
-                        "ffmpeg",
+                r = tools.run(
+                    tools.ffmpeg(
                         "-y",
                         "-loglevel",
                         "error",
@@ -301,10 +281,9 @@ def extract_per_clip_audio(
                         "-c",
                         "copy",
                         str(wav),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                    ),
+                    tools.CONCAT_TIMEOUT_S,
+                    "ffmpeg per-clip concat",
                 )
                 if r.returncode != 0:
                     raise RuntimeError(f"ffmpeg per-clip concat failed: {r.stderr.strip()}")
@@ -320,25 +299,27 @@ def _probe_fps(src: Path) -> float:
     Audio-only sources return 0 — the caller uses timeline-derived duration
     in that case, so we just need a non-zero divisor.
     """
-    if not shutil.which("ffprobe"):
+    tools.refuse_option_like(src)
+    if not tools.find_tool("ffprobe"):
         return 24.0
-    r = subprocess.run(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=r_frame_rate",
-            "-of",
-            "json",
-            str(src),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        r = tools.run(
+            tools.ffprobe(
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=r_frame_rate",
+                "-of",
+                "json",
+                str(src),
+            ),
+            tools.FFPROBE_TIMEOUT_S,
+            f"ffprobe of {src.name}",
+        )
+    except RuntimeError:
+        return 24.0
     if r.returncode != 0:
         return 24.0
     try:

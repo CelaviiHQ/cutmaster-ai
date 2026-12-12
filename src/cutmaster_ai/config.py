@@ -9,6 +9,8 @@ from dotenv import load_dotenv
 from fastmcp import FastMCP
 from fastmcp.server.middleware import Middleware
 
+from . import __version__
+
 # Load the repo-root .env regardless of cwd so MCP clients (Claude Code /
 # Desktop / Cursor) that spawn the server from a foreign working directory
 # still pick up API keys. cwd-based `.env` still wins via the default call.
@@ -44,23 +46,74 @@ def get_gemini_client():
 # ---------------------------------------------------------------------------
 # FastMCP server singleton — tools register via @mcp.tool in other modules
 # ---------------------------------------------------------------------------
-mcp = FastMCP(
+class _ClassifiedFastMCP(FastMCP):
+    """FastMCP whose ``tool`` fills in annotations, title and tags (L0-F-011).
+
+    Lane files keep writing a plain ``@mcp.tool``.  The class of each tool comes
+    from ``safety/classes.py``; values a lane passes on the decorator win (see
+    ``safety.annotations.merge_kwargs``).  A name the table cannot classify is
+    logged and registered unannotated, so one new tool never stops the server
+    importing; ``tests/test_annotations.py`` fails on it by name.
+    """
+
+    def tool(self, name_or_fn=None, **kwargs):
+        if name_or_fn is None and kwargs.get("name") is None:
+            return lambda fn: self.tool(fn, **kwargs)  # name comes from the function
+        if isinstance(name_or_fn, str):
+            name = name_or_fn
+        else:
+            name = kwargs.get("name") or name_or_fn.__name__
+        from .safety.annotations import merge_kwargs
+        from .safety.classes import UnclassifiedTool
+
+        try:
+            kwargs = merge_kwargs(name, kwargs)
+        except UnclassifiedTool as exc:
+            log.warning("tool registered without annotations: %s", exc)
+        return super().tool(name_or_fn, **kwargs)
+
+
+_INSTRUCTIONS = (
+    "CutMaster AI: control DaVinci Resolve Studio 21.x from MCP. Tools are named "
+    "cutmaster_<verb>_<noun>; search by the task words below.\n\n"
+    "TASKS\n"
+    "  - Project and database: open, create, save, archive, settings, project folders\n"
+    "  - Ingest and media pool: import media, bins, clips, metadata, proxy, relink, transcribe\n"
+    "  - Timeline and edit: timelines, tracks, clips, markers, flags, transitions, titles, retime\n"
+    "  - Color and grade: nodes, CDL, LUT, versions, color groups, stills, DCTL, magic mask\n"
+    "  - Fusion: comps, tools, inputs, fuses, animation\n"
+    "  - Fairlight and audio: tracks, volume, presets, voice isolation, loudness\n"
+    "  - Render and deliver: render settings and jobs, presets, quick export, stills\n"
+    "  - Interchange: EDL, AAF, FCPXML, OTIO, CSV\n"
+    "  - AI and vision: frame analysis, shot description, color assist, timeline critique, "
+    "scene cuts, subtitles, smart reframe\n"
+    "  - Workflows: assembly, conform, ingest with bins, quick deliver, quick grade, "
+    "CutMaster AI rough cut\n\n"
+    "PREREQUISITES\n"
+    "  - DaVinci Resolve Studio must be running with External scripting set to Local "
+    "(Python scripting is Studio-only from 21.1; the free edition cannot be scripted)\n"
+    "  - Run `cutmaster-ai doctor` for a read-only diagnosis of the setup\n\n"
+    "CONVENTIONS\n"
+    "  - All indices are 1-based (timeline, track, node); address clips, bins and "
+    "timeline items by unique id when a name could repeat\n"
+    "  - Track types: 'video', 'audio', 'subtitle'\n"
+    "  - Marker colors: Blue, Cyan, Green, Yellow, Red, Pink, Purple, "
+    "Fuchsia, Rose, Lavender, Sky, Mint, Lemon, Sand, Cocoa, Cream\n"
+    "  - Clip colors: Orange, Apricot, Yellow, Lime, Olive, Green, Teal, "
+    "Navy, Blue, Purple, Violet, Pink, Tan, Beige, Brown, Chocolate\n"
+    "  - Pages: media, cut, edit, fusion, color, fairlight, deliver\n\n"
+    "SAFETY\n"
+    "  - Every tool declares read-only, write or destructive. CUTMASTER_SAFE_MODE=readonly "
+    "hides every write; =confirm makes high-risk destructive tools refuse until retried "
+    "with the confirm_token they return\n"
+    "  - CUTMASTER_DISABLE_CODE_EXECUTION=1 hides tools that run code (execute_python, "
+    "execute_lua, install_fuse, install_dctl)\n"
+)
+
+mcp = _ClassifiedFastMCP(
     "cutmaster-ai",
-    instructions=(
-        "MCP server for DaVinci Resolve Studio (v18.5+). Provides ~280 tools "
-        "covering the complete Resolve Scripting API plus AI-enhanced tools.\n\n"
-        "PREREQUISITES:\n"
-        "  - DaVinci Resolve Studio must be running (free edition has no scripting API)\n"
-        "  - External scripting must be enabled in Resolve Preferences\n\n"
-        "CONVENTIONS:\n"
-        "  - All indices are 1-based (timeline, track, node indices)\n"
-        "  - Track types: 'video', 'audio', 'subtitle'\n"
-        "  - Marker colors: Blue, Cyan, Green, Yellow, Red, Pink, Purple, "
-        "Fuchsia, Rose, Lavender, Sky, Mint, Lemon, Sand, Cocoa, Cream\n"
-        "  - Clip colors: Orange, Apricot, Yellow, Lime, Olive, Green, Teal, "
-        "Navy, Blue, Purple, Violet, Pink, Tan, Beige, Brown, Chocolate\n"
-        "  - Pages: media, cut, edit, fusion, color, fairlight, deliver\n"
-    ),
+    version=__version__,
+    instructions=_INSTRUCTIONS,
     # Tool failure text must reach the client (L0-F-001 b): never mask it.
     mask_error_details=False,
 )

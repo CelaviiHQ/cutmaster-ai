@@ -131,6 +131,8 @@ READ_EXACT = frozenset(
 # ``detect_`` as read-only and had to reclassify.
 WRITE_EXACT = frozenset(
     {
+        "clear_clip_color",
+        "get_render_settings",
         "color_assist",  # writes only with apply=True, so it is not read-only
         "create_subtitles_from_audio",
         "detect_scene_cuts",
@@ -151,6 +153,13 @@ WRITE_EXACT = frozenset(
 # hook regex that predates this module).
 DESTRUCTIVE_EXACT = frozenset(
     {
+        "apply_fairlight_preset",
+        "auto_sync_audio",
+        "update_layout_preset",
+        "batch_apply_lut",
+        "setup_log_grade",
+        "create_compound_clip",
+        "create_fusion_clip",
         "apply_grade_from_drx",
         "archive_project",
         "close_project",
@@ -176,7 +185,6 @@ CODE_EXEC = frozenset(
         "execute_lua",
         "execute_python",
         "fusion_bulk_set_expressions",
-        "install_dctl",
         "install_fuse",
         "install_script",
     }
@@ -238,6 +246,7 @@ ACRONYMS = {
 
 # Idempotent: repeating the call with the same arguments changes nothing more.
 _IDEMPOTENT_PREFIXES = (
+    "voice_",
     "set_",
     "rename_",
     "select_",

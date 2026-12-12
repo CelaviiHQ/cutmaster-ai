@@ -86,6 +86,12 @@ DEFAULTS: dict[str, str] = {
     # non-lite gemini-3.1-flash is not available on the v1beta endpoint.
     # Override with CUTMASTER_STORY_CRITIC_MODEL once a non-lite slug ships.
     "story_critic": "gemini-3.1-flash-lite",
+    # Stateless MCP tools (vision.py, color_assist.py, timeline_critique.py) that used to
+    # hard-code ``gemini-2.0-flash``. Overrides: CUTMASTER_VISION_MODEL,
+    # CUTMASTER_COLOR_ASSIST_MODEL, CUTMASTER_CRITIQUE_MODEL.
+    "vision": "gemini-3.1-flash-lite",
+    "color_assist": "gemini-3.1-flash-lite",
+    "critique": "gemini-3.1-flash-lite",
 }
 
 
@@ -93,9 +99,92 @@ def model_for(agent: str) -> str:
     """Resolve the model slug for a given agent.
 
     Checks ``CUTMASTER_<AGENT>_MODEL`` env var, then falls back to default.
+    Raises ``ValueError`` for an agent that is neither in ``DEFAULTS`` nor overridden.
     """
     env_key = f"CUTMASTER_{agent.upper()}_MODEL"
-    return os.environ.get(env_key) or DEFAULTS[agent]
+    override = os.environ.get(env_key)
+    if override:
+        return override
+    try:
+        return DEFAULTS[agent]
+    except KeyError:
+        raise ValueError(
+            f"Unknown agent {agent!r}: add it to llm.DEFAULTS or set {env_key}. "
+            f"Registered agents: {', '.join(sorted(DEFAULTS))}"
+        ) from None
+
+
+def require_gemini(feature: str, hint: str = ""):
+    """Return the Gemini client or raise ``ValueError`` naming ``feature`` and how to fix it.
+
+    The key is read once, when ``config`` is imported: ``config`` loads the dotenv file in the
+    working directory and then the one at the repo root (neither overrides a variable already
+    in the environment) *before* it reads ``GEMINI_API_KEY``, so a key added after the server
+    started is not seen until it restarts.  ``hint`` is appended for tools that have a
+    key-free alternative.
+    """
+    client = get_gemini_client()
+    if client is None:
+        message = f"{feature} needs GEMINI_API_KEY. Set it in your environment or dotenv file."
+        raise ValueError(f"{message} {hint}".strip())
+    return client
+
+
+def call_text(
+    agent: str,
+    prompt: str,
+    images: Sequence[ImagePart] | None = None,
+    *,
+    temperature: float = 0.3,
+) -> str:
+    """One free-text Gemini call through the shared chokepoint; returns the response text.
+
+    Uses the same client, per-agent model selection (``model_for``), vision semaphore (when
+    ``images`` is given) and token logging as :func:`call_structured`.  An empty response
+    raises :class:`AgentError`.  Callers hold no Resolve call gate while this runs.
+    """
+    client = require_gemini(f"The {agent} agent")
+
+    from google.genai import types  # deferred — optional dependency
+
+    model = model_for(agent)
+    parts = []
+    for data, mime in images or ():
+        if not data:
+            raise ValueError("image data must be non-empty bytes")
+        parts.append(types.Part.from_bytes(data=data, mime_type=mime))
+    contents: list = [prompt, *parts]
+    config = types.GenerateContentConfig(temperature=temperature)
+
+    call_start = time.monotonic()
+    if parts:
+        with _VISION_SEM:
+            response = client.models.generate_content(model=model, contents=contents, config=config)
+    else:
+        response = client.models.generate_content(model=model, contents=contents, config=config)
+    elapsed_ms = int((time.monotonic() - call_start) * 1000)
+
+    tokens_in = _safe_token_count(response, "prompt_token_count")
+    tokens_out = _safe_token_count(response, "candidates_token_count")
+    log.info(
+        "agent=%s call=text elapsed_ms=%d tokens_in=%s tokens_out=%s images=%d",
+        agent,
+        elapsed_ms,
+        tokens_in,
+        tokens_out,
+        len(parts),
+        extra={
+            "model": model,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+            "elapsed_ms": elapsed_ms,
+            "cache_hit": False,
+        },
+    )
+    text = getattr(response, "text", None)
+    if not isinstance(text, str) or not text.strip():
+        raise AgentError(f"{agent} agent: the model returned no text (model {model})")
+    return text
 
 
 # ---------------------------------------------------------------------------

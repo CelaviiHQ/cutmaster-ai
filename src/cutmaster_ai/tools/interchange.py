@@ -1,93 +1,247 @@
 """Interchange format tools — timeline import/export via OTIO, EDL, XML, FCPXML.
 
 These tools provide higher-level interchange operations beyond the basic
-timeline export tool in timeline_mgmt.py, including OTIO-based workflows.
+timeline export tool in timeline_mgmt.py.  Every export goes through
+``timeline_mgmt._export_timeline_file`` (the one exporter); every import goes
+through ``_import_timeline`` below (also used by ``cutmaster_import_timeline`` and
+``cutmaster_conform_timeline``).
 """
 
+import json
+import os
+
+from .. import addressing, compat, readback
 from ..config import mcp
-from ..constants import EXPORT_TYPES
-from ..errors import safe_resolve_call
+from ..errors import (
+    InvalidAddress,
+    OutputPathRefused,
+    ResolveError,
+    WriteNotApplied,
+    compare_builds,
+    safe_resolve_call,
+)
 from ..resolve import _boilerplate
+from ..utils import paths as _paths
+from .timeline_edit import _timeline_scope
+from .timeline_mgmt import _count_items, _export_timeline_file
+
+#: ``ImportOptions`` keys (21.2.1 stub); ``timelineName`` and ``importSourceClips``
+#: are not valid for DRT.
+IMPORT_KEYS = (
+    "timelineName",
+    "importSourceClips",
+    "sourceClipsPath",
+    "sourceClipsFolders",
+    "interlaceProcessing",
+    "setProjectSettings",
+)
+_SETTINGS_FLOOR = "21.2.1"
+_FORMAT_KEYS = (
+    "timelineFrameRate",
+    "timelineResolutionWidth",
+    "timelineResolutionHeight",
+    "timelinePixelAspectRatio",
+    "timelineDropFrameTimecode",
+)
+
+
+def _timeline_format(project) -> dict:
+    settings = compat.get_settings(project)
+    return {k: settings.get(k) for k in _FORMAT_KEYS}
+
+
+def _import_timeline(
+    resolve,
+    project,
+    mp,
+    path: str,
+    options: dict | None = None,
+    *,
+    make_current: bool = False,
+    set_project_settings: bool = False,
+) -> dict:
+    """``MediaPool.ImportTimelineFromFile`` with every guard (L3-R-014).
+
+    The 21.2.1 stub types the return as a single ``Timeline`` (``None`` on failure);
+    a list is tolerated.  Refuses an Untitled Project (imports silently no-op), an
+    existing ``timelineName`` and unknown option keys.  ``set_project_settings``
+    defaults to False here (Resolve's own default is True and silently changes the
+    project's frame rate and resolution); the key is sent only on 21.2.1 or later,
+    and when True the result carries a before/after diff of the project's timeline
+    format.  Resolve makes the imported timeline current: the caller's is put back
+    unless ``make_current``.  Returns ``{timeline, unique_id, item_count, ...}``.
+    """
+    opts = dict(options or {})
+    unknown = sorted(k for k in opts if k not in IMPORT_KEYS)
+    if unknown:
+        raise InvalidAddress(
+            f"unknown import option(s) {unknown}; valid keys: {', '.join(IMPORT_KEYS)}"
+        )
+    try:
+        full = _paths.confine_output_path(path)
+    except _paths.OutputPathRefused as exc:
+        raise OutputPathRefused(str(exc)) from exc
+    if not os.path.exists(full):
+        raise InvalidAddress(f"timeline file {full!r} does not exist")
+    if project.GetName() == readback.UNTITLED_PROJECT:
+        raise ResolveError(
+            "the project is the never-saved 'Untitled Project'; timeline imports silently do "
+            "nothing there. Save or open a named project first",
+            code="UNTITLED_PROJECT",
+            category="refused",
+        )
+    before_ids = {t.GetUniqueId(): t.GetName() for t in addressing.list_timelines(project)}
+    wanted = opts.get("timelineName")
+    if wanted and wanted in before_ids.values():
+        raise InvalidAddress(
+            f"a timeline named {wanted!r} already exists; ImportTimelineFromFile "
+            "returns None for it"
+        )
+    build = None
+    try:
+        build = resolve.GetVersionString()
+    except Exception:
+        pass
+    can_set = bool(build) and compare_builds(build, _SETTINGS_FLOOR) >= 0
+    if can_set and "setProjectSettings" not in opts:
+        opts["setProjectSettings"] = bool(set_project_settings)
+    if not can_set:
+        opts.pop("setProjectSettings", None)
+    applies = can_set and bool(opts.get("setProjectSettings"))
+    fmt_before = _timeline_format(project) if applies else None
+
+    current = project.GetCurrentTimeline()
+    warnings: list[str] = []
+    result = mp.ImportTimelineFromFile(full, opts) if opts else mp.ImportTimelineFromFile(full)
+    if isinstance(result, list | tuple):
+        warnings.append("ImportTimelineFromFile returned a list; the first timeline is used")
+        result = next((t for t in result if t), None)
+    if not result:
+        raise WriteNotApplied(
+            f"ImportTimelineFromFile returned nothing for {full}. Common causes: the file's "
+            "source media paths do not resolve (retry with import_source_clips=False), the "
+            "timeline name already exists, or the project is untitled"
+        )
+    new_id = result.GetUniqueId()
+    if new_id in before_ids:
+        raise WriteNotApplied(
+            f"the import returned the existing timeline {before_ids[new_id]!r}: the file's own "
+            "sequence name collided with a timeline in the project (an FCP7 XML sequence name "
+            "overrides timelineName); rename or delete the existing one and import again"
+        )
+    # The imported timeline is current right now: count its items before restoring.
+    now = project.GetCurrentTimeline()
+    if not now or now.GetUniqueId() != new_id:
+        readback.set_current_timeline_checked(project, result)
+    item_count = _count_items(result)
+    out: dict = {
+        "timeline": result.GetName(),
+        "unique_id": new_id,
+        "item_count": item_count,
+        "is_current": make_current,
+        "warnings": warnings,
+    }
+    if applies:
+        after = _timeline_format(project)
+        out["project_settings_diff"] = {
+            k: {"before": fmt_before.get(k), "after": after.get(k)}
+            for k in _FORMAT_KEYS
+            if fmt_before.get(k) != after.get(k)
+        }
+    if not make_current and current is not None and current.GetUniqueId() != new_id:
+        readback.set_current_timeline_checked(project, current)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Exports
+# ---------------------------------------------------------------------------
+
+
+def _export(output_path: str, kind: str, subtype: str, timeline: str) -> str:
+    resolve, project, _ = _boilerplate()
+    with _timeline_scope(project, timeline) as tl:
+        result = _export_timeline_file(resolve, project, tl, output_path, kind, subtype)
+    return json.dumps(result, indent=2)
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_export_edl(output_path: str) -> str:
-    """Export the current timeline as an EDL (Edit Decision List).
+def cutmaster_export_edl(output_path: str, edl_mode: str = "none", timeline: str = "") -> str:
+    """Export a timeline as an EDL (Edit Decision List).
+
+    EDL is video-only; the reel is AX and clip names are in '* FROM CLIP NAME'
+    comments.  The project is saved first and the file is checked.
 
     Args:
         output_path: Output file path (should end with .edl).
+        edl_mode: 'none', 'cdl' (with CDL), 'sdl' (with SDL) or 'missing_clips'.
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
-    _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    result = tl.Export(output_path, EXPORT_TYPES["EDL"])
-    return f"EDL exported to {output_path}." if result else "Failed to export EDL."
+    return _export(output_path, "EDL", edl_mode, timeline)
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_export_fcpxml(output_path: str) -> str:
-    """Export the current timeline as FCPXML (Final Cut Pro XML).
+def cutmaster_export_fcpxml(output_path: str, version: str = "1.10", timeline: str = "") -> str:
+    """Export a timeline as FCPXML (Final Cut Pro XML).
+
+    FCPXML 1.10 is written as a bundle directory holding ``Info.fcpxml``; the check
+    looks inside it.
 
     Args:
         output_path: Output file path (should end with .fcpxml).
+        version: '1.8', '1.9' or '1.10' (1.3 to 1.7 are unsupported since Resolve 18.1).
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
-    _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    result = tl.Export(output_path, EXPORT_TYPES["FCPXML"])
-    return f"FCPXML exported to {output_path}." if result else "Failed to export FCPXML."
+    return _export(output_path, "FCPXML", version, timeline)
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_export_aaf(output_path: str) -> str:
-    """Export the current timeline as AAF (Advanced Authoring Format).
+def cutmaster_export_aaf(output_path: str, aaf_mode: str = "new", timeline: str = "") -> str:
+    """Export a timeline as AAF (Advanced Authoring Format).
+
+    AAF writes one slot per audio channel with identical legs.
 
     Args:
         output_path: Output file path (should end with .aaf).
+        aaf_mode: 'new' (embed new essence) or 'existing' (link existing media).
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
-    _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    result = tl.Export(output_path, EXPORT_TYPES["AAF"])
-    return f"AAF exported to {output_path}." if result else "Failed to export AAF."
+    return _export(output_path, "AAF", aaf_mode, timeline)
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_export_otio(output_path: str) -> str:
-    """Export the current timeline as OTIO (OpenTimelineIO).
+def cutmaster_export_otio(output_path: str, timeline: str = "") -> str:
+    """Export a timeline as OTIO (OpenTimelineIO).
+
+    OTIO drops timeline markers, and its source frames are timecode-absolute
+    (86400 = 01:00:00:00 at 24 fps).
 
     Args:
         output_path: Output file path (should end with .otio).
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
-    _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    result = tl.Export(output_path, EXPORT_TYPES["OTIO"])
-    return f"OTIO exported to {output_path}." if result else "Failed to export OTIO."
+    return _export(output_path, "OTIO", "", timeline)
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_export_csv(output_path: str) -> str:
-    """Export the current timeline as CSV.
+def cutmaster_export_csv(output_path: str, timeline: str = "") -> str:
+    """Export a timeline as CSV.
 
     Args:
         output_path: Output file path (should end with .csv).
+        timeline: Timeline name or unique id; empty = the current timeline.
     """
-    _, project, _ = _boilerplate()
-    tl = project.GetCurrentTimeline()
-    if not tl:
-        return "No current timeline."
-    result = tl.Export(output_path, EXPORT_TYPES["CSV"])
-    return f"CSV exported to {output_path}." if result else "Failed to export CSV."
+    return _export(output_path, "CSV", "", timeline)
+
+
+# ---------------------------------------------------------------------------
+# Import
+# ---------------------------------------------------------------------------
 
 
 @mcp.tool
@@ -95,22 +249,62 @@ def cutmaster_export_csv(output_path: str) -> str:
 def cutmaster_import_timeline_file(
     path: str,
     source_clips_path: str = "",
+    import_source_clips: bool = True,
+    source_clips_folders: list[str] | None = None,
+    timeline_name: str = "",
+    interlace_processing: bool = False,
+    set_project_settings: bool = False,
+    make_current: bool = False,
 ) -> str:
-    """Import a timeline from a file (AAF, EDL, XML, FCPXML, OTIO).
+    """Import a timeline from a file (AAF, EDL, XML, FCPXML, DRT, OTIO).
 
-    Supports importing with optional source clip path for relinking.
+    When the import fails with ``import_source_clips`` on (the normal state of an AAF
+    or XML turnover whose source paths do not resolve), retry with
+    ``import_source_clips=False``: Resolve then links to clips in
+    ``source_clips_folders`` when given, otherwise lands offline, and
+    ``cutmaster_relink_offline_clips`` relinks them.  A ``.otio`` failure is not a
+    missing-media problem: Resolve accepts OTIO only in its own document shape.
+    Known importer limits: EDL/XML transitions may render inert, B-L dissolves in an
+    EDL are dropped, and an XMEML ``<file>`` holding an ``<audio><channelcount>``
+    block aborts the import silently.  Resolve merges media across imports by a
+    coarse identity, so verify per-item paths after importing into a non-empty
+    project.  The caller's current timeline is restored unless ``make_current``.
 
     Args:
         path: Path to the timeline file.
-        source_clips_path: Optional path to source clips for relinking.
+        source_clips_path: Folder to search for source clips if the media is inaccessible.
+        import_source_clips: Import the sequence's source clips into the media pool
+            (not valid for DRT).
+        source_clips_folders: Media pool bins (names or ids) searched for source clips
+            when ``import_source_clips`` is False.
+        timeline_name: Name for the imported timeline (not valid for DRT; refused when
+            it already exists).
+        interlace_processing: Enable interlace processing (AAF only).
+        set_project_settings: Let Resolve change the project's frame rate and
+            resolution to match the file (21.2.1+; off by default here).
+        make_current: Leave the imported timeline current.
     """
-    _, _, mp = _boilerplate()
+    resolve, project, mp = _boilerplate()
+    options: dict = {}
     if source_clips_path:
-        options = {"sourceClipsPath": source_clips_path}
-        timelines = mp.ImportTimelineFromFile(path, options)
-    else:
-        timelines = mp.ImportTimelineFromFile(path)
-    if timelines:
-        names = [tl.GetName() for tl in timelines if tl]
-        return f"Imported {len(timelines)} timeline(s): {', '.join(names)}"
-    return f"Failed to import timeline from {path}."
+        options["sourceClipsPath"] = source_clips_path
+    if not import_source_clips:
+        options["importSourceClips"] = False
+    if source_clips_folders:
+        options["sourceClipsFolders"] = [
+            addressing.resolve_bin(mp, ref, allow_root=True) for ref in source_clips_folders
+        ]
+    if timeline_name:
+        options["timelineName"] = timeline_name
+    if interlace_processing:
+        options["interlaceProcessing"] = True
+    result = _import_timeline(
+        resolve,
+        project,
+        mp,
+        path,
+        options,
+        make_current=make_current,
+        set_project_settings=set_project_settings,
+    )
+    return json.dumps(result, indent=2)

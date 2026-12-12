@@ -18,7 +18,7 @@ from typing import TypedDict
 class ItemSummary(TypedDict):
     """The minimum slice of a ``TimelineItem`` we need for take splitting."""
 
-    item_index: int  # 0-based index within the source-timeline video track 1
+    item_index: int  # 0-based index among the video track's non-transition items
     source_name: str  # media-pool clip name, for prompt context
     start_s: float  # timeline seconds — inclusive
     end_s: float  # timeline seconds — exclusive
@@ -107,6 +107,7 @@ def read_items_on_track(tl, track_index: int | None = None) -> list[ItemSummary]
     :func:`track_picker.pick_video_track`.
     """
     from ..media.frame_math import _timeline_fps, _timeline_start_frame
+    from .track_items import non_transition_items
     from .track_picker import pick_video_track
 
     if track_index is None:
@@ -114,7 +115,7 @@ def read_items_on_track(tl, track_index: int | None = None) -> list[ItemSummary]
 
     fps = _timeline_fps(tl)
     tl_start_frame = _timeline_start_frame(tl)
-    items = tl.GetItemListInTrack("video", track_index) or []
+    items = non_transition_items(tl, "video", track_index)
 
     out: list[ItemSummary] = []
     for idx, item in enumerate(items):

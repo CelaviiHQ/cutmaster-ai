@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from ..core.director import CutSegment
 from ..media.frame_math import _source_fps, _timeline_fps, _timeline_start_frame
-from .source_mapper import _item_clip_speed
+from .source_mapper import _item_clip_speed, item_source_in_frame
 
 
 class ResolvedCutSegment(BaseModel):
@@ -123,15 +123,30 @@ def resolve_segments(
                 f"any item on video track 1{extra}"
             )
 
-        part_total = len(pieces)
-        for i, (item, mp_item, tl_in, tl_out) in enumerate(pieces):
+        # An item whose source in-point cannot be read is skipped with a warning:
+        # defaulting it to 0 would place the source at the start of the file.
+        readable: list[tuple] = []
+        for item, mp_item, tl_in, tl_out in pieces:
+            in_frame = item_source_in_frame(item)
+            if in_frame is None:
+                skip_warnings.append(
+                    f"skipped item '{item.GetName()}' at [{item.GetStart()}, {item.GetEnd()}] — "
+                    "source in-point unreadable (not a media-backed item)"
+                )
+                continue
+            readable.append((item, mp_item, tl_in, tl_out, in_frame))
+        if not readable:
+            extra = f" ({'; '.join(skip_warnings)})" if skip_warnings else ""
+            raise ValueError(
+                f"segment [{seg.start_s:.3f},{seg.end_s:.3f}]s has no item with a readable "
+                f"source in-point{extra}"
+            )
+
+        part_total = len(readable)
+        for i, (item, mp_item, tl_in, tl_out, left_offset) in enumerate(readable):
             offset_in_item = tl_in - item.GetStart()  # timeline-frames
             duration = tl_out - tl_in  # timeline-frames
             speed = _item_clip_speed(item, mp_item)
-            try:
-                left_offset = int(item.GetLeftOffset() or 0)
-            except Exception:
-                left_offset = 0
 
             # Source-vs-timeline fps: AppendToTimeline wants startFrame/endFrame
             # in source-media frames. A 30 fps clip on a 24 fps timeline needs

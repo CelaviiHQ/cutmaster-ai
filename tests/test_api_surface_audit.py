@@ -22,8 +22,6 @@ import json
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -32,13 +30,9 @@ import audit_api_surface as audit  # noqa: E402
 ALLOWLIST_PATH = Path(__file__).resolve().parent / "api_audit_allowlist.json"
 BUILD = "21.2.1.doc"
 OUT_OF_SCOPE_CLASSES = {"PhotoAlbum", "PhotoAlbumItem"}
-# Names absent on every build that our source still calls (D7). Blocks the Phase 2 gate.
-KNOWN_PHANTOMS = {
-    "Project.GetRenderSettings",
-    "Graph.AddNode",
-    "Graph.SetNodeKeyOutputGain",
-    "Timeline.ApplyGradeFromDRX",
-}
+# Names absent on every build that our source still calls (D7). Empty since L1 and L4
+# repaired or removed the last four (L0-R-025); a new phantom fails the audit outright.
+KNOWN_PHANTOMS: set[str] = set()
 # Exist from a floor: calls must sit behind an api_has / floor check (F-006).
 GATED = {"TimelineItem.GetCDL", "Graph.GetNodeEnabled", "Graph.SetNodeLabel"}
 GATE_FUNCS = {"api_has", "_requires_method", "availability"}
@@ -125,9 +119,6 @@ def test_known_phantoms_are_still_present_in_the_tree_or_removed_from_the_list()
     assert not stale, f"repaired; remove from KNOWN_PHANTOMS: {sorted(stale)}"
 
 
-@pytest.mark.xfail(
-    reason="blocks the Phase 2 gate (D7); flips to a plain pass when repaired", strict=False
-)
 def test_phase2_gate_no_known_phantoms_remain():
     _, findings, _ = _findings()
     present = {f"{f['class']}.{f['method']}" for f in findings}

@@ -1,20 +1,214 @@
-"""Render tools — queue, presets, formats, codecs, and render control."""
+"""Render tools — queue, presets, formats, codecs, and render control.
+
+Notes shared by every tool here:
+
+* Several render calls (``GetCurrentRenderMode``, ``SetCurrentRenderMode``,
+  ``SetCurrentRenderFormatAndCodec``, ``SetRenderSettings``, ``AddRenderJob``,
+  ``StartRendering``) switch Resolve to the Deliver page.  Tools that make them
+  run under ``context.restoring_page`` so the user's page comes back (L1-R-029).
+* Job ids are the ``JobId`` strings from ``GetRenderJobList()``.  The index forms
+  were removed in 21.1.1, so a digit-only id is refused with that explanation.
+* ``JobStatus`` is a localised display string.  Nothing here compares it; the
+  normalised ``state`` comes from ``CompletionPercentage`` and ``Error`` only.
+
+Portions (``_match_by_label_or_id`` and the format/codec id normalisation) are
+ported from upstream ``src/utils/render_ids.py``, MIT licence, Copyright (c)
+samuelgursky and contributors.
+"""
+
+from __future__ import annotations
 
 import json
+import os
+import time
+from collections.abc import Callable
+from typing import Any
 
 from ..config import mcp
-from ..errors import safe_resolve_call
-from ..resolve import _boilerplate, _ser, get_resolve
+from ..context import restoring_page
+from ..errors import (
+    AddressNotFound,
+    InvalidAddress,
+    OutputPathRefused,
+    RenderError,
+    ResolveBusy,
+    ResolveError,
+    TimelineNotFound,
+    WriteNotApplied,
+    api_has,
+    safe_resolve_call,
+)
+from ..resolve import _boilerplate, _ser, build_at_least, resolve_safe_dir_ex
+from ..utils import paths as _paths
+
+# ---------------------------------------------------------------------------
+# Job helpers
+# ---------------------------------------------------------------------------
+
+
+def _job_state(status: Any) -> str:
+    """``failed`` / ``completed`` / ``rendering`` / ``queued`` from a job status dict.
+
+    Derived only from ``Error`` and ``CompletionPercentage``: ``JobStatus`` is a
+    display string in the user's language and is never compared.  A cancelled or
+    remotely queued job is expected to show no error and no progress, so it
+    reads ``queued``; the raw ``JobStatus`` stays in the dict for the caller.
+    """
+    if not isinstance(status, dict):
+        return "queued"
+    if status.get("Error"):
+        return "failed"
+    try:
+        pct = float(status.get("CompletionPercentage") or 0)
+    except (TypeError, ValueError):
+        pct = 0.0
+    if pct >= 100:
+        return "completed"
+    if pct >= 1:
+        return "rendering"
+    return "queued"
+
+
+def _check_job_id(job_id: Any) -> str:
+    if not isinstance(job_id, str) or not job_id.strip():
+        raise ValueError("job_id must be the JobId string from cutmaster_get_render_jobs.")
+    if job_id.strip().isdigit():
+        raise ValueError(
+            f"job id {job_id!r} looks like a queue index. Index forms were removed in "
+            "Resolve 21.1.1; pass the JobId string from cutmaster_get_render_jobs."
+        )
+    return job_id
+
+
+def _job_list(project) -> list[dict]:
+    return [j for j in (project.GetRenderJobList() or []) if isinstance(j, dict)]
+
+
+def _job_entry(project, job_id: str) -> dict | None:
+    for job in _job_list(project):
+        if job.get("JobId") == job_id:
+            return job
+    return None
+
+
+def _same_dir(a: Any, b: Any) -> bool:
+    if not a or not b:
+        return False
+    return os.path.normpath(str(a)) == os.path.normpath(str(b))
+
+
+def _stop_render_and_wait(
+    project,
+    timeout: float = 8.0,
+    interval: float = 0.25,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> bool:
+    """``StopRendering()`` then poll ``IsRenderingInProgress()`` until it clears.
+
+    ``StopRendering`` returns nothing and a hung render ignores it, so the flag
+    is the only evidence.  Returns True when the flag cleared inside ``timeout``.
+    The flag can also stay True behind a modal dialog; a render that is slow
+    and one that is hung differ by whether percentage or output file change
+    (``cutmaster_check_render_progress``).
+    """
+    if not project.IsRenderingInProgress():
+        return True
+    project.StopRendering()
+    deadline = clock() + timeout
+    while True:
+        if not project.IsRenderingInProgress():
+            return True
+        if clock() >= deadline:
+            return False
+        sleep(interval)
+
 
 # ---------------------------------------------------------------------------
 # Render formats & codecs
 # ---------------------------------------------------------------------------
 
 
+def _match_by_label_or_id(mapping: dict, value: str) -> str | None:
+    """Case-insensitive match of ``value`` against either side of a ``{label: id}`` map."""
+    needle = value.lower()
+    for label, identifier in mapping.items():
+        label_text, id_text = str(label), str(identifier)
+        if label_text.lower() == needle:
+            return id_text or value
+        if id_text.lower() == needle:
+            return id_text
+    return None
+
+
+def _render_format_id(project, name: str) -> str:
+    """Format display name or id to the id Resolve's setters want.
+
+    ``GetRenderFormats()`` is ``{display: id}``.  Normalises; an unknown value
+    passes through unchanged for Resolve to reject.
+    """
+    formats = project.GetRenderFormats() or {}
+    if not isinstance(name, str) or not name or not isinstance(formats, dict):
+        return name
+    if name in formats:
+        return formats.get(name) or name
+    if name in formats.values():
+        return name
+    return _match_by_label_or_id(formats, name) or name
+
+
+def _render_codec_id(project, format_id: str, name: str) -> str:
+    """Codec description or id to the id Resolve's setters want (``GetRenderCodecs(format_id)``)."""
+    codecs = project.GetRenderCodecs(format_id) or {}
+    if not isinstance(name, str) or not name or not isinstance(codecs, dict):
+        return name
+    if name in codecs:
+        return codecs.get(name) or name
+    if name in codecs.values():
+        return name
+    return _match_by_label_or_id(codecs, name) or name
+
+
+def _apply_format_codec(project, format_name: str, codec: str) -> dict:
+    """Resolve both ids, call ``SetCurrentRenderFormatAndCodec`` and read the pair back.
+
+    Raises ``InvalidAddress`` listing the valid codec ids when Resolve rejects the
+    pair, and ``WriteNotApplied`` when it accepts and the readback differs (the
+    format/codec matrix is not a capability contract).
+    """
+    fmt_id = _render_format_id(project, format_name)
+    codec_id = _render_codec_id(project, fmt_id, codec)
+    if not project.SetCurrentRenderFormatAndCodec(fmt_id, codec_id):
+        valid = sorted({str(v) for v in (project.GetRenderCodecs(fmt_id) or {}).values()})
+        formats = sorted({str(v) for v in (project.GetRenderFormats() or {}).values()})
+        if valid:
+            hint = f"valid codec ids for format {fmt_id!r}: {', '.join(valid)}"
+        elif fmt_id in formats:
+            hint = f"format {fmt_id!r} exposes no codec list; try another codec id"
+        else:
+            hint = f"unknown format {fmt_id!r}; valid format ids: {', '.join(formats)}"
+        raise InvalidAddress(
+            f"Resolve rejected render format/codec {fmt_id}/{codec_id} "
+            f"(requested {format_name!r}/{codec!r}); {hint}.",
+            remediation="Call cutmaster_get_render_formats and cutmaster_get_render_codecs.",
+        )
+    now = project.GetCurrentRenderFormatAndCodec() or {}
+    got_fmt, got_codec = str(now.get("format", "")), str(now.get("codec", ""))
+    verified: bool | None = None
+    if got_fmt or got_codec:
+        verified = got_fmt.lower() == fmt_id.lower() and got_codec.lower() == codec_id.lower()
+        if not verified:
+            raise WriteNotApplied(
+                f"SetCurrentRenderFormatAndCodec({fmt_id!r}, {codec_id!r}) returned True but "
+                f"Resolve now reports {got_fmt!r}/{got_codec!r}."
+            )
+    return {"format": got_fmt or fmt_id, "codec": got_codec or codec_id, "verified": verified}
+
+
 @mcp.tool
 @safe_resolve_call
 def cutmaster_get_render_formats() -> str:
-    """List all available render formats."""
+    """List all available render formats (``{display name: format id}``)."""
     _, project, _ = _boilerplate()
     formats = project.GetRenderFormats() or {}
     return json.dumps(_ser(formats), indent=2)
@@ -23,13 +217,14 @@ def cutmaster_get_render_formats() -> str:
 @mcp.tool
 @safe_resolve_call
 def cutmaster_get_render_codecs(format_name: str) -> str:
-    """List available codecs for a render format.
+    """List available codecs for a render format (``{description: codec id}``).
 
     Args:
-        format_name: Format name (e.g. 'mp4', 'mov', 'mxf').
+        format_name: Format display name or id (e.g. 'MP4', 'mp4', 'QuickTime', 'mov').
+            Some formats expose no codec list.
     """
     _, project, _ = _boilerplate()
-    codecs = project.GetRenderCodecs(format_name) or {}
+    codecs = project.GetRenderCodecs(_render_format_id(project, format_name)) or {}
     return json.dumps(_ser(codecs), indent=2)
 
 
@@ -39,26 +234,34 @@ def cutmaster_get_render_resolutions(format_name: str, codec: str) -> str:
     """List available resolutions for a format/codec combination.
 
     Args:
-        format_name: Format name.
-        codec: Codec name.
+        format_name: Format display name or id.
+        codec: Codec description or id.
     """
     _, project, _ = _boilerplate()
-    resolutions = project.GetRenderResolutions(format_name, codec) or []
-    return json.dumps(_ser(resolutions), indent=2)
+    fmt_id = _render_format_id(project, format_name)
+    resolutions = project.GetRenderResolutions(fmt_id, _render_codec_id(project, fmt_id, codec))
+    return json.dumps(_ser(resolutions or []), indent=2)
 
 
 @mcp.tool
 @safe_resolve_call
 def cutmaster_set_render_format_and_codec(format_name: str, codec: str) -> str:
-    """Set the current render format and codec.
+    """Set the current render format and codec, then read the pair back.
+
+    Both arguments accept a display name or an id, in any case: Resolve's
+    setter needs the ids (``("mov", "ProRes422HQ")`` works, ``("mov", "Apple ProRes
+    422 HQ")`` does not), so they are resolved from ``GetRenderFormats`` and
+    ``GetRenderCodecs`` first.  On a rejected pair the error lists the valid
+    codec ids.  The user's Deliver/Edit page is restored.
 
     Args:
-        format_name: Format name (e.g. 'mp4', 'mov', 'mxf').
-        codec: Codec name (e.g. 'H264', 'H265', 'ProRes422HQ').
+        format_name: Format display name or id (e.g. 'mp4', 'mov', 'mxf').
+        codec: Codec description or id (e.g. 'H264', 'H265', 'ProRes422HQ').
     """
-    _, project, _ = _boilerplate()
-    result = project.SetCurrentRenderFormatAndCodec(format_name, codec)
-    return f"Render set to {format_name}/{codec}." if result else "Failed to set format/codec."
+    resolve, project, _ = _boilerplate()
+    with restoring_page(resolve):
+        result = _apply_format_codec(project, format_name, codec)
+    return json.dumps(result, indent=2)
 
 
 @mcp.tool
@@ -74,33 +277,561 @@ def cutmaster_get_render_format_and_codec() -> str:
 # Render settings
 # ---------------------------------------------------------------------------
 
+#: The 36 ``RenderSettings`` keys of the 21.2.1 stub, ordered so that a key a
+#: later one depends on is written first (SelectAllFrames before the marks,
+#: ExportAlpha before AlphaMode, UseFullExtents before AddFrameHandles).
+RENDER_SETTING_KEYS = (
+    "SelectAllFrames",
+    "MarkIn",
+    "MarkOut",
+    "TargetDir",
+    "CustomName",
+    "UseUniqueFilenames",
+    "UniqueFilenameStyle",
+    "ExportVideo",
+    "ExportAudio",
+    "FormatWidth",
+    "FormatHeight",
+    "FrameRate",
+    "PixelAspectRatio",
+    "VideoQuality",
+    "AudioFormat",
+    "AudioCodec",
+    "AudioBitDepth",
+    "AudioSampleRate",
+    "ColorSpaceTag",
+    "GammaTag",
+    "ExportAlpha",
+    "AlphaMode",
+    "EncodingProfile",
+    "MultiPassEncode",
+    "NetworkOptimization",
+    "ClipStartFrame",
+    "TimelineStartTimecode",
+    "ReplaceExistingFilesInPlace",
+    "ExportSubtitle",
+    "SubtitleFormat",
+    "UseFullExtents",
+    "AddFrameHandles",
+    "DataBurnIn",
+    "RenderAtSourceResolution",
+    "DisableSizingAndBlankingOutput",
+    "FlatPass",
+)
+
+_BOOL_KEYS = frozenset(
+    {
+        "SelectAllFrames",
+        "UseUniqueFilenames",
+        "ExportVideo",
+        "ExportAudio",
+        "ExportAlpha",
+        "MultiPassEncode",
+        "NetworkOptimization",
+        "ReplaceExistingFilesInPlace",
+        "ExportSubtitle",
+        "UseFullExtents",
+        "DataBurnIn",
+        "RenderAtSourceResolution",
+        "DisableSizingAndBlankingOutput",
+    }
+)
+_INT_KEYS = frozenset(
+    {
+        "MarkIn",
+        "MarkOut",
+        "UniqueFilenameStyle",
+        "FormatWidth",
+        "FormatHeight",
+        "AudioBitDepth",
+        "AudioSampleRate",
+        "AlphaMode",
+        "ClipStartFrame",
+        "AddFrameHandles",
+    }
+)
+_STR_KEYS = frozenset(
+    {
+        "TargetDir",
+        "CustomName",
+        "PixelAspectRatio",
+        "AudioFormat",
+        "AudioCodec",
+        "ColorSpaceTag",
+        "GammaTag",
+        "EncodingProfile",
+        "TimelineStartTimecode",
+        "SubtitleFormat",
+    }
+)
+
+#: Keys the stub's ``RenderJobInfo`` does not list: they cannot be read back from a queued job.
+NOT_READABLE_KEYS = (
+    "SelectAllFrames",
+    "VideoQuality",
+    "UseUniqueFilenames",
+    "UniqueFilenameStyle",
+    "ColorSpaceTag",
+    "GammaTag",
+    "ExportSubtitle",
+    "SubtitleFormat",
+    "UseFullExtents",
+    "AddFrameHandles",
+    "DataBurnIn",
+    "AudioFormat",
+)
+
+#: Job-entry names that differ from the setting that produced them.
+_ENTRY_NAME = {"ExportVideo": "IsExportVideo", "ExportAudio": "IsExportAudio"}
+
+#: Setting -> (lowest Resolve build, source of the floor).
+_KEY_FLOORS = {
+    "ExportSubtitle": ("20.2", "changelog 20.2; reports of it being inert come from 19.1.3.7"),
+    "SubtitleFormat": ("20.2", "changelog 20.2; reports of it being inert come from 19.1.3.7"),
+    "UseFullExtents": ("21.0.4", "changelog 21.0.4"),
+    "AddFrameHandles": ("21.0.4", "changelog 21.0.4"),
+    "DataBurnIn": ("21.0.4", "changelog 21.0.4"),
+    "RenderAtSourceResolution": ("21.2.1", "changelog 21.2.1"),
+    "DisableSizingAndBlankingOutput": ("21.2.1", "changelog 21.2.1"),
+    "FlatPass": ("21.2.1", "changelog 21.2.1"),
+    "UseUniqueFilenames": (
+        "21.1",
+        "reported to need 21.1; Blackmagic's changelog does not date it",
+    ),
+    "AudioFormat": ("21.1", "reported to need 21.1; Blackmagic's changelog does not date it"),
+}
+
+_FLAT_PASS_NAMES = {
+    "off": "FLAT_PASS_OFF",
+    "with_clip_settings": "FLAT_PASS_WITH_CLIP_SETTINGS",
+    "always_on": "FLAT_PASS_ALWAYS_ON",
+}
+_SUBTITLE_FORMATS = ("BurnIn", "EmbeddedCaptions", "SeparateFile")
+_VIDEO_QUALITY_NAMES = ("Least", "Low", "Medium", "High", "Best")
+_PIXEL_ASPECTS = ("square", "cinemascope", "16_9", "4_3")
+
+
+def _to_bool(key: str, value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off"):
+            return False
+    raise ValueError(f"{key} must be true or false, got {value!r}.")
+
+
+def _to_int(key: str, value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{key} must be a whole number, got {value!r}.")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value == int(value):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            try:
+                as_float = float(value.strip())
+            except ValueError:
+                as_float = None
+            if as_float is not None and as_float == int(as_float):
+                return int(as_float)
+    raise ValueError(f"{key} must be a whole number, got {value!r}.")
+
+
+def _coerce_render_value(key: str, value: Any) -> Any:
+    if key in _BOOL_KEYS:
+        return _to_bool(key, value)
+    if key in _INT_KEYS:
+        return _to_int(key, value)
+    if key == "FrameRate":
+        if isinstance(value, bool):
+            raise ValueError(f"FrameRate must be a number, got {value!r}.")
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"FrameRate must be a number, got {value!r}.") from None
+    if key == "VideoQuality":
+        if isinstance(value, str) and value.strip().lower() in {
+            q.lower() for q in _VIDEO_QUALITY_NAMES
+        }:
+            return next(q for q in _VIDEO_QUALITY_NAMES if q.lower() == value.strip().lower())
+        number = _to_int(key, value)
+        if number < 0:
+            raise ValueError(
+                "VideoQuality must be 0 (automatic), a positive bit rate, or one of "
+                f"{', '.join(_VIDEO_QUALITY_NAMES)}."
+            )
+        return number
+    if key == "FlatPass":
+        return value  # resolved against the live constants by the caller
+    if key in _STR_KEYS:
+        if not isinstance(value, str):
+            raise ValueError(f"{key} must be text, got {value!r}.")
+        return value
+    return value
+
+
+def _validate_enums(coerced: dict) -> None:
+    style = coerced.get("UniqueFilenameStyle")
+    if style is not None and style not in (0, 1):
+        raise ValueError("UniqueFilenameStyle must be 0 or 1.")
+    alpha = coerced.get("AlphaMode")
+    if alpha is not None and alpha not in (0, 1):
+        raise ValueError("AlphaMode must be 0 or 1.")
+    sub = coerced.get("SubtitleFormat")
+    if sub is not None and sub not in _SUBTITLE_FORMATS:
+        raise ValueError(f"SubtitleFormat must be one of {', '.join(_SUBTITLE_FORMATS)}.")
+    pa = coerced.get("PixelAspectRatio")
+    if pa is not None and pa not in _PIXEL_ASPECTS:
+        raise ValueError(f"PixelAspectRatio must be one of {', '.join(_PIXEL_ASPECTS)}.")
+
+
+def _resolve_flat_pass(resolve, value: Any) -> Any:
+    """Map ``off`` / ``with_clip_settings`` / ``always_on`` (or the constant's name) to the live constant."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    name = _FLAT_PASS_NAMES.get(str(value).strip().lower(), str(value).strip())
+    constant = getattr(resolve, name, None)
+    if constant is None:
+        raise ValueError(
+            f"FlatPass {value!r} is not a constant on this Resolve build "
+            f"({', '.join(_FLAT_PASS_NAMES)} or FLAT_PASS_*)."
+        )
+    return constant
+
+
+def _check_target_dir(raw: str, create_dir: bool) -> tuple[str, str | None]:
+    """Existing (or created) output folder, after the Resolve-safe redirect."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("TargetDir must not be empty.")
+    path, note = resolve_safe_dir_ex(os.path.expanduser(raw))
+    if not os.path.isdir(path):
+        if not create_dir:
+            raise ValueError(
+                f"TargetDir {path!r} does not exist. Create it, or pass create_dir=True."
+            )
+        os.makedirs(path, exist_ok=True)
+    return path, note
+
+
+def _queue_readback(project) -> tuple[dict | None, list[str]]:
+    """Queue a job, read its entry from ``GetRenderJobList()``, delete it again.
+
+    ``Project.GetRenderSettings`` does not exist on any build; the queued job
+    entry is the only readback of render settings.  Returns ``(entry_or_None,
+    warnings)``; ``None`` when ``AddRenderJob`` returns ``''`` (the project never
+    had an output folder).  The job is deleted in a ``finally`` and checked.
+    """
+    warnings: list[str] = []
+    job_id = project.AddRenderJob()
+    if not job_id:
+        return None, warnings
+    entry: dict | None = None
+    try:
+        entry = _job_entry(project, job_id)
+    finally:
+        removed = project.DeleteRenderJob(job_id)
+        if not removed and _job_entry(project, job_id) is not None:
+            warnings.append(
+                f"readback job {job_id} could not be deleted; remove it with "
+                "cutmaster_delete_render_job."
+            )
+    return entry, warnings
+
+
+def _render_mode(project) -> Any:
+    return project.GetCurrentRenderMode() if api_has(project, "GetCurrentRenderMode") else None
+
 
 @mcp.tool
 @safe_resolve_call
 def cutmaster_get_render_settings() -> str:
-    """Get all current render settings."""
-    _, project, _ = _boilerplate()
-    settings = project.GetRenderSettings() or {}
-    return json.dumps(_ser(settings), indent=2)
+    """Get the current render settings by reading them back from a queued job.
+
+    ``Project.GetRenderSettings`` does not exist, so this adds a render job,
+    reads its entry from ``GetRenderJobList()`` and deletes it again (the queue
+    is left as it was).  Returns ``{source: "queue_readback", job: {...},
+    format, codec, render_mode, not_readable, notes}``.  If the project never had
+    an output folder ``AddRenderJob`` returns ``''``: only format, codec and mode
+    are returned, with a ``reason``.
+
+    Limits: ``CustomName`` cannot be read back or cleared, ``TargetDir`` cannot
+    be cleared once set, and the keys in ``not_readable`` are not part of the
+    job entry at all.  The user's page is restored.
+    """
+    resolve, project, _ = _boilerplate()
+    with restoring_page(resolve):
+        entry, warnings = _queue_readback(project)
+        fc = project.GetCurrentRenderFormatAndCodec() or {}
+        mode = _render_mode(project)
+    result: dict[str, Any] = {
+        "source": "queue_readback",
+        "format": fc.get("format"),
+        "codec": fc.get("codec"),
+        "render_mode": mode,
+        "notes": [
+            "CustomName cannot be read back or cleared; TargetDir cannot be cleared once set.",
+            *warnings,
+        ],
+    }
+    if entry is None:
+        result["job"] = None
+        result["reason"] = (
+            "AddRenderJob returned '' (the project has no output folder yet) or the job was "
+            "not listed; set TargetDir with cutmaster_set_render_settings first."
+        )
+    else:
+        result["job"] = _ser(entry)
+        result["not_readable"] = [k for k in NOT_READABLE_KEYS if k not in entry]
+    return json.dumps(result, indent=2)
+
+
+def _apply_render_settings(
+    resolve,
+    project,
+    settings: Any,
+    *,
+    create_dir: bool = False,
+    from_preset: str | None = None,
+    marks_relative_to_timeline_start: bool = False,
+    pinned: bool = False,
+    verify: bool = False,
+) -> dict:
+    """Validate, convert and apply render settings one key per call (L1-R-023).
+
+    Returns ``{ok, applied, ignored_settings, refused, warnings[, readback]}``.
+    Raises ``ValueError`` for an invalid argument before anything is written.
+    ``pinned`` says the caller already loaded a preset or set format and codec
+    (suppresses the unpinned-``ExportVideo`` warning).
+    """
+    if isinstance(settings, str):
+        try:
+            settings = json.loads(settings)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"settings is not valid JSON ({exc}). Pass an object such as "
+                '{"TargetDir": "/path", "CustomName": "name"}.'
+            ) from None
+    if not isinstance(settings, dict):
+        raise ValueError(
+            f"settings must be an object of render settings, got {type(settings).__name__}."
+        )
+
+    warnings: list[str] = []
+    ignored: list[str] = []
+    wanted: dict[str, Any] = {}
+    for key, value in settings.items():
+        if key in ("IsExportVideo", "IsExportAudio"):
+            ignored.append(key)
+            warnings.append(
+                f"{key} is a job-entry key, not a setting; use "
+                f"{key.replace('IsExport', 'Export')} to turn it on or off."
+            )
+        elif key in RENDER_SETTING_KEYS:
+            wanted[key] = value
+        else:
+            ignored.append(key)
+
+    coerced: dict[str, Any] = {k: _coerce_render_value(k, v) for k, v in wanted.items()}
+    _validate_enums(coerced)
+
+    if "CustomName" in coerced and not coerced["CustomName"].strip():
+        raise ValueError(
+            "CustomName must not be empty (an empty name makes Resolve reject the call)."
+        )
+    if "FlatPass" in coerced:
+        coerced["FlatPass"] = _resolve_flat_pass(resolve, coerced["FlatPass"])
+    if "TargetDir" in coerced:
+        coerced["TargetDir"], note = _check_target_dir(coerced["TargetDir"], create_dir)
+        if note:
+            warnings.append(note)
+
+    if from_preset is not None:
+        presets = project.GetRenderPresetList() or []
+        if from_preset not in presets:
+            raise ValueError(
+                f"render preset {from_preset!r} not found. Available: "
+                f"{', '.join(map(str, presets)) or 'none'}."
+            )
+        pinned = True
+
+    # Marks: absolute record frames; Timeline.GetStartFrame() is the first frame.
+    has_marks = "MarkIn" in coerced or "MarkOut" in coerced
+    if has_marks:
+        tl = project.GetCurrentTimeline()
+        if not tl:
+            raise TimelineNotFound("No current timeline to convert MarkIn/MarkOut against.")
+        start = tl.GetStartFrame() or 0
+        if marks_relative_to_timeline_start:
+            for k in ("MarkIn", "MarkOut"):
+                if k in coerced:
+                    coerced[k] += start
+        for k in ("MarkIn", "MarkOut"):
+            if k in coerced and coerced[k] < start:
+                warnings.append(
+                    f"{k}={coerced[k]} is below the timeline start frame {start}; "
+                    "Resolve clamps it silently."
+                )
+        if "MarkIn" in coerced and "MarkOut" in coerced and coerced["MarkIn"] > coerced["MarkOut"]:
+            raise ValueError("MarkIn must not be after MarkOut.")
+        if coerced.get("SelectAllFrames") is True:
+            warnings.append("MarkIn/MarkOut are ignored while SelectAllFrames is True.")
+        else:
+            coerced["SelectAllFrames"] = False
+    else:
+        coerced.setdefault("SelectAllFrames", True)
+
+    # Warnings that need no Resolve call.
+    if coerced.get("ExportVideo") is True and not pinned:
+        warnings.append(
+            "ExportVideo=True without a pinned format: settings layer on top of whatever preset "
+            "is loaded. Pass from_preset, or set format and codec first."
+        )
+    if "AlphaMode" in coerced and coerced.get("ExportAlpha") is not True:
+        warnings.append("AlphaMode only has an effect together with ExportAlpha=True.")
+    if "AddFrameHandles" in coerced and coerced.get("UseFullExtents") is True:
+        warnings.append("AddFrameHandles is ignored when UseFullExtents is True.")
+    if coerced.get("ExportSubtitle") is True:
+        warnings.append(
+            "ExportSubtitle writes a sidecar file next to the output (inert on 19.x): check the "
+            "artifact after the render."
+        )
+    if "AudioFormat" in coerced:
+        warnings.append(
+            "AudioFormat takes effect only when ExportVideo is False and takes the extension id "
+            "(for example 'wav'), not a display label."
+        )
+    if "RenderAtSourceResolution" in coerced:
+        warnings.append(
+            "RenderAtSourceResolution applies to Individual clips render mode with video export only."
+        )
+    for key in coerced:
+        floor = _KEY_FLOORS.get(key)
+        if floor and build_at_least(floor[0]) is False:
+            warnings.append(f"{key} needs Resolve {floor[0]} or later ({floor[1]}).")
+
+    # Writes.  The preset is loaded first, then one SetRenderSettings call per key.
+    if from_preset is not None and not project.LoadRenderPreset(from_preset):
+        raise WriteNotApplied(f"LoadRenderPreset({from_preset!r}) returned False.")
+    applied: dict[str, Any] = {}
+    refused: dict[str, Any] = {}
+    for key in RENDER_SETTING_KEYS:
+        if key not in coerced:
+            continue
+        if project.SetRenderSettings({key: coerced[key]}):
+            applied[key] = coerced[key]
+        else:
+            refused[key] = coerced[key]
+
+    result: dict[str, Any] = {
+        "ok": not refused,
+        "applied": applied,
+        "ignored_settings": ignored,
+        "refused": refused,
+        "warnings": warnings,
+    }
+    if refused:
+        result["warnings"].append(
+            "Resolve refused: " + ", ".join(refused) + ". A payload with one bad key is rejected "
+            "whole, so each key was sent alone."
+        )
+    if verify:
+        entry, rb_warnings = _queue_readback(project)
+        result["warnings"].extend(rb_warnings)
+        if entry is None:
+            result["readback"] = None
+        else:
+            mismatch = {}
+            for key, value in applied.items():
+                name = _ENTRY_NAME.get(key, key)
+                if name in entry and not _loose_same(value, entry[name]):
+                    mismatch[key] = {"requested": value, "readback": entry[name]}
+            result["readback"] = {
+                "mismatch": mismatch,
+                "not_readable": [k for k in applied if k in NOT_READABLE_KEYS],
+            }
+    return result
+
+
+def _loose_same(requested: Any, readback: Any) -> bool:
+    if requested == readback:
+        return True
+    if isinstance(requested, bool) or isinstance(readback, bool):
+        return str(requested).lower() == str(readback).lower()
+    if isinstance(requested, str) and isinstance(readback, str):
+        return os.path.normpath(requested) == os.path.normpath(readback)
+    try:
+        return float(requested) == float(readback)
+    except (TypeError, ValueError):
+        return False
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_set_render_settings(settings: dict) -> str:
-    """Set render settings.
+def cutmaster_set_render_settings(
+    settings: dict | str,
+    create_dir: bool = False,
+    from_preset: str = "",
+    marks_relative_to_timeline_start: bool = False,
+    verify: bool = False,
+) -> str:
+    """Set render settings, one key per Resolve call, and say which keys were refused.
+
+    Settings layer on top of whatever preset is loaded; pass ``from_preset`` to
+    load a named preset first (validated against the preset list).  Unknown keys
+    are dropped and listed in ``ignored_settings``.
 
     Args:
-        settings: Dictionary of settings to apply. Common keys:
-            - TargetDir: Output directory path
-            - CustomName: Output file name
-            - FormatWidth / FormatHeight: Resolution
-            - FrameRate: Output frame rate
-            - MarkIn / MarkOut: Frame range
-            - IsExportVideo / IsExportAudio: Include video/audio
+        settings: Object (or JSON string) of settings.  Keys: SelectAllFrames,
+            MarkIn, MarkOut, TargetDir, CustomName, UseUniqueFilenames,
+            UniqueFilenameStyle (0/1), ExportVideo, ExportAudio, FormatWidth,
+            FormatHeight, FrameRate, PixelAspectRatio (square, cinemascope, 16_9,
+            4_3), VideoQuality (0, a bit rate, or Least..Best), AudioFormat,
+            AudioCodec, AudioBitDepth, AudioSampleRate, ColorSpaceTag, GammaTag,
+            ExportAlpha, AlphaMode (0/1), EncodingProfile, MultiPassEncode,
+            NetworkOptimization, ClipStartFrame, TimelineStartTimecode,
+            ReplaceExistingFilesInPlace, ExportSubtitle, SubtitleFormat
+            (BurnIn, EmbeddedCaptions, SeparateFile), UseFullExtents,
+            AddFrameHandles, DataBurnIn, RenderAtSourceResolution (21.2.1),
+            DisableSizingAndBlankingOutput (21.2.1), FlatPass (off,
+            with_clip_settings, always_on; 21.2.1).  ``IsExportVideo`` and
+            ``IsExportAudio`` are job-entry names, not settings.
+        create_dir: Create TargetDir when it does not exist (otherwise refused).
+        from_preset: Render preset to load before the settings.
+        marks_relative_to_timeline_start: MarkIn/MarkOut are absolute record frames
+            (Resolve clamps below ``Timeline.GetStartFrame()``).  True adds the
+            start frame, so a range read from ``GetMarkInOut`` can be passed as is.
+            Giving marks sets SelectAllFrames False; giving none sets it True.
+        verify: Read the values back from a queued-and-deleted job (see
+            cutmaster_get_render_settings).
+
+    Returns ``{ok, applied, ignored_settings, refused, warnings}``.
     """
-    _, project, _ = _boilerplate()
-    result = project.SetRenderSettings(settings)
-    return "Render settings applied." if result else "Failed to apply render settings."
+    resolve, project, _ = _boilerplate()
+    with restoring_page(resolve):
+        result = _apply_render_settings(
+            resolve,
+            project,
+            settings,
+            create_dir=create_dir,
+            from_preset=from_preset or None,
+            marks_relative_to_timeline_start=marks_relative_to_timeline_start,
+            verify=verify,
+        )
+    if not result["ok"] and not result["applied"]:
+        raise WriteNotApplied(
+            "Resolve refused every render setting: " + json.dumps(result["refused"]),
+            remediation="Check the key names and values; see the warnings: "
+            + "; ".join(result["warnings"]),
+        )
+    return json.dumps(_ser(result), indent=2)
 
 
 # ---------------------------------------------------------------------------
@@ -122,14 +853,24 @@ def cutmaster_list_render_presets() -> str:
 @mcp.tool
 @safe_resolve_call
 def cutmaster_load_render_preset(name: str) -> str:
-    """Load a render preset by name.
+    """Load a render preset by name (validated against the preset list).
 
     Args:
         name: Preset name.
     """
-    _, project, _ = _boilerplate()
-    result = project.LoadRenderPreset(name)
-    return f"Render preset '{name}' loaded." if result else f"Failed to load preset '{name}'."
+    resolve, project, _ = _boilerplate()
+    presets = project.GetRenderPresetList() or []
+    if name not in presets:
+        raise AddressNotFound(
+            f"render preset {name!r} not found. Available: "
+            f"{', '.join(map(str, presets)) or 'none'}.",
+            unresolved=[name],
+        )
+    with restoring_page(resolve):
+        loaded = project.LoadRenderPreset(name)
+    if not loaded:
+        raise WriteNotApplied(f"LoadRenderPreset({name!r}) returned False.")
+    return f"Render preset '{name}' loaded."
 
 
 @mcp.tool
@@ -141,39 +882,117 @@ def cutmaster_save_render_preset(name: str) -> str:
         name: Name for the new preset.
     """
     _, project, _ = _boilerplate()
-    result = project.SaveAsNewRenderPreset(name)
-    return f"Render preset '{name}' saved." if result else f"Failed to save preset '{name}'."
+    if name in (project.GetRenderPresetList() or []):
+        raise ResolveError(
+            f"a render preset named {name!r} already exists; choose another name.",
+            code="PRESET_EXISTS",
+            category="refused",
+        )
+    saved = project.SaveAsNewRenderPreset(name)
+    if name not in (project.GetRenderPresetList() or []):
+        raise WriteNotApplied(
+            f"SaveAsNewRenderPreset({name!r}) returned {saved!r} but the name is not in the "
+            "preset list (a preset with that name may already exist)."
+        )
+    return f"Render preset '{name}' saved."
+
+
+def _confined(path: str) -> str:
+    """``confine_output_path`` with this package's typed error."""
+    try:
+        return _paths.confine_output_path(path)
+    except _paths.OutputPathRefused as exc:
+        raise OutputPathRefused(str(exc)) from None
 
 
 @mcp.tool
 @safe_resolve_call
 def cutmaster_import_render_preset(path: str) -> str:
-    """Import a render preset from a file.
+    """Import a render preset from an ``.xml`` file.
+
+    ``ImportRenderPreset`` also selects the imported preset, so the loaded
+    preset changes.  Reads the preset list before and after and reports the new
+    names.
 
     Args:
-        path: Path to the preset file.
+        path: Path to an existing preset file.
     """
-    resolve = get_resolve()
-    if not resolve:
-        return "Error: DaVinci Resolve is not running."
-    result = resolve.ImportRenderPreset(path)
-    return f"Render preset imported from {path}." if result else "Failed to import preset."
+    resolve, project, _ = _boilerplate()
+    full = _confined(path)
+    if not os.path.isfile(full):
+        raise AddressNotFound(f"preset file {full!r} does not exist.", unresolved=[path])
+    before = list(project.GetRenderPresetList() or [])
+    with restoring_page(resolve):
+        result = resolve.ImportRenderPreset(full)
+    after = list(project.GetRenderPresetList() or [])
+    new = [p for p in after if p not in before]
+    if not result and not new:
+        raise WriteNotApplied(f"ImportRenderPreset({full!r}) returned False and added no preset.")
+    return json.dumps(
+        {
+            "imported": bool(new),
+            "new_presets": new,
+            "path": full,
+            "note": "Resolve selects the imported preset, so the loaded render preset changed.",
+        },
+        indent=2,
+    )
+
+
+def _export_to_folder(export: Callable[[str, str], Any], name: str, path: str) -> dict:
+    """Run a preset export whose second argument Resolve treats as a folder.
+
+    ``ExportRenderPreset`` and ``ExportBurnInPreset`` write ``<name>.xml`` inside
+    the given folder (Blackmagic's stub describes a file path; the folder
+    behaviour is upstream's measurement, so the file is checked either way).  A
+    path ending in ``.xml`` is reduced to its folder.  Returns ``{exported,
+    export_file, message[, requested_path, redirect]}`` or raises.
+    """
+    treated_as_folder = path.lower().endswith(".xml")
+    folder_arg = (os.path.dirname(path) or ".") if treated_as_folder else path
+    folder, redirect = resolve_safe_dir_ex(os.path.expanduser(folder_arg))
+    folder = _confined(folder)
+    os.makedirs(folder, exist_ok=True)
+    result = export(name, folder)
+    expected = os.path.join(folder, f"{name}.xml")
+    if not (os.path.isfile(expected) and os.path.getsize(expected) > 0):
+        raise WriteNotApplied(f"the export returned {result!r} but {expected!r} does not exist.")
+    out = {
+        "exported": True,
+        "export_file": expected,
+        "message": "The path argument was treated as a folder; Resolve writes <name>.xml inside it.",
+    }
+    if treated_as_folder:
+        out["requested_path"] = path
+    if redirect:
+        out["redirect"] = redirect
+    return out
 
 
 @mcp.tool
 @safe_resolve_call
 def cutmaster_export_render_preset(name: str, path: str) -> str:
-    """Export a render preset to a file.
+    """Export a render preset to ``<folder>/<name>.xml``.
+
+    Resolve treats the path argument as a folder and writes ``<name>.xml``
+    inside it (Blackmagic's stub describes a file path; the folder behaviour is
+    upstream's measurement and the file is checked either way).  A path ending
+    in ``.xml`` is therefore reduced to its folder and the real file name is
+    reported.
 
     Args:
         name: Preset name to export.
-        path: Output file path.
+        path: Output folder, or a path ending in .xml (its folder is used).
     """
-    resolve = get_resolve()
-    if not resolve:
-        return "Error: DaVinci Resolve is not running."
-    result = resolve.ExportRenderPreset(name, path)
-    return f"Preset '{name}' exported to {path}." if result else "Failed to export preset."
+    resolve, project, _ = _boilerplate()
+    presets = project.GetRenderPresetList() or []
+    if name not in presets:
+        raise AddressNotFound(
+            f"render preset {name!r} not found. Available: "
+            f"{', '.join(map(str, presets)) or 'none'}.",
+            unresolved=[name],
+        )
+    return json.dumps(_export_to_folder(resolve.ExportRenderPreset, name, path), indent=2)
 
 
 # ---------------------------------------------------------------------------
@@ -184,10 +1003,22 @@ def cutmaster_export_render_preset(name: str, path: str) -> str:
 @mcp.tool
 @safe_resolve_call
 def cutmaster_add_render_job() -> str:
-    """Add the current timeline to the render queue with current settings."""
-    _, project, _ = _boilerplate()
-    job_id = project.AddRenderJob()
-    return f"Render job added (ID: {job_id})." if job_id else "Failed to add render job."
+    """Add the current timeline to the render queue with the current settings.
+
+    Refuses when the project has never had an output folder (``AddRenderJob``
+    returns ``''``).  Returns the queued job's entry (``TargetDir``,
+    ``OutputFilename``, marks, format) so the caller sees what was queued.
+    """
+    resolve, project, _ = _boilerplate()
+    with restoring_page(resolve):
+        job_id = project.AddRenderJob()
+        entry = _job_entry(project, job_id) if job_id else None
+    if not job_id:
+        raise RenderError(
+            "AddRenderJob returned '' - set TargetDir first (cutmaster_set_render_settings).",
+            remediation="Set TargetDir with cutmaster_set_render_settings, then add the job.",
+        )
+    return json.dumps({"job_id": job_id, "job": _ser(entry)}, indent=2)
 
 
 @mcp.tool
@@ -207,11 +1038,16 @@ def cutmaster_delete_render_job(job_id: str) -> str:
     """Delete a render job from the queue.
 
     Args:
-        job_id: Render job ID.
+        job_id: The ``JobId`` string from cutmaster_get_render_jobs (not an index).
     """
     _, project, _ = _boilerplate()
-    result = project.DeleteRenderJob(job_id)
-    return f"Render job {job_id} deleted." if result else f"Failed to delete job {job_id}."
+    _check_job_id(job_id)
+    if _job_entry(project, job_id) is None:
+        raise AddressNotFound(f"render job {job_id!r} is not in the queue.", unresolved=[job_id])
+    project.DeleteRenderJob(job_id)
+    if _job_entry(project, job_id) is not None:
+        raise WriteNotApplied(f"render job {job_id} is still in the queue after DeleteRenderJob.")
+    return f"Render job {job_id} deleted."
 
 
 @mcp.tool
@@ -219,8 +1055,11 @@ def cutmaster_delete_render_job(job_id: str) -> str:
 def cutmaster_delete_all_render_jobs() -> str:
     """Clear all render jobs from the queue."""
     _, project, _ = _boilerplate()
-    result = project.DeleteAllRenderJobs()
-    return "All render jobs deleted." if result else "Failed to clear render queue."
+    project.DeleteAllRenderJobs()
+    left = _job_list(project)
+    if left:
+        raise WriteNotApplied(f"{len(left)} render job(s) remain after DeleteAllRenderJobs.")
+    return "All render jobs deleted."
 
 
 # ---------------------------------------------------------------------------
@@ -231,33 +1070,87 @@ def cutmaster_delete_all_render_jobs() -> str:
 @mcp.tool
 @safe_resolve_call
 def cutmaster_start_render(job_ids: list[str] | None = None, interactive: bool = False) -> str:
-    """Start rendering jobs in the queue.
+    """Start rendering jobs in the queue and report each job's state.
+
+    ``StartRendering`` needs job ids (the no-argument "render all" form was
+    removed in the 21.1 stub): without ``job_ids`` every queued job that is not
+    complete is started.  Refuses while a render is already running.  The native
+    return is state-dependent (an identical later job succeeds), so it is
+    reported as a hint and the job states are read back; nothing is retried.
 
     Args:
-        job_ids: Specific job IDs to render (all if omitted).
-        interactive: If True, show render dialog.
+        job_ids: ``JobId`` strings to render (all pending jobs if omitted).
+        interactive: If True, show the render dialog.
+
+    Returns ``{started, start_returned, jobs: [{id, state, completion}]}``.
     """
-    _, project, _ = _boilerplate()
+    resolve, project, _ = _boilerplate()
+    if project.IsRenderingInProgress():
+        raise ResolveBusy(
+            "A render is already in progress.",
+            remediation="Wait for it, or stop it with cutmaster_stop_render.",
+        )
     if job_ids:
-        result = project.StartRendering(job_ids, interactive)
+        ids = [_check_job_id(j) for j in job_ids]
+        missing = [j for j in ids if _job_entry(project, j) is None]
+        if missing:
+            raise AddressNotFound(
+                f"render job(s) not in the queue: {', '.join(missing)}.", unresolved=missing
+            )
     else:
-        result = project.StartRendering()
-    return "Rendering started." if result else "Failed to start rendering."
+        queued = [j["JobId"] for j in _job_list(project) if j.get("JobId")]
+        states = {j: _job_state(project.GetRenderJobStatus(j)) for j in queued}
+        ids = [j for j in queued if states[j] != "completed"]
+        if not ids:
+            raise AddressNotFound("The render queue has no pending jobs.", unresolved=[])
+    with restoring_page(resolve):
+        returned = project.StartRendering(ids, interactive)
+    jobs = []
+    for job_id in ids:
+        status = project.GetRenderJobStatus(job_id) or {}
+        jobs.append(
+            {
+                "id": job_id,
+                "state": _job_state(status),
+                "completion": status.get("CompletionPercentage", 0),
+            }
+        )
+    started = bool(project.IsRenderingInProgress()) or any(
+        j["state"] in ("rendering", "completed") for j in jobs
+    )
+    return json.dumps({"started": started, "start_returned": returned, "jobs": jobs}, indent=2)
 
 
 @mcp.tool
 @safe_resolve_call
 def cutmaster_stop_render() -> str:
-    """Stop the current render."""
+    """Stop the current render and confirm it stopped.
+
+    ``StopRendering`` returns nothing and a hung render ignores it, so the
+    ``IsRenderingInProgress`` flag is polled for up to 8 s.  Returns
+    ``{stopped: true}`` or raises when the render is still running (Resolve may
+    need to be restarted; a hung render shows no change in percentage or output
+    file, see cutmaster_check_render_progress).
+    """
     _, project, _ = _boilerplate()
-    project.StopRendering()
-    return "Rendering stopped."
+    was_rendering = bool(project.IsRenderingInProgress())
+    if not _stop_render_and_wait(project):
+        raise RenderError(
+            "render still running after StopRendering; Resolve may need to be restarted.",
+            remediation="Check for a modal dialog in Resolve; if none, restart Resolve.",
+        )
+    return json.dumps({"stopped": True, "was_rendering": was_rendering})
 
 
 @mcp.tool
 @safe_resolve_call
 def cutmaster_is_rendering() -> str:
-    """Check if rendering is currently in progress."""
+    """Check if rendering is currently in progress.
+
+    The flag can stay True when a render hangs behind a dialog; to tell a slow
+    render from a hung one use cutmaster_check_render_progress (percentage and
+    output file change) rather than polling this.
+    """
     _, project, _ = _boilerplate()
     result = project.IsRenderingInProgress()
     return "Rendering is in progress." if result else "No rendering in progress."
@@ -266,11 +1159,20 @@ def cutmaster_is_rendering() -> str:
 @mcp.tool
 @safe_resolve_call
 def cutmaster_get_render_job_status(job_id: str) -> str:
-    """Get the status of a specific render job.
+    """Get the status of a specific render job, with a normalised ``state``.
+
+    ``JobStatus`` is a display string in the user's language, so ``state``
+    (``queued``, ``rendering``, ``completed`` or ``failed``) is derived only from
+    ``CompletionPercentage`` and ``Error``.  A cancelled or remotely queued job
+    reads ``queued``; read the raw ``JobStatus`` beside it.  A job reported
+    complete can still have written a stub file: check the output.
 
     Args:
-        job_id: Render job ID.
+        job_id: The ``JobId`` string from cutmaster_get_render_jobs (not an index).
     """
     _, project, _ = _boilerplate()
+    _check_job_id(job_id)
     status = project.GetRenderJobStatus(job_id)
-    return json.dumps(_ser(status), indent=2) if status else f"No status for job {job_id}."
+    if not status or not isinstance(status, dict):
+        raise AddressNotFound(f"No status for render job {job_id!r}.", unresolved=[job_id])
+    return json.dumps({**_ser(status), "state": _job_state(status)}, indent=2)

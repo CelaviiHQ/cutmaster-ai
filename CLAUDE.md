@@ -38,7 +38,7 @@ Two distinct roles, by design:
 | `.claude/skills/`, `.claude/settings.json` | **Dev-only** — loaded when you open this repo in Claude Code to work on it | Contributors |
 | `agents/`, `skills/`, `hooks/` (top-level) | **Plugin distribution** — shipped when users install the Claude Code plugin (see `.claude-plugin/plugin.json`) | End users |
 
-`.claude/agents/` is intentionally **absent** — the colorist/editor/etc. agents are for end-user video work, not Python development. If you need a dev-facing agent, add it to `.claude/agents/` (not the top-level `agents/`).
+`.claude/agents/` holds only dev-facing agents (today `reviewer.md`). The colorist/editor/etc. agents are for end-user video work, not Python development: they live in the top-level `agents/`.
 
 ## Three consumers, one codebase
 
@@ -65,32 +65,62 @@ Every new feature fits into exactly one of these four. If it doesn't, it's two f
 
 ## Adding a New Tool
 
-1. Choose or create the appropriate file in `tools/`
-2. Import `mcp` from `..config` and `safe_resolve_call` from `..errors`
+The foundations every tool builds on (v7 plan, principles in `Implementation/cutmaster_ai/v7/proposal.md` §3) are plain modules; import them, don't re-implement:
+
+| Need | Module |
+|---|---|
+| Typed failures (`.code`, `.category`, `.retryable`, `.remediation`), `safe_resolve_call`, version floors | `errors.py` |
+| Connection, build (`resolve_build()`, `build_at_least()`), safe output dir | `resolve.py` |
+| Address a timeline, bin, clip or item by unique id; frame and timecode math | `addressing.py` |
+| Prove a write took (`verify_by_readback`) | `readback.py` |
+| Put the page, current timeline, folder or playhead back (`restoring_page`, `restoring_timeline`, ...) | `context.py` |
+| Canonical calling forms for calls Resolve deprecated (`GetSettings`, `SetProperties`, dict clip lists) | `compat.py` |
+| `clipInfo` normalisation and checks for `AppendToTimeline` and friends | `clipinfo.py` |
+| Subprocesses, output-path confinement, long-running Resolve jobs | `utils/proc.py`, `utils/paths.py`, `utils/jobwait.py` |
+| Safety class, destructive registry, safe mode | `safety/classes.py`, `safety/destructive.py` |
+| Which Resolve build has which method, and the known traps | `ledger/` |
+
+Steps:
+
+1. Choose or create the appropriate file in `tools/` (or `workflows/`, `intelligence/`; see the responsibility model).
+2. Import `mcp` from `..config`, `safe_resolve_call` from `..errors`, and the foundations above that the tool needs.
 3. Use this pattern:
 
 ```python
 @mcp.tool
 @safe_resolve_call
-def cutmaster_your_tool(param: str, optional: int = 1) -> str:
-    """Clear docstring explaining what this does."""
+def cutmaster_set_item_thing(item: str, value: int = 1) -> str:
+    """Set the thing on a timeline item. Needs Resolve >= 21.1."""
     resolve, project, media_pool = _boilerplate()
-    # ... Resolve API calls ...
-    return "Result message"
+    clip = resolve_item(project.GetCurrentTimeline(), item)  # unique id, not name or index
+    _requires_method(clip, "SetThing", "21.1")  # floor comes from the ledger
+    result = verify_by_readback(
+        write=lambda: clip.SetThing(value), read=clip.GetThing, expected=value
+    )
+    return json.dumps(result)  # reports what was read back, not what Resolve returned
 ```
 
-4. Add the import to `__init__.py` if it's a new module file
+4. Classify the tool: its safety class, title and annotations come from `safety/classes.py` (verb prefix, plus an explicit override table). `config.py` applies them when the decorator runs, so write a plain `@mcp.tool`. A tool whose class the verb prefix gets wrong gets a row in `classes.py`; a destructive tool also gets an entry in `safety.destructive.register_destructive(...)`. `tests/test_annotations.py` fails on an unclassified or unannotated tool.
+5. Register a new module file in `src/cutmaster_ai/__init__.py` (L0 owns it: ask for the import line, don't edit it). A helper module under `cutmaster/` that registers no tool needs no entry; every module under `tools/`, `workflows/` and `intelligence/` does (`tests/test_conventions.py` checks).
+6. Run `uv run pytest tests/test_conventions.py tests/test_annotations.py -q`. Regenerate `tests/surface_snapshot.json` with `uv run python scripts/dump_surface.py > tests/surface_snapshot.json` (never hand-edit) and add a `changelog.d/<lane>-<slug>.md` fragment.
 
 ## Coding Conventions
 
 - Python 3.11+ (no type stubs needed)
 - All tools prefixed with `cutmaster_` (namespace)
-- All tools return `str` (not dicts) — error strings or success messages / JSON
+- Tools return `str` (a success message or JSON). Failures are **raised** as typed errors from `errors.py` (`AddressNotFound`, `InvalidAddress`, `ResolveVersionTooOld`, ...), never returned as `"Error: ..."` strings; `@safe_resolve_call` turns them into MCP errors (`CUTMASTER_MCP_ERRORS=1` while the default is being flipped)
+- Every tool declares a safety class (read, write, destructive) through `safety/classes.py`; destructive tools are also registered in `safety/destructive.py`
+- Resolve returns True for writes that did not take and False for some that did: **read back** what a write changed (`readback.verify_by_readback`) and report the readback
+- **Address by unique id** (`addressing.py`); names and indexes are accepted as conveniences. Clip names collide, and on 21.1+ item lists include transitions, so list indexes shift
+- A tool that must change the page, current timeline, folder or playhead restores it (`context.py`); several Resolve calls move the current timeline as a side effect
+- Use the canonical calling forms through `compat.py` (`GetSettings()` and `SetSettings({...})`, `GetProperties()` and `SetProperties({...})`, dict forms for `AppendToTimeline`, `CreateTimelineFromClips` and `ImportMedia`), not the deprecated singular forms
+- Call a Resolve method only after the ledger gives its floor (`ledger/floors.py`) and state the floor in the docstring; probe with `callable(getattr(obj, name, None))` or `errors.api_has`, never bare `hasattr` (True for every name on Resolve objects)
+- One Resolve call at a time (the scripting bridge is single-threaded); long calls that Resolve runs asynchronously go through `utils/jobwait.py`
 - Private helpers prefixed with `_` (e.g. `_boilerplate`, `_find_bin`)
 - Guard Resolve's None returns: `items = thing.GetClipList() or []`
 - All indices are 1-based (Resolve convention)
-- Never use `tempfile.gettempdir()` for paths Resolve writes to — use `_resolve_safe_dir()`
-- Formatter: `ruff format`; Linter: `ruff check`
+- Never use `tempfile.gettempdir()` for paths Resolve writes to: use `resolve.resolve_safe_dir_ex()`
+- Formatter: `ruff format`; Linter: `ruff check` (pre-commit runs ruff 0.9.0, which also enforces UP038: `isinstance(x, A | B)`)
 
 ## Commit Messages
 
@@ -128,4 +158,4 @@ uv run ruff format src/
 - `AddMarker` returns **False** silently on duplicate frame
 - Clip markers use **frame offsets**; timeline markers use **seconds**
 - Free edition has **no scripting API** — Studio only
-- Python 3.13+ may have **ABI issues** with fusionscript
+- Python: Blackmagic says external scripts need Python 3.6+ (64-bit) and the built-in interpreter in 21.1+ is 3.14; this package needs 3.11+ (`pyproject.toml`). Which interpreters import `fusionscript` on 21.2.1 is measured by `scripts/probe_resolve_surface.py --python-matrix` (L0-G-010)
