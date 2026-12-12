@@ -22,6 +22,18 @@ npm run build               # → dist/ → src/cutmaster_ai/http/static/
 
 The Python backend must be running separately (`uv run cutmaster-ai-panel`) for any `/cutmaster/*` call to succeed.
 
+### Token (dev)
+
+The backend requires a bearer token on every route except `/ping`, `/pro/status` and the static bundle. For the Vite dev server, give the backend a fixed one and open the dev URL with it as a fragment:
+
+```bash
+CUTMASTER_PANEL_TOKEN=dev uv run cutmaster-ai-panel      # terminal 1
+npm run dev                                               # terminal 2
+open 'http://localhost:5173/#token=dev'
+```
+
+`src/auth.ts` reads the fragment, keeps the token in memory and `sessionStorage`, and removes the fragment from the address bar; `api.ts`, `useSSE.ts` send it as `Authorization: Bearer`. The Vite proxy keeps requests same-origin and the Host check passes for `localhost`, so `vite.config.ts` needs no change. A 401 shows the "Panel locked" screen. Production: `cutmaster-ai-panel` prints the full URL (with `#token=`) to stderr.
+
 ## File layout
 
 ```

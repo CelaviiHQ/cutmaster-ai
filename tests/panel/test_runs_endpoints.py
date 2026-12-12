@@ -7,10 +7,10 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+from _panel_client import make_client  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from cutmaster_ai.cutmaster.core import state  # noqa: E402
-from cutmaster_ai.http.app import create_app  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +28,7 @@ def isolated_state(tmp_path, monkeypatch):
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(create_app())
+    return make_client()
 
 
 def _make_run(
@@ -151,7 +151,7 @@ def test_delete_run_removes_json_and_audio(client: TestClient):
 
 
 def test_delete_run_returns_404_for_unknown_id(client: TestClient):
-    r = client.post("/cutmaster/delete-run", json={"run_id": "nonexistent"})
+    r = client.post("/cutmaster/delete-run", json={"run_id": "000000000000"})
     assert r.status_code == 404
 
 
@@ -209,7 +209,7 @@ def test_clone_run_sets_status_pending_when_no_scrubbed(client: TestClient):
 
 
 def test_clone_run_returns_404_for_unknown_id(client: TestClient):
-    r = client.post("/cutmaster/clone-run", json={"run_id": "nonexistent"})
+    r = client.post("/cutmaster/clone-run", json={"run_id": "000000000000"})
     assert r.status_code == 404
 
 

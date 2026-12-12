@@ -7,12 +7,12 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+from _panel_client import make_client  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from cutmaster_ai.cutmaster.analysis.marker_agent import MarkerPlan  # noqa: E402
 from cutmaster_ai.cutmaster.core import state  # noqa: E402
 from cutmaster_ai.cutmaster.resolve_ops.segments import ResolvedCutSegment  # noqa: E402
-from cutmaster_ai.http.app import create_app  # noqa: E402
 from cutmaster_ai.http.routes import cutmaster as routes  # noqa: E402
 
 
@@ -42,7 +42,7 @@ def scrubbed_run():
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(create_app())
+    return make_client()
 
 
 def _stub_resolve(monkeypatch):

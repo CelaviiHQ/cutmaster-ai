@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { api, HttpError } from "../api";
 import type { ExecuteResult } from "../api";
 import MascotLoading from "./MascotLoading";
 import CutHealthCard from "../components/CutHealthCard";
@@ -217,13 +217,14 @@ export default function ReviewScreen({
         setRecritiqueBusy(true);
         setRecritiqueErr(null);
         try {
-            const res = await fetch(`/cutmaster/critique/${runId}`, {
-                method: "POST",
-            });
-            if (!res.ok) {
-                const body = await res.text();
-                setRecritiqueErr(`${res.status} — ${body || "no detail"}`);
-                return;
+            try {
+                await api.critique(runId);
+            } catch (e) {
+                if (e instanceof HttpError) {
+                    setRecritiqueErr(`${e.status} — ${e.body || "no detail"}`);
+                    return;
+                }
+                throw e;
             }
             // Refresh the persisted plan so the card re-renders with the
             // new envelope.
@@ -246,25 +247,14 @@ export default function ReviewScreen({
         setPromptLoading(true);
         setPromptErr(null);
         setPromptText(null);
-        const passQuery =
-            pass === undefined
-                ? null
-                : typeof pass === "number"
-                  ? String(pass)
-                  : pass;
-        const url = passQuery
-            ? `/cutmaster/debug/prompt/${runId}?pass=${passQuery}`
-            : `/cutmaster/debug/prompt/${runId}`;
         try {
-            const res = await fetch(url);
-            if (!res.ok) {
-                const body = await res.text();
-                setPromptErr(`${res.status} — ${body || "no prompt cached"}`);
-                return;
-            }
-            setPromptText(await res.text());
+            setPromptText(await api.debugPrompt(runId, pass));
         } catch (e) {
-            setPromptErr(String(e));
+            if (e instanceof HttpError) {
+                setPromptErr(`${e.status} — ${e.body || "no prompt cached"}`);
+            } else {
+                setPromptErr(String(e));
+            }
         } finally {
             setPromptLoading(false);
         }

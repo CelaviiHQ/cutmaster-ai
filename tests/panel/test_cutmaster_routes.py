@@ -8,10 +8,10 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+from _panel_client import make_client  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from cutmaster_ai.cutmaster.core import state  # noqa: E402
-from cutmaster_ai.http.app import create_app  # noqa: E402
 from cutmaster_ai.http.routes import cutmaster as routes  # noqa: E402
 
 
@@ -40,7 +40,7 @@ def client(monkeypatch) -> TestClient:
         state.save(run)
 
     monkeypatch.setattr(routes.analyze, "run_analyze", fake_pipeline)
-    return TestClient(create_app())
+    return make_client()
 
 
 def test_analyze_returns_run_id(client: TestClient):
@@ -104,7 +104,7 @@ def test_analyze_respects_explicit_false_layer_c(monkeypatch):
         state.save(run)
 
     monkeypatch.setattr(routes.analyze, "run_analyze", capture_pipeline)
-    client = TestClient(create_app())
+    client = make_client()
 
     r = client.post(
         "/cutmaster/analyze",
@@ -151,7 +151,7 @@ def test_analyze_master_on_no_overrides_uses_matrix_defaults(monkeypatch):
         state.save(run)
 
     monkeypatch.setattr(routes.analyze, "run_analyze", capture_pipeline)
-    client = TestClient(create_app())
+    client = make_client()
 
     r = client.post(
         "/cutmaster/analyze",
@@ -177,11 +177,11 @@ def test_analyze_master_on_no_overrides_uses_matrix_defaults(monkeypatch):
 
 
 def test_state_endpoint_404_for_unknown_run(client: TestClient):
-    assert client.get("/cutmaster/state/does_not_exist").status_code == 404
+    assert client.get("/cutmaster/state/000000000000").status_code == 404
 
 
 def test_events_404_for_unknown_run(client: TestClient):
-    assert client.get("/cutmaster/events/does_not_exist").status_code == 404
+    assert client.get("/cutmaster/events/000000000000").status_code == 404
 
 
 def test_events_replay_persisted_events(client: TestClient):

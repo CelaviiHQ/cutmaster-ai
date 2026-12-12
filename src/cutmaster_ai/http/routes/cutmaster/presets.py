@@ -12,7 +12,7 @@ from ....cutmaster.core import state
 from ....cutmaster.data.presets import PRESETS, all_presets, get_preset
 from ....cutmaster.media.formats import all_formats
 from ._helpers import _require_scrubbed
-from ._models import AnalyzeThemesRequest, DetectPresetRequest
+from ._models import AnalyzeThemesRequest, DetectPresetRequest, RunId
 
 router = APIRouter()
 
@@ -89,7 +89,7 @@ async def analyze_themes(body: AnalyzeThemesRequest) -> dict:
 
 
 @router.get("/themes-cache/{run_id}")
-async def themes_cache(run_id: str) -> dict:
+async def themes_cache(run_id: RunId) -> dict:
     """Return the last-cached StoryAnalysis for this run, or 404 if none.
 
     Used by the Review screen's Regenerate panel to render hook candidates

@@ -12,7 +12,7 @@ from sse_starlette.sse import EventSourceResponse
 from ....cutmaster.core import state
 from ....cutmaster.core.pipeline import run_analyze
 from ....logging_setup import with_run_id
-from ._models import AnalyzeRequest, AnalyzeResponse
+from ._models import AnalyzeRequest, AnalyzeResponse, RunId
 from ._sensory_gates import layer_audio_enabled, layer_c_enabled, preset_to_cut_intent
 
 log = logging.getLogger("cutmaster-ai.http.cutmaster")
@@ -90,7 +90,7 @@ async def analyze(body: AnalyzeRequest) -> AnalyzeResponse:
 
 
 @router.get("/events/{run_id}")
-async def events(run_id: str):
+async def events(run_id: RunId):
     """SSE stream of pipeline events for a run.
 
     The stream closes when a ``done`` or ``error`` event arrives.
@@ -135,7 +135,7 @@ async def events(run_id: str):
 
 
 @router.get("/state/{run_id}")
-async def get_state(run_id: str) -> dict:
+async def get_state(run_id: RunId) -> dict:
     """Return the current persisted state for a run (including full transcript)."""
     data = state.load(run_id)
     if data is None:
@@ -144,7 +144,7 @@ async def get_state(run_id: str) -> dict:
 
 
 @router.post("/cancel/{run_id}")
-async def cancel(run_id: str) -> dict:
+async def cancel(run_id: RunId) -> dict:
     """Mark a run as cancelled. v3-2.2.
 
     This does NOT hard-abort any in-flight LLM / STT request — those complete

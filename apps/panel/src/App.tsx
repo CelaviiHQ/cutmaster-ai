@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
     HelpCircle,
     RotateCcw,
@@ -11,6 +11,8 @@ import AnalyzeScreen from "./screens/AnalyzeScreen";
 import ConfigureScreen from "./screens/ConfigureScreen";
 import ReviewScreen from "./screens/ReviewScreen";
 import TokensGate from "./screens/TokensGate";
+import LockedScreen from "./screens/LockedScreen";
+import { isLocked, subscribeLocked } from "./auth";
 import { api } from "./api";
 import { resolveSensoryLayers } from "./sensory";
 import {
@@ -53,6 +55,7 @@ interface ResumeInfo {
 export default function App() {
     if (GATE_MODE) return <TokensGate />;
 
+    const locked = useSyncExternalStore(subscribeLocked, isLocked);
     const [step, setStep] = useState<Step>("preset");
     const [timelineName, setTimelineName] = useState("Timeline 1");
     const [preset, setPreset] = useState<PresetKey>("auto");
@@ -332,6 +335,8 @@ export default function App() {
 
     // Suppress unused-var warnings while keeping tick in the dep graph.
     void tick;
+
+    if (locked) return <LockedScreen />;
 
     return (
         <div className="app">

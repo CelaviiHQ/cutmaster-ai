@@ -17,6 +17,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+from _panel_client import make_client  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from cutmaster_ai.cutmaster.analysis.marker_agent import MarkerPlan  # noqa: E402
@@ -25,7 +26,6 @@ from cutmaster_ai.cutmaster.core.director import (  # noqa: E402
     CutSegment,
     DirectorPlan,
 )
-from cutmaster_ai.http.app import create_app  # noqa: E402
 from cutmaster_ai.http.routes import cutmaster as routes  # noqa: E402
 from cutmaster_ai.intelligence import story_critic  # noqa: E402
 
@@ -41,7 +41,7 @@ def isolated_state(tmp_path, monkeypatch):
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(create_app())
+    return make_client()
 
 
 def _good_report() -> story_critic.CoherenceReport:
@@ -101,7 +101,7 @@ def _seed_run_with_built_plan(*, with_axes: bool = True) -> dict:
 
 
 def test_critique_route_404_when_run_missing(client):
-    r = client.post("/cutmaster/critique/does-not-exist")
+    r = client.post("/cutmaster/critique/000000000000")
     assert r.status_code == 404
 
 

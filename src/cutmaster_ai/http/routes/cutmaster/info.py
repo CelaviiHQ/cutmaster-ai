@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException
 from ....cutmaster.core import state
 from ._models import (
     ProjectInfoResponse,
+    RunId,
     SourceAspectResponse,
     SpeakerRosterEntry,
     SpeakerRosterResponse,
@@ -19,7 +20,7 @@ router = APIRouter()
 
 
 @router.get("/source-aspect/{run_id}", response_model=SourceAspectResponse)
-async def source_aspect(run_id: str) -> SourceAspectResponse:
+async def source_aspect(run_id: RunId) -> SourceAspectResponse:
     """Read the source timeline's pixel dimensions and recommend a Format.
 
     Used by the Configure screen to preselect the Format picker and to
@@ -89,7 +90,7 @@ async def source_aspect(run_id: str) -> SourceAspectResponse:
 
 
 @router.get("/director-prompt/{run_id}")
-async def director_prompt(run_id: str) -> dict:
+async def director_prompt(run_id: RunId) -> dict:
     """Return the last-rendered Director prompt for this run (debug helper)."""
     path = state.RUN_ROOT / f"{run_id}.director_prompt.txt"
     if not path.exists():
@@ -208,7 +209,7 @@ async def tracks(timeline_name: str) -> TrackListResponse:
 
 
 @router.get("/speakers/{run_id}", response_model=SpeakerRosterResponse)
-async def speakers(run_id: str) -> SpeakerRosterResponse:
+async def speakers(run_id: RunId) -> SpeakerRosterResponse:
     """Return the speaker roster detected in this run's scrubbed transcript.
 
     Drives the Configure screen's speaker-rename form (v2-5): entries are

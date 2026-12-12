@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 
 from ....cutmaster.core import state
+from ._models import RunId
 
 log = logging.getLogger("cutmaster-ai.http.cutmaster")
 
@@ -26,7 +27,7 @@ router = APIRouter()
     responses={404: {"description": "No prompt cached for this run"}},
 )
 async def director_prompt(
-    run_id: str,
+    run_id: RunId,
     pass_: str | None = Query(default=None, alias="pass"),
 ) -> PlainTextResponse:
     """Return the Director prompt that was sent to Gemini for this run.

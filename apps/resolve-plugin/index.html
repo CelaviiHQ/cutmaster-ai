@@ -14,11 +14,18 @@
     </style>
 </head>
 <body>
-<iframe id="panel" src="http://127.0.0.1:8765/"></iframe>
+<iframe id="panel"></iframe>
 <script>
+    // The launcher passes the panel token as this page's #token=... fragment
+    // (the plugin's main process reads ~/.cutmaster/panel/token); forward it
+    // to the panel so the token never reaches a server log.
+    document.getElementById("panel").src = "http://127.0.0.1:8765/" + location.hash;
+
     // If the backend isn't reachable, show a friendly error instead of a
-    // browser default "can't connect" page.
-    fetch("http://127.0.0.1:8765/ping", { cache: "no-store" }).catch(() => {
+    // browser default "can't connect" page. The panel sends no CORS headers,
+    // so the probe is no-cors: the response is opaque, but the promise only
+    // rejects when nothing answered.
+    fetch("http://127.0.0.1:8765/ping", { cache: "no-store", mode: "no-cors" }).catch(() => {
         document.body.innerHTML =
             '<div class="err"><h2>CutMaster backend not running</h2>' +
             '<p>Start it in a terminal:</p>' +

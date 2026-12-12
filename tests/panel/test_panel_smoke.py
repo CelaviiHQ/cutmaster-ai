@@ -5,15 +5,15 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+from _panel_client import make_client  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from cutmaster_ai import __version__  # noqa: E402
-from cutmaster_ai.http.app import create_app  # noqa: E402
 
 
 @pytest.fixture(scope="module")
 def client() -> TestClient:
-    return TestClient(create_app())
+    return make_client()
 
 
 def test_ping_returns_ok(client: TestClient) -> None:
@@ -25,15 +25,21 @@ def test_ping_returns_ok(client: TestClient) -> None:
     assert body["version"] == __version__
 
 
-def test_cors_headers_present(client: TestClient) -> None:
+def test_no_cors_headers_when_auth_on(client: TestClient) -> None:
     response = client.options(
         "/ping",
-        headers={
-            "Origin": "null",
-            "Access-Control-Request-Method": "GET",
-        },
+        headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"},
     )
-    # TestClient runs without a server, but the CORS middleware still sets headers.
+    assert "access-control-allow-origin" not in {k.lower() for k in response.headers}
+    ok = client.get("/ping", headers={"Origin": "http://localhost:5173"})
+    assert "access-control-allow-origin" not in {k.lower() for k in ok.headers}
+
+
+def test_cors_headers_present_when_auth_off() -> None:
+    off = make_client(CUTMASTER_PANEL_AUTH="off")
+    response = off.options(
+        "/ping", headers={"Origin": "null", "Access-Control-Request-Method": "GET"}
+    )
     assert "access-control-allow-origin" in {k.lower() for k in response.headers}
 
 

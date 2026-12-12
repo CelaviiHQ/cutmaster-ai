@@ -94,13 +94,20 @@ Breaking any of these requires a major bump.
 PANEL_READY http://<host>:<port>
 ```
 
-Supervisors parse this line to discover the bound URL — particularly important when `CUTMASTER_PANEL_PORT=0` is set to request a random free port. No other output (log lines, banners) will precede this line on stdout; logging goes to stderr after the line is flushed.
+Supervisors parse this line to discover the bound URL — particularly important when `CUTMASTER_PANEL_PORT=0` is set to request a random free port. It is the **only** stdout line; no log lines, banners or tokens are written to stdout (logging goes to stderr after the line is flushed). `python -m cutmaster_ai.http.app` is equivalent.
+
+The panel requires `Authorization: Bearer <token>` on every request except `GET /ping`, `GET /pro/status` and the static bundle. A supervisor supplies the token in the `CUTMASTER_PANEL_TOKEN` environment variable of the spawned process. If the variable is unset, the panel generates one, prints `http://<host>:<port>/#token=<token>` on stderr and writes the token to `~/.cutmaster/panel/token` (mode `0600`, removed on exit). Browsers load the panel with the token as a URL fragment (`/#token=<token>`).
 
 Environment:
 
 - `CUTMASTER_PANEL_HOST` — bind host, default `127.0.0.1`.
 - `CUTMASTER_PANEL_PORT` — bind port; default `8765`. Set to `0` for random.
 - `CUTMASTER_PANEL_DB` — SQLite path for the panel state database. Default `~/.cutmaster/panel/state.db`.
+- `CUTMASTER_PANEL_TOKEN` — bearer token (see above). Required for a non-loopback `CUTMASTER_PANEL_HOST`.
+- `CUTMASTER_PANEL_AUTH` — `on` (default), `report` (log what the gate would deny, allow it), `off` (pre-0.8.0 behaviour with allow-all CORS; removed one release after 0.8.0).
+- `CUTMASTER_PANEL_ALLOWED_HOSTS` — comma-separated extra `Host` names (reverse proxies). Loopback names and the bound host are always accepted; ports are not compared.
+
+Requests that fail the gate get `421` (Host), `403` (Origin, `Sec-Fetch-Site`), `401` (token) or `415` (POST/PUT/PATCH/DELETE without `Content-Type: application/json`, even with an empty body).
 
 ---
 

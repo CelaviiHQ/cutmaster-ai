@@ -15,6 +15,7 @@ import type {
   TrackListResponse,
   UserSettings,
 } from "./types";
+import { authHeaders, markLocked } from "./auth";
 
 export interface SourceAspectInfo {
   width: number;
@@ -32,14 +33,45 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      ...authHeaders(),
       ...(init?.headers ?? {}),
     },
   });
   if (!res.ok) {
+    if (res.status === 401) markLocked();
     const body = await res.text().catch(() => "");
     throw new Error(`${res.status} ${path} — ${body || res.statusText}`);
   }
   return res.json() as Promise<T>;
+}
+
+/** Like `http()` but returns the body as text (e.g. the Director prompt). */
+async function httpText(path: string, init?: RequestInit): Promise<string> {
+  const res = await fetch(`${BASE}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...authHeaders(),
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    if (res.status === 401) markLocked();
+    const body = await res.text().catch(() => "");
+    throw new HttpError(res.status, body);
+  }
+  return res.text();
+}
+
+/** Non-2xx response from a route that callers surface as "<status> — <body>". */
+export class HttpError extends Error {
+  status: number;
+  body: string;
+  constructor(status: number, body: string) {
+    super(`${status} — ${body}`);
+    this.status = status;
+    this.body = body;
+  }
 }
 
 export const api = {
@@ -102,6 +134,18 @@ export const api = {
         ...(options?.audioTrack != null ? { audio_track: options.audioTrack } : {}),
       }),
     }),
+
+  /** Re-run the story critic on a built plan. Throws HttpError on non-2xx. */
+  critique: async (runId: string): Promise<void> => {
+    await httpText(`/cutmaster/critique/${runId}`, { method: "POST" });
+  },
+
+  /** Director prompt text for a run; `pass` is "rework" or an iteration number. */
+  debugPrompt: (runId: string, pass?: "rework" | number) =>
+    httpText(
+      `/cutmaster/debug/prompt/${runId}` +
+        (pass === undefined ? "" : `?pass=${pass}`),
+    ),
 
   getState: (runId: string) =>
     http<RunState>(`/cutmaster/state/${runId}`),

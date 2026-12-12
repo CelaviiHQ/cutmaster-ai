@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from ....cutmaster.analysis.scrubber import ScrubParams
 from ....cutmaster.data.content_profiles import RequestedContentType
 from ....cutmaster.data.cut_intents import CutIntent
 
 log = logging.getLogger("cutmaster-ai.http.cutmaster.models")
+
+# Run ids are ``uuid.uuid4().hex[:12]`` (core/state.py) and become file names
+# under RUN_ROOT, so every request field and path parameter that names a run
+# must match that shape. Anything else is a 422 before any file access.
+RunId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{12}$")]
 
 
 # ---------------------------------------------------------------------------
@@ -298,11 +303,11 @@ class SpeakerRosterResponse(BaseModel):
 
 
 class DetectPresetRequest(BaseModel):
-    run_id: str
+    run_id: RunId
 
 
 class AnalyzeThemesRequest(BaseModel):
-    run_id: str
+    run_id: RunId
     preset: str = Field(
         default="auto",
         description=(
@@ -497,7 +502,7 @@ class UserSettings(BaseModel):
 
 
 class BuildPlanRequest(BaseModel):
-    run_id: str
+    run_id: RunId
     preset: str = Field(
         description=(
             "DEPRECATED alias for ``content_type`` — kept during the "
@@ -533,7 +538,7 @@ class BuildPlanRequest(BaseModel):
 
 
 class ExecuteRequest(BaseModel):
-    run_id: str
+    run_id: RunId
     candidate_index: int | None = Field(
         default=None,
         ge=0,
@@ -562,11 +567,11 @@ class ExecuteRequest(BaseModel):
 
 
 class DeleteCutRequest(BaseModel):
-    run_id: str
+    run_id: RunId
 
 
 class DeleteAllCutsRequest(BaseModel):
-    run_id: str
+    run_id: RunId
 
 
 class PaintShotColorsRequest(BaseModel):
@@ -598,11 +603,11 @@ class ClearShotMetadataRequest(BaseModel):
 
 
 class DeleteRunRequest(BaseModel):
-    run_id: str
+    run_id: RunId
 
 
 class CloneRunRequest(BaseModel):
-    run_id: str
+    run_id: RunId
 
 
 class RunSummary(BaseModel):

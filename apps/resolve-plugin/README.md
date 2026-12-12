@@ -9,6 +9,16 @@
 
 A thin Electron-based Workflow Integration plugin whose only job is to open a `BrowserWindow` pointing at `http://127.0.0.1:8765/` — the panel backend. All Resolve interaction happens **server-side** through MCP + the FastAPI backend, not from the plugin itself.
 
+## Panel token contract (for the v3-6 rebuild)
+
+The panel requires a bearer token (`CUTMASTER_PANEL_TOKEN`). When `cutmaster-ai-panel` generates one itself (no `CUTMASTER_PANEL_TOKEN` in its environment), it writes it to `~/.cutmaster/panel/token` (directory `0700`, file `0600`) and removes the file on exit. The plugin's Electron main process:
+
+1. reads `~/.cutmaster/panel/token`;
+2. opens `http://127.0.0.1:8765/#token=<token>` (the fragment is never sent to the server);
+3. does not store the token, and needs no CORS (`index.html` here probes `/ping` with `mode: "no-cors"` and forwards its own `#token=` fragment to the iframe).
+
+The `Origin` and `Sec-Fetch-Site` that Resolve's webview actually sends have not been captured yet (L9-F-007); if the gate refuses the plugin, run the panel with `CUTMASTER_PANEL_AUTH=report` and read the WARNING lines.
+
 ## End-user install (once v3-6 lands)
 
 See [docs/CUTMASTER_SETUP.md](../../docs/CUTMASTER_SETUP.md) — the canonical user-facing install guide.

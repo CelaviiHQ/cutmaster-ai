@@ -13,11 +13,10 @@ Per-layer selectivity so a user who only wants to retag shots (e.g.
 after a prompt-engineering pass) doesn't nuke their boundary-frame
 cache too.
 
-Gating: consistent with the rest of the panel API — trusts the default
-127.0.0.1 bind. If network exposure becomes a real concern, add
-middleware covering the whole destructive surface (``/delete-run``,
-``/delete-cut``, ``/delete-all-cuts``, this endpoint) in one pass. See
-proposal §"Decisions" #4.
+Gating: like every panel route, this endpoint sits behind the app-wide
+request gate in ``http/security.py`` (Host/Origin checks, JSON-only POST,
+bearer token), which also covers the other destructive routes
+(``/delete-run``, ``/delete-cut``, ``/delete-all-cuts``).
 """
 
 from __future__ import annotations
