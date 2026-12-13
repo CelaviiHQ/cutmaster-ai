@@ -5,7 +5,7 @@
 
 ### Changed
 
-- `scripts/install.py` writes `CUTMASTER_SURFACE=search` for clients that send every tool up front (Claude Desktop, Windsurf, Cline, Roo Code, Zed, Continue, JetBrains) and nothing for Claude Code, Cursor and VS Code. Re-run the installer, or add the variable by hand.
+- `scripts/install.py --search-surface` writes `CUTMASTER_SURFACE=search` for clients that send every tool up front (Claude Desktop, Windsurf, Cline, Roo Code, Zed, Continue, JetBrains) and nothing for Claude Code, Cursor and VS Code. Without the flag every client gets the default `slim` list; the short list is opt-in because tool search misses about one request in six.
 - `cutmaster-ai doctor` reports the active surface, the toolsets and the size of `tools/list`.
 - `scripts/measure_tool_surface.py` prints `full`, `slim`, `search` and `core` sizes (`--breakdown`, `--domains`, `--tokens`, `--payload`), and `tests/surface_budget.json` has a budget per surface. `scripts/dump_surface.py` always dumps the registry as registered; `--surface slim|search` dumps what a client of that surface sees.
 

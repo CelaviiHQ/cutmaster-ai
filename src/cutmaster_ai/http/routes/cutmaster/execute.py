@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 
 from fastapi import APIRouter, HTTPException
 
+from ....cutmaster.core import execute as execute_mod
 from ....cutmaster.core import state
 from ....cutmaster.core.execute import ExecuteCancelled, ExecuteError, execute_plan
+from ....errors import ResolveBusy, ResolveHung
 from ....logging_setup import with_run_id
+from ._gate import READ_TIMEOUT_S, gated_thread
+from ._helpers import plan_fingerprint
 from ._models import (
     ClearShotMetadataRequest,
     DeleteAllCutsRequest,
@@ -23,6 +26,45 @@ from ._models import (
 log = logging.getLogger("cutmaster-ai.http.cutmaster")
 
 router = APIRouter()
+
+
+def _is_named(exc: BaseException, name: str) -> bool:
+    """True when ``exc`` or a base class is called ``name``.
+
+    L8 defines ``SourceTimelineChanged`` and ``PlanChangedSinceReview`` in ``core/execute.py``;
+    matching by name keeps this route working before and after they land.
+    """
+    return any(c.__name__ == name for c in type(exc).__mro__)
+
+
+async def _refuse_if_source_changed(run: dict) -> None:
+    """409 ``SOURCE_TIMELINE_CHANGED`` when the source timeline no longer matches analysis.
+
+    Uses L8's ``check_source_fingerprint(run, project, strict=True)`` when it exists and the
+    run recorded a fingerprint at analyze (older runs have none and are not checked).
+    """
+    check = getattr(execute_mod, "check_source_fingerprint", None)
+    if not callable(check) or not run.get("source_fingerprint"):
+        return
+
+    def _do() -> None:
+        from ....resolve import _boilerplate  # lazy
+
+        _, project, _ = _boilerplate()
+        check(run, project, strict=True)
+
+    try:
+        await gated_thread("panel:execute-check", _do, gate_timeout=READ_TIMEOUT_S)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if _is_named(exc, "SourceTimelineChanged"):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "SOURCE_TIMELINE_CHANGED", "message": str(exc)},
+            ) from exc
+        # Advisory: execute_plan makes its own checks and reports its own failure.
+        log.warning("source fingerprint check failed for run %s: %s", run.get("run_id"), exc)
 
 
 @router.post("/execute")
@@ -45,6 +87,25 @@ async def _execute_impl(body: ExecuteRequest) -> dict:
             status_code=400,
             detail=f"run {body.run_id} has no plan — call /cutmaster/build-plan first",
         )
+
+    # Hash-approved execute (L9-E-003): the plan the editor reviewed is the plan that is built.
+    # The field is optional on the wire, so a caller that never sends it is unaffected.
+    if body.plan_fingerprint:
+        current = run["plan"].get("plan_fingerprint") or plan_fingerprint(run["plan"])
+        if body.plan_fingerprint != current:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "PLAN_CHANGED",
+                    "message": "The plan was rebuilt since you reviewed it.",
+                    "plan_fingerprint": current,
+                },
+            )
+
+    # Stale source timeline (L9-E-002): the Director's word-to-frame mapping points at the
+    # timeline as analyzed; "Build anyway" resends with acknowledge_stale.
+    if not body.acknowledge_stale:
+        await _refuse_if_source_changed(run)
 
     # Clip Hunter: swap resolved_segments to the selected candidate before
     # execute runs. execute_plan reads run["plan"]["resolved_segments"] as
@@ -113,7 +174,17 @@ async def _execute_impl(body: ExecuteRequest) -> dict:
         return bool((cur.get("execute") or {}).get("cancel_requested"))
 
     try:
-        result = await asyncio.to_thread(execute_plan, run, name_suffix, custom_name, _cancel_check)
+        # The whole of execute_plan is Resolve work (its own comment says so), so one exclusive
+        # hold covers it: no MCP call may interleave with the appends (L9-E-007).
+        result = await gated_thread(
+            "panel:execute",
+            execute_plan,
+            run,
+            name_suffix,
+            custom_name,
+            _cancel_check,
+            exclusive=True,
+        )
     except ExecuteCancelled as exc:
         log.info("execute cancelled for run %s: %s", body.run_id, exc)
 
@@ -134,9 +205,23 @@ async def _execute_impl(body: ExecuteRequest) -> dict:
             status_code=409,
             detail={"cancelled": True, "reason": str(exc)},
         )
+    except HTTPException:
+        # Gate busy or hung: nothing ran, so clear the in-progress marker.
+        await state.update(body.run_id, lambda d: d.pop("execute", None))
+        raise
     except ExecuteError as exc:
         # Clear the in-progress marker so the run can be retried.
         await state.update(body.run_id, lambda d: d.pop("execute", None))
+        if _is_named(exc, "SourceTimelineChanged"):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "SOURCE_TIMELINE_CHANGED", "message": str(exc)},
+            )
+        if _is_named(exc, "PlanChangedSinceReview"):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "PLAN_CHANGED", "message": str(exc)},
+            )
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         log.exception("execute crashed for run %s", body.run_id)
@@ -152,10 +237,12 @@ async def _execute_impl(body: ExecuteRequest) -> dict:
     if body.replace_existing and new_name and custom_name and custom_name.strip():
         desired = custom_name.strip()
         if new_name != desired:
-            replaced = await asyncio.to_thread(
+            replaced = await gated_thread(
+                "panel:replace-existing",
                 _delete_timelines_by_name,
                 desired,
                 new_name,
+                exclusive=True,
             )
             result["replaced_timelines"] = replaced
 
@@ -166,6 +253,11 @@ async def _execute_impl(body: ExecuteRequest) -> dict:
         "snapshot_path": result.get("snapshot_path"),
         "at": time.time(),
     }
+    # L8's readback accounting rides on the history entry so a reloaded Review screen still
+    # shows planned versus placed (L9-E-001).
+    for key in ("accounting", "source_unchanged"):
+        if result.get(key) is not None:
+            history_entry[key] = result[key]
 
     # Atomic final write. We also persist the Clip Hunter candidate swap
     # (``plan.resolved_segments`` + selected_index) that this handler made
@@ -240,26 +332,33 @@ async def delete_cut(body: DeleteCutRequest) -> dict:
     if not new_name:
         raise HTTPException(status_code=400, detail="execute result missing new_timeline_name")
 
-    from ....resolve import _boilerplate  # lazy
+    def _delete() -> bool | None:
+        """Resolve section: find the cut by name and delete it (``None``: not found)."""
+        from ....resolve import _boilerplate  # lazy
 
-    try:
-        _, project, media_pool = _boilerplate()
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
+        try:
+            _, project, media_pool = _boilerplate()
+        except (ResolveBusy, ResolveHung):
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
 
-    target = None
-    for i in range(1, project.GetTimelineCount() + 1):
-        t = project.GetTimelineByIndex(i)
-        if t and t.GetName() == new_name:
-            target = t
-            break
+        target = None
+        for i in range(1, project.GetTimelineCount() + 1):
+            t = project.GetTimelineByIndex(i)
+            if t and t.GetName() == new_name:
+                target = t
+                break
+        if target is None:
+            return None
+        return media_pool.DeleteTimelines([target])
 
-    if target is None:
+    ok = await gated_thread("panel:delete-cut", _delete, exclusive=True)
+
+    if ok is None:
         # Already gone — still return ok so the UI can reset
         await state.update(body.run_id, lambda d: d.pop("execute", None))
         return {"deleted": False, "reason": f"timeline '{new_name}' not found"}
-
-    ok = media_pool.DeleteTimelines([target])
 
     def _mutate(d: dict) -> None:
         d.pop("execute", None)
@@ -294,27 +393,34 @@ async def delete_all_cuts(body: DeleteAllCutsRequest) -> dict:
             detail="no cut history recorded for this run",
         )
 
-    from ....resolve import _boilerplate  # lazy
-
-    try:
-        _, project, media_pool = _boilerplate()
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
-
     wanted = {h.get("new_timeline_name") for h in history if h.get("new_timeline_name")}
-    to_delete = []
-    for i in range(1, project.GetTimelineCount() + 1):
-        tl = project.GetTimelineByIndex(i)
-        if tl and tl.GetName() in wanted:
-            to_delete.append((tl.GetName(), tl))
 
-    removed: list[str] = []
-    for name, tl in to_delete:
+    def _delete_all() -> list[str]:
+        from ....resolve import _boilerplate  # lazy
+
         try:
-            if media_pool.DeleteTimelines([tl]):
-                removed.append(name)
-        except Exception:
-            log.exception("failed to delete timeline %s", name)
+            _, project, media_pool = _boilerplate()
+        except (ResolveBusy, ResolveHung):
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
+
+        to_delete = []
+        for i in range(1, project.GetTimelineCount() + 1):
+            tl = project.GetTimelineByIndex(i)
+            if tl and tl.GetName() in wanted:
+                to_delete.append((tl.GetName(), tl))
+
+        done: list[str] = []
+        for name, tl in to_delete:
+            try:
+                if media_pool.DeleteTimelines([tl]):
+                    done.append(name)
+            except Exception:
+                log.exception("failed to delete timeline %s", name)
+        return done
+
+    removed = await gated_thread("panel:delete-all-cuts", _delete_all, exclusive=True)
 
     def _mutate(d: dict) -> None:
         d.pop("execute", None)
@@ -341,7 +447,8 @@ async def paint_shot_colors(body: PaintShotColorsRequest) -> dict:
     )
 
     try:
-        return await asyncio.to_thread(
+        return await gated_thread(
+            "panel:paint-shot-colors",
             paint_shot_colors_on_timeline,
             body.timeline_name,
             overwrite=body.overwrite,
@@ -349,6 +456,8 @@ async def paint_shot_colors(body: PaintShotColorsRequest) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except HTTPException:
+        raise
     except Exception as exc:
         log.exception("paint_shot_colors crashed for '%s'", body.timeline_name)
         raise HTTPException(status_code=500, detail=f"paint failed: {exc}")
@@ -362,7 +471,8 @@ async def stamp_shot_metadata(body: StampShotMetadataRequest) -> dict:
     )
 
     try:
-        return await asyncio.to_thread(
+        return await gated_thread(
+            "panel:stamp-shot-metadata",
             stamp_shot_metadata_on_timeline,
             body.timeline_name,
             add_markers=body.add_markers,
@@ -371,6 +481,8 @@ async def stamp_shot_metadata(body: StampShotMetadataRequest) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except HTTPException:
+        raise
     except Exception as exc:
         log.exception("stamp_shot_metadata crashed for '%s'", body.timeline_name)
         raise HTTPException(status_code=500, detail=f"stamp failed: {exc}")
@@ -384,13 +496,16 @@ async def clear_shot_metadata(body: ClearShotMetadataRequest) -> dict:
     )
 
     try:
-        return await asyncio.to_thread(
+        return await gated_thread(
+            "panel:clear-shot-metadata",
             clear_shot_metadata_on_timeline,
             body.timeline_name,
             video_track=body.video_track,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except HTTPException:
+        raise
     except Exception as exc:
         log.exception("clear_shot_metadata crashed for '%s'", body.timeline_name)
         raise HTTPException(status_code=500, detail=f"clear failed: {exc}")

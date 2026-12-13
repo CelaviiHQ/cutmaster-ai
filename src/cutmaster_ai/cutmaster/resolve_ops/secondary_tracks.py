@@ -23,6 +23,7 @@ land at the requested new-timeline frame, not sequentially.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from ..media.frame_math import _source_fps, _timeline_fps
@@ -69,6 +70,7 @@ def collect_secondary_track_overlaps(
     source_tl: Any,
     new_tl: Any,
     resolved: list[ResolvedCutSegment],
+    placed_starts: Sequence[int | None] | None = None,
 ) -> tuple[list[SubclipSegment], list[str]]:
     """Return SubclipSegments for every V2+/A2+ item overlapping a picked range.
 
@@ -77,6 +79,12 @@ def collect_secondary_track_overlaps(
         new_tl: the destination Resolve Timeline (used for its
             ``GetStartFrame()``)
         resolved: the executor's resolved cut segments
+        placed_starts: where the readback found each piece on the new timeline, one
+            timeline-absolute start frame per entry of ``resolved`` (``None`` for a piece
+            the readback did not find). ``None`` (the default) keeps the planned cursor:
+            every piece assumed placed at exactly its source-timeline duration, one after
+            another. A piece the readback shows as not placed is skipped with a warning
+            instead of getting layers positioned over empty timeline.
 
     Returns:
         ``(segments, warnings)``. ``segments`` is the list to feed to
@@ -89,8 +97,27 @@ def collect_secondary_track_overlaps(
     segments_out: list[SubclipSegment] = []
     warnings: list[str] = []
 
-    new_tl_start = new_tl.GetStartFrame()
-    seg_new_starts = _new_tl_segment_starts(resolved, new_tl_start)
+    unplaced: set[int] = set()
+    if placed_starts is None:
+        seg_new_starts = _new_tl_segment_starts(resolved, new_tl.GetStartFrame())
+    else:
+        if len(placed_starts) != len(resolved):
+            raise ValueError(
+                f"placed_starts has {len(placed_starts)} entries for {len(resolved)} segments"
+            )
+        seg_new_starts = []
+        for seg_idx, (seg, start) in enumerate(zip(resolved, placed_starts, strict=True)):
+            if start is None:
+                unplaced.add(seg_idx)
+                warnings.append(
+                    f"picked segment #{seg_idx} was not placed on the new timeline (readback) "
+                    "— layers over it skipped"
+                )
+                seg_new_starts.append(None)
+            elif seg.speed_ramped or seg.speed != 1.0:
+                seg_new_starts.append(None)  # retimed: reported per item below
+            else:
+                seg_new_starts.append(int(start))
     try:
         tl_fps: float | None = _timeline_fps(source_tl)
     except Exception:
@@ -140,6 +167,8 @@ def collect_secondary_track_overlaps(
                     if item_end <= seg_in or item_start >= seg_out:
                         continue
                     new_seg_start = seg_new_starts[seg_idx]
+                    if seg_idx in unplaced:
+                        continue  # reported once, above
                     if new_seg_start is None:
                         warnings.append(
                             f"{track_type} track {track_idx}: item "

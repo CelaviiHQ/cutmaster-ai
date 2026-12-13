@@ -16,7 +16,9 @@ v2-6 runs STT per timeline audio item:
     prompt can show a metadata table
 
 Cache: per-clip results keyed by ``(source_path, src_in_frame, src_out_frame)``
-land under ``~/.cutmaster/cutmaster/per-clip-stt/<sha1>.json``. Re-running
+land under ``~/.cutmaster/cutmaster/per-clip-stt/v2/<provider>/<sha1>.json``, each with the
+signature of what made it (provider, model, language, source size and mtime: ``core.cache_sig``),
+so a re-rendered source, another model or another language is a miss, not a stale hit. Re-running
 analyze on a modified timeline only re-transcribes items whose source range
 changed; untouched takes are loaded from disk (a full re-transcribe of a
 15-take wedding interview dropped from ~40s to ~4s in the prototype).
@@ -40,7 +42,7 @@ from ..media import tools
 log = logging.getLogger("cutmaster-ai.cutmaster.per_clip_stt")
 
 
-CACHE_ROOT = Path.home() / ".cutmaster" / "cutmaster" / "per-clip-stt"
+CACHE_ROOT = Path.home() / ".cutmaster" / "cutmaster" / "per-clip-stt" / "v2"
 
 
 @dataclass
@@ -348,11 +350,34 @@ def cache_path_for(spec: ClipAudioSpec, root: Path | None = None) -> Path:
     return base / f"{spec.cache_key}.json"
 
 
+def cache_meta(
+    spec: ClipAudioSpec,
+    provider: str | None,
+    model: str | None = None,
+    language: str | None = None,
+) -> dict:
+    """The signature meta a transcript of ``spec`` made now would carry (``core.cache_sig``)."""
+    from ..core import cache_sig
+
+    return cache_sig.build_meta(
+        "per_clip_stt",
+        provider=(provider or "").lower() or None,
+        model=model,
+        language=language,
+        **cache_sig.source_parts(*(seg[0] for seg in spec.segments)),
+    )
+
+
 def load_cached_words(
     spec: ClipAudioSpec,
     root: Path | None = None,
+    meta: dict | None = None,
 ) -> list[dict] | None:
-    """Return the cached word list for ``spec`` or None on miss."""
+    """Return the cached word list for ``spec`` or None on miss.
+
+    With ``meta`` (from :func:`cache_meta`) the entry must carry the same signature: a
+    different provider, model, language or source file is a miss, logged with the reason.
+    """
     path = cache_path_for(spec, root)
     if not path.exists():
         return None
@@ -364,6 +389,11 @@ def load_cached_words(
     words = payload.get("words")
     if not isinstance(words, list):
         return None
+    if meta is not None:
+        from ..core import cache_sig
+
+        if cache_sig.check(payload.get("meta"), meta, f"per-clip STT {spec.source_name}"):
+            return None
     return words
 
 
@@ -371,6 +401,7 @@ def save_cached_words(
     spec: ClipAudioSpec,
     words: list[dict],
     root: Path | None = None,
+    meta: dict | None = None,
 ) -> None:
     path = cache_path_for(spec, root)
     payload = {
@@ -380,6 +411,8 @@ def save_cached_words(
         "source_out_frame": spec.source_out_frame,
         "words": words,
     }
+    if meta is not None:
+        payload["meta"] = meta
     path.write_text(json.dumps(payload))
 
 
@@ -455,6 +488,8 @@ async def transcribe_per_clip(
     max_concurrency: int = 4,
     transcribe_fn=None,
     provider: str | None = None,
+    model: str | None = None,
+    language: str | None = None,
 ) -> tuple[list[dict], dict]:
     """Run STT across every spec, returning ``(stitched_transcript, stats)``.
 
@@ -473,21 +508,30 @@ async def transcribe_per_clip(
     serves a stale cross-provider transcript. Tests supply an explicit
     ``cache_root`` and bypass that logic.
 
+    ``model`` and ``language`` are passed to the provider and are part of the cache signature,
+    as are the provider and each source file's size and mtime (:func:`cache_meta`).
+
     Stats: ``{"cache_hits": n, "cache_misses": n, "dropped": n}``.
     """
     if transcribe_fn is None:
-        transcribe_fn = _make_default_transcribe(provider)
+        transcribe_fn = _make_default_transcribe(provider, model, language)
 
     if cache_root is None and provider:
         cache_root = CACHE_ROOT / provider.lower()
+    if model is None and provider:
+        from . import registry
+
+        model = registry.default_model(provider)
 
     sem = asyncio.Semaphore(max(1, max_concurrency))
     results: list[list[dict]] = [[] for _ in specs]
     stats = {"cache_hits": 0, "cache_misses": 0, "dropped": 0}
 
     async def _one(i: int, spec: ClipAudioSpec) -> None:
+        # A caller that names no provider (a test with its own ``transcribe_fn``) gets no signature.
+        meta = cache_meta(spec, provider, model, language) if (provider or language) else None
         if use_cache:
-            cached = load_cached_words(spec, cache_root)
+            cached = load_cached_words(spec, cache_root, meta)
             if cached is not None:
                 results[i] = cached
                 stats["cache_hits"] += 1
@@ -496,7 +540,7 @@ async def transcribe_per_clip(
         async with sem:
             words = await asyncio.to_thread(transcribe_fn, spec)
         if use_cache:
-            save_cached_words(spec, words, cache_root)
+            save_cached_words(spec, words, cache_root, meta)
         results[i] = words
 
     await asyncio.gather(*(_one(i, s) for i, s in enumerate(specs)))
@@ -506,8 +550,10 @@ async def transcribe_per_clip(
     return stitched, stats
 
 
-def _make_default_transcribe(provider: str | None):
-    """Bind ``provider`` into a closure matching ``transcribe_fn``'s signature."""
+def _make_default_transcribe(
+    provider: str | None, model: str | None = None, language: str | None = None
+):
+    """Bind ``provider`` (and model, language) into a closure matching ``transcribe_fn``'s signature."""
 
     def _run(spec: ClipAudioSpec) -> list[dict]:
         if not spec.wav_path:
@@ -517,7 +563,10 @@ def _make_default_transcribe(provider: str | None):
             )
         from . import transcribe_audio  # lazy
 
-        resp = transcribe_audio(Path(spec.wav_path), provider=provider)
+        if model is None and language is None:
+            resp = transcribe_audio(Path(spec.wav_path), provider=provider)
+        else:
+            resp = transcribe_audio(Path(spec.wav_path), model, provider, language=language)
         return [w.model_dump() for w in resp.words]
 
     return _run

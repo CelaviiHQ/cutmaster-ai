@@ -52,6 +52,8 @@ TOOL_MODULES = [
     "cutmaster_ai.cutmaster.media.ffmpeg_audio",
     "cutmaster_ai.cutmaster.media.vfr",
     "cutmaster_ai.cutmaster.core.snapshot",
+    "cutmaster_ai.cutmaster.core.report_tool",
+    "cutmaster_ai.cutmaster.chat.tools",
     "cutmaster_ai.cutmaster.core.state",
     "cutmaster_ai.cutmaster.stt",
     "cutmaster_ai.cutmaster.stt.base",

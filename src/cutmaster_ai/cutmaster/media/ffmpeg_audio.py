@@ -17,6 +17,7 @@ path — the caller can switch to ``cutmaster_quick_deliver`` audio-only.
 from __future__ import annotations
 
 import datetime as _dt
+import functools
 import json
 import tempfile
 import wave
@@ -64,6 +65,70 @@ def atempo_filter(speed: float) -> str:
     return ",".join(f"atempo={s:.9g}" for s in stages)
 
 
+@functools.lru_cache(maxsize=256)
+def _channels_per_stream(path: str, mtime_ns: int, size: int) -> tuple[int, ...]:
+    """Channel count of each audio stream of ``path`` (ffprobe); ``()`` when it cannot be read.
+
+    ``mtime_ns`` and ``size`` are only part of the cache key, so a file re-rendered to the same
+    path is probed again.
+    """
+    try:
+        r = tools.run(
+            tools.ffprobe(
+                "-v",
+                "error",
+                "-select_streams",
+                "a",
+                "-show_entries",
+                "stream=channels",
+                "-of",
+                "csv=p=0",
+                path,
+            ),
+            tools.FFPROBE_TIMEOUT_S,
+            f"ffprobe of {Path(path).name}",
+        )
+    except RuntimeError:
+        return ()
+    if r.returncode != 0:
+        return ()
+    counts: list[int] = []
+    for line in (getattr(r, "stdout", "") or "").splitlines():
+        line = line.strip().rstrip(",")
+        if line.isdigit():
+            counts.append(int(line))
+    return tuple(counts)
+
+
+def audio_stream_channels(src) -> tuple[int, ...]:
+    """Channels of each audio stream of ``src``, in stream order (``()`` if it cannot be probed)."""
+    path = Path(src)
+    try:
+        st = path.stat()
+    except OSError:
+        return ()
+    return _channels_per_stream(str(path), st.st_mtime_ns, st.st_size)
+
+
+def merge_streams_filter(stream_channels: tuple[int, ...], tail: str = "") -> str:
+    """filter_complex that sums every audio stream of input 0 into one mono stream ``[a]``.
+
+    ``amerge`` joins the streams' channels side by side, and ``pan`` adds them up (gain 1 each:
+    a channel that holds speech is not made quieter by a silent one beside it). ``tail`` is a
+    further filter chain, such as ``atempo``, applied to the sum. Not ``-ac 1`` after ``amerge``:
+    the merged channels have no layout, ffmpeg's downmix then keeps the first and the sum is
+    averaged 1/N (measured: -24 dB against -18 dB for one live stream of two).
+    """
+    n = len(stream_channels)
+    total = sum(stream_channels)
+    inputs = "".join(f"[0:a:{i}]" for i in range(n))
+    summed = "+".join(f"c{i}" for i in range(total))
+    chain = f"{inputs}amerge=inputs={n},pan=mono|c0={summed}"
+    if tail:
+        chain += f",{tail}"
+    return f"{chain}[a]"
+
+
 def extract_range_wav(
     src,
     in_s: float,
@@ -77,12 +142,32 @@ def extract_range_wav(
 ) -> None:
     """Extract ``[in_s, out_s)`` of ``src`` to a 16-bit PCM WAV, time-stretched by ``speed``.
 
+    A source with several audio streams (production MXF often carries one mono stream per
+    channel) is summed over all of them, so the take is silent only if every stream is; ffmpeg's
+    default would pick one stream, which can be a dead scratch channel. A single-stream source
+    is read exactly as before. Video is never decoded (``-vn``).
+
     Raises ``RuntimeError`` on failure or timeout.
     """
     args = ["-y", "-loglevel", "error", "-ss", f"{in_s:.6f}", "-to", f"{out_s:.6f}", "-i", str(src)]
-    args += ["-vn", "-ac", str(channels), "-ar", str(sample_rate)]
-    if abs(speed - 1.0) > _SPEED_EPS:
-        args += ["-af", atempo_filter(speed)]
+    stream_channels = audio_stream_channels(src)
+    tempo = atempo_filter(speed) if abs(speed - 1.0) > _SPEED_EPS else ""
+    if len(stream_channels) > 1:
+        args += [
+            "-vn",
+            "-filter_complex",
+            merge_streams_filter(stream_channels, tempo),
+            "-map",
+            "[a]",
+            "-ac",
+            str(channels),
+            "-ar",
+            str(sample_rate),
+        ]
+    else:
+        args += ["-vn", "-ac", str(channels), "-ar", str(sample_rate)]
+        if tempo:
+            args += ["-af", tempo]
     args += ["-c:a", "pcm_s16le", str(wav)]
     r = tools.run(tools.ffmpeg(*args), tools.SEGMENT_TIMEOUT_S, f"{what} of {Path(src).name}")
     if r.returncode != 0:
@@ -319,6 +404,123 @@ def extract_timeline_audio(
 
     track_index, segments, _skipped = read_audio_sources(tl, track_index)
     return write_segments_wav(segments, out_path, sample_rate, channels)
+
+
+# ---------------------------------------------------------------------------
+# Several dialogue tracks (L8-E-038)
+# ---------------------------------------------------------------------------
+#
+# Each track is read and written on its own: the WAV for track N starts at the timeline's first
+# frame with silence in the gaps, exactly like the single-track WAV, so a word at ``t`` seconds in
+# any of them is at ``t`` seconds on the timeline and the tracks can be merged by time. The
+# Resolve half (read) and the ffmpeg half (write, mix) are separate, as for one track.
+
+
+def read_audio_tracks(
+    tl, tracks: list[int] | None = None
+) -> tuple[dict[int, tuple[list[AudioSegment], list[str]]], dict[int, str]]:
+    """Resolve section for several tracks: ``({track: (segments, skipped)}, {track: why_not})``.
+
+    ``tracks`` are 1-based; ``None`` takes every track the picker calls dialogue
+    (:func:`track_picker.pick_audio_tracks`: all dialogue-labelled tracks, else the first
+    non-music one). An empty track, or one with nothing resolvable, is left out and named in the
+    second dict; a missing source file still raises ``FileNotFoundError``.
+
+    Raises:
+        ValueError: no requested track had anything to read.
+    """
+    from ..resolve_ops.track_picker import pick_audio_tracks
+
+    wanted = list(dict.fromkeys(tracks if tracks else pick_audio_tracks(tl)))
+    found: dict[int, tuple[list[AudioSegment], list[str]]] = {}
+    left_out: dict[int, str] = {}
+    for track in wanted:
+        try:
+            _, segments, skipped = read_audio_sources(tl, track)
+        except ValueError as exc:
+            left_out[track] = str(exc)
+            continue
+        found[track] = (segments, skipped)
+    if not found:
+        raise ValueError(
+            "No audio could be read from track(s) "
+            + ", ".join(f"A{t}" for t in wanted)
+            + ": "
+            + "; ".join(left_out.values())
+        )
+    return found, left_out
+
+
+def write_track_wavs(
+    sources: dict[int, tuple[list[AudioSegment], list[str]]],
+    out_dir: Path,
+    sample_rate: int = 16000,
+    channels: int = 1,
+    stem: str = "track",
+) -> dict[int, dict]:
+    """ffmpeg half: one timeline-clock WAV per track in ``out_dir`` (``<stem>_A<n>.wav``).
+
+    Returns ``{track: write_segments_wav's dict}``; no Resolve handle is touched.
+    """
+    out_dir = Path(out_dir)
+    return {
+        track: write_segments_wav(segments, out_dir / f"{stem}_A{track}.wav", sample_rate, channels)
+        for track, (segments, _skipped) in sources.items()
+    }
+
+
+def mix_wavs(
+    wavs: list[Path], out_path: Path, sample_rate: int = 16000, *, duration_s: float | None = None
+) -> dict:
+    """Mix mono WAVs that share the timeline clock into one mono WAV on the same clock.
+
+    Each input is padded with silence to the longest, so nothing moves; the sum is equal-power
+    (every input at ``1/sqrt(N)``). ``duration_s`` is the longest input's length (read from the
+    WAVs when omitted). Returns ``{"path", "duration_s", "inputs"}``.
+    """
+    tools.refuse_option_like(out_path)
+    tools.require_tool("ffmpeg")
+    wavs = [Path(w) for w in wavs]
+    if not wavs:
+        raise ValueError("mix_wavs needs at least one WAV")
+    out_path = Path(out_path).expanduser().resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if duration_s is None:
+        longest = 0.0
+        for w in wavs:
+            with wave.open(str(w), "rb") as fh:
+                longest = max(longest, fh.getnframes() / fh.getframerate())
+        duration_s = longest
+
+    n = len(wavs)
+    args = ["-y", "-loglevel", "error"]
+    for w in wavs:
+        args += ["-i", str(w)]
+    if n == 1:
+        args += ["-ar", str(sample_rate), "-ac", "1", "-c:a", "pcm_s16le", str(out_path)]
+    else:
+        padded = "".join(f"[{i}:a]apad[p{i}];" for i in range(n))
+        joined = "".join(f"[p{i}]" for i in range(n))
+        weight = f"{1 / n**0.5:.6f}"
+        summed = "+".join(f"{weight}*c{i}" for i in range(n))
+        args += [
+            "-filter_complex",
+            f"{padded}{joined}amerge=inputs={n},pan=mono|c0={summed}[m]",
+            "-map",
+            "[m]",
+            "-t",
+            f"{duration_s:.6f}",
+            "-ar",
+            str(sample_rate),
+            "-c:a",
+            "pcm_s16le",
+            str(out_path),
+        ]
+    r = tools.run(tools.ffmpeg(*args), tools.CONCAT_TIMEOUT_S, "ffmpeg track mixdown")
+    if r.returncode != 0:
+        raise RuntimeError(f"ffmpeg track mixdown failed: {r.stderr.strip()}")
+    return {"path": str(out_path), "duration_s": duration_s, "inputs": n}
 
 
 # ---------------------------------------------------------------------------

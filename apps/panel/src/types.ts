@@ -343,6 +343,77 @@ export interface PlanWarning {
   raw: string;
 }
 
+// -----------------------------------------------------------------------
+// Phase 5 — evidence the cut pipeline attaches to a plan (L8-E-006, E-014).
+// Every field is optional so a run built before they existed renders as it did.
+// -----------------------------------------------------------------------
+
+export type CutRecordKind =
+  | "filler"
+  | "restart"
+  | "false_start"
+  | "pause"
+  | "silence"
+  | "take_choice"
+  | "director";
+
+/** `snap` moved a boundary inside its gap; `mark` is a marker suggestion; neither takes time out. */
+export type CutRecordAction = "remove" | "trim" | "keep" | "flag" | "snap" | "mark";
+
+/** ``null`` for a Director pick: a model's choice carries no calibrated confidence. */
+export type CutConfidence = "high" | "medium" | "low" | null;
+
+export interface CutRecord {
+  kind: CutRecordKind;
+  /** ``[start_s, end_s]`` in timeline seconds. */
+  span: [number, number];
+  action: CutRecordAction;
+  confidence?: CutConfidence;
+  rationale?: string;
+  evidence?: Record<string, unknown>;
+}
+
+/** Something a stage could not check: shown as "not verified", never as clean. */
+export interface UnverifiedItem {
+  what: string;
+  why: string;
+}
+
+/** Something a stage deliberately did not act on, with the reason. */
+export interface SkippedItem {
+  what: string;
+  why: string;
+}
+
+/** Fluency evidence for one take (L8-E-014). Fluency is not performance: see ``caveat``. */
+export interface TakeScore {
+  /** 0 to 100. Orders takes; never picks one. */
+  score: number;
+  fillers_per_min: number;
+  /** False starts. */
+  restarts: number;
+  longest_clean_run_s: number;
+  /** Share of the script this take says; ``null`` when there was no script. */
+  coverage: number | null;
+  duration_s: number;
+  /** Under 3 s: ranked last, not dropped. */
+  short: boolean;
+  caveat?: string;
+}
+
+/** One group of near-duplicate takes, as ``run["take_evidence"]`` stores it. */
+export interface TakeEvidenceGroup {
+  group: number;
+  /** ``clip_index`` of each take in the group. */
+  clip_indexes: number[];
+  /** Keyed by ``String(clip_index)``. */
+  takes: Record<string, TakeScore>;
+  /** ``clip_index`` best fluency first. An ordering, not a pick. */
+  ranking: number[];
+  /** The caveat text comes from the payload, never hard-coded in the panel. */
+  caveat: string;
+}
+
 export interface BuildPlanResult {
   preset: PresetKey;
   user_settings: UserSettings;
@@ -369,6 +440,15 @@ export interface BuildPlanResult {
    *  satisfies every constraint. Surfaced so the editor learns when
    *  their hook / target / pacing pick wasn't fully honoured. */
   plan_warnings?: PlanWarning[];
+  /** sha256[:16] of the plan; sent back on /execute so the plan built is the plan reviewed. */
+  plan_fingerprint?: string;
+  cut_records?: CutRecord[];
+  unverified?: UnverifiedItem[];
+  skipped?: SkippedItem[];
+  take_evidence?: TakeEvidenceGroup[];
+  /** False when the source timeline changed since analysis. Absent when not checked. */
+  source_unchanged?: boolean;
+  source_warning?: string;
 }
 
 export type FormatKey = "horizontal" | "vertical_short" | "square";
@@ -437,6 +517,8 @@ export interface TimelineInfo {
 export interface ProjectInfo {
   project_name: string;
   timelines: TimelineInfo[];
+  /** What the connected Resolve can do, from the backend: never a client-side version compare. */
+  capabilities?: { subtitle_track?: boolean | null };
 }
 
 export interface TrackInfo {
@@ -453,12 +535,26 @@ export interface TrackListResponse {
   picked_audio: number | null;
 }
 
-export type SttProviderKey = "gemini" | "deepgram";
+/** Open: the backend's provider registry decides which keys exist. */
+export type SttProviderKey = string;
+
+/** The two providers every build has; use for fallbacks and copy, not as a closed union. */
+export const KNOWN_STT_PROVIDERS = ["gemini", "deepgram"] as const;
+export const isKnownSttProvider = (k: string): boolean =>
+  (KNOWN_STT_PROVIDERS as readonly string[]).includes(k);
 
 export interface SttProviderInfo {
   key: SttProviderKey;
   label: string;
   configured: boolean;
+  /** Same as ``configured``; older servers omit the fields below. */
+  available?: boolean;
+  /** Why the provider cannot be used right now ("" when it can). */
+  reason?: string;
+  /** What to do about it. Detect, never install. */
+  install_hint?: string;
+  /** True for a provider that runs on this machine. */
+  offline?: boolean;
 }
 
 export interface SttProviderList {
@@ -492,7 +588,11 @@ export interface ClipHunterSummary {
   mode?: "clip_hunter" | "short_generator";
 }
 
+/** How much the scrubber and tightener keep. Never removes more speech, only more gaps. */
+export type Tightness = "generous" | "balanced" | "tight";
+
 export interface ScrubParams {
+  tightness?: Tightness;
   remove_fillers?: boolean;
   remove_dead_air?: boolean;
   collapse_restarts?: boolean;
@@ -533,7 +633,64 @@ export interface RunState {
     replace_existing?: boolean;
   };
   execute_history?: ExecuteHistoryEntry[];
+  execute?: {
+    accounting?: ExecuteAccounting;
+    accounting_full?: ExecuteAccounting;
+    source_unchanged?: boolean;
+  } | null;
   error: string | null;
+}
+
+/** Counts for one track type from the readback of the new timeline. */
+export interface TrackTypeAccounting {
+  planned: number;
+  placed: number;
+  delta: number;
+  by_track?: Record<string, { planned: number; placed: number; delta: number }>;
+  readback?: boolean;
+}
+
+/** A long list the server shortens to its length plus the first and last few rows. */
+export interface SampledRows<T = Record<string, unknown>> {
+  count: number;
+  head: T[];
+  tail: T[];
+  mismatched?: number;
+  mismatches?: T[];
+}
+
+/**
+ * What the cut pipeline read back from the new timeline (L8-E-002): planned versus placed per
+ * track, gaps, overlaps, durability. ``verified: false`` covers both a disagreement and a
+ * readback that could not be done; neither is ever shown as success.
+ */
+export interface ExecuteAccounting {
+  verified: boolean;
+  /** False when the readback itself could not be done. */
+  readback?: boolean;
+  /** True when the counts survived a project save; "not_checked" on an untitled project. */
+  durable?: boolean | "not_checked";
+  tracks?: { video?: TrackTypeAccounting; audio?: TrackTypeAccounting };
+  duration?: {
+    planned_frames: number;
+    placed_frames: number;
+    delta: number;
+    tolerance_frames?: number;
+    within_tolerance?: boolean;
+  } | null;
+  pieces?: SampledRows<{
+    index: number;
+    status: string;
+    problems?: string[];
+    planned_start?: number;
+    placed_start?: number | null;
+  }>;
+  gaps?: SampledRows;
+  overlaps?: SampledRows;
+  unplanned?: SampledRows;
+  notes?: string[];
+  warnings?: string[];
+  source_unchanged?: boolean;
 }
 
 export interface ExecuteHistoryEntry {
@@ -543,6 +700,54 @@ export interface ExecuteHistoryEntry {
   snapshot_path?: string | null;
   at: number;
   aborted?: boolean;
+  accounting?: ExecuteAccounting;
+  source_unchanged?: boolean;
+}
+
+/** One row of the Setup and tools card (``GET /cutmaster/diagnostics``). */
+export interface DiagnosticCheck {
+  name: string;
+  status: "ok" | "warn" | "fail" | "info";
+  detail: string;
+  fix: string;
+}
+
+export interface Diagnostics {
+  checks: DiagnosticCheck[];
+  summary: { fail: number; warn: number; total: number };
+}
+
+export interface UsageTotals {
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  frames: number;
+  /** Estimate in US dollars; ``null`` when no call was priced (not zero). */
+  cost_estimate: number | null;
+}
+
+export interface UsageReport {
+  day: string | null;
+  run_id: string | null;
+  today: UsageTotals & { day: string };
+  total: UsageTotals;
+  by_agent: Array<UsageTotals & { agent: string | null }>;
+  by_model: Array<UsageTotals & { provider: string | null; model: string | null }>;
+}
+
+export interface AnalyzeEstimate {
+  frames: number;
+  calls: number;
+  tokens_estimate: number;
+  cost_estimate: number | null;
+  /** False when some layer had no price: the cost is then a floor ("at least"). */
+  cost_complete?: boolean;
+  layers: Array<Record<string, unknown> & { name?: string }>;
+  assumptions: string[];
+  needs_confirm: boolean;
+  layer_c_enabled: boolean;
+  layer_audio_enabled: boolean;
+  confirm_threshold_frames: number;
 }
 
 export interface RunSummary {

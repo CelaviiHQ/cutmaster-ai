@@ -20,23 +20,33 @@ lands at different clock times).
 
 from __future__ import annotations
 
+import datetime as _dt
+import hashlib
+import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from ... import compat, readback
+from ... import addressing, compat, readback
 from ...addressing import walk_clips
-from ...errors import ResolveError, TimelineSwitchFailed
+from ...errors import AmbiguousAddress, ResolveError, TimelineSwitchFailed, api_has
 from ...resolve import _boilerplate
 from ..analysis import captions
+from ..analysis.marker_agent import validate_markers
 from ..media.formats import FormatSpec, get_format
 from ..media.time_mapping import map_source_to_new_timeline, remap_words_to_new_timeline
+from ..resolve_ops import readback as placement
+from ..resolve_ops.audio_mirror import plan_audio_mirror
+from ..resolve_ops.handles import check_handles
 from ..resolve_ops.secondary_tracks import collect_secondary_track_overlaps
 from ..resolve_ops.segments import ResolvedCutSegment
 from ..resolve_ops.subclips import append_subclips_with_ranges
-from .pipeline import _find_timeline_by_name
+from ..resolve_ops.timeline_fingerprint import source_fingerprint
+from .pipeline import _find_timeline
+from .report import render_plan_report
+from .safe_zones import drop_safe_zones
 from .snapshot import SnapshotUnavailable, snapshot_project
 
 log = logging.getLogger("cutmaster-ai.cutmaster.execute")
@@ -44,6 +54,26 @@ log = logging.getLogger("cutmaster-ai.cutmaster.execute")
 
 class ExecuteError(RuntimeError):
     """Raised when execute fails pre-flight or mid-build."""
+
+
+class SourceTimelineChanged(ExecuteError):
+    """The source timeline's cut structure differs from what analyze saw (L8-E-005).
+
+    Raised by :func:`check_source_fingerprint` with ``strict=True`` and by ``execute_plan``
+    with ``strict_source=True``, before anything is changed. The panel maps it to
+    ``409 SOURCE_TIMELINE_CHANGED``.
+    """
+
+    code = "SOURCE_TIMELINE_CHANGED"
+
+
+class PlanChangedSinceReview(ExecuteError):
+    """The plan to execute is not the one that was approved (L8-E-005 step 8).
+
+    Raised before any mutation when ``approved_plan_fingerprint`` differs from the plan's.
+    """
+
+    code = "PLAN_CHANGED_SINCE_REVIEW"
 
 
 class ExecuteCancelled(RuntimeError):
@@ -180,11 +210,17 @@ def _timeline_fps_or_raise(tl, what: str) -> float:
 def _write_captions_file(
     kept_words: list[dict],
     snapshot_path: str,
+    fmt_spec: FormatSpec | None = None,
 ) -> dict[str, Any]:
-    """Build caption lines from kept (already-remapped) words and write an SRT."""
+    """Build caption lines from kept (already-remapped) words and write an SRT.
+
+    ``fmt_spec`` picks the caption profile (horizontal gets the broadcast rules, vertical and
+    square keep the short-form ones); ``None`` is the short-form profile.
+    """
     if not kept_words:
         return {"lines": 0, "path": None}
-    lines = captions.build_caption_lines(kept_words)
+    profile = captions.profile_for_format(fmt_spec) if fmt_spec is not None else None
+    lines = captions.build_caption_lines(kept_words, profile)
     if not lines:
         return {"lines": 0, "path": None}
     srt_path = Path(snapshot_path).with_suffix(".srt")
@@ -234,22 +270,170 @@ def _ensure_tracks(new_tl, track_type: str, wanted: int) -> tuple[bool, str | No
     return True, None
 
 
+def plan_fingerprint(plan: Mapping[str, Any]) -> str:
+    """The plan's id: the first 16 hex of the sha256 of its canonical JSON.
+
+    Key order does not matter and ``plan_fingerprint`` itself is left out, so the value can
+    live on the plan (the same rule as the panel's ``_helpers.plan_fingerprint``; the run id
+    names the run, this names the plan). A Review screen that sends the value it showed as
+    ``approved_plan_fingerprint`` makes execute a hash-approved commit. Compute it on the
+    plan as ``execute_plan`` will see it: a Clip Hunter candidate swap rewrites
+    ``resolved_segments`` first, so approve the swapped plan or approve before the swap and
+    do not pass the value on.
+    """
+    body = {k: v for k, v in plan.items() if k != "plan_fingerprint"}
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _source_status(run: Mapping[str, Any], tl: Any) -> dict[str, Any]:
+    """Compare a live source timeline with what the run recorded at analyze.
+
+    ``{status, expected, current}``: ``status`` is ``unchanged``, ``changed``,
+    ``not_recorded`` (a run analysed before fingerprints, nothing to compare), ``missing``
+    (no timeline) or ``unreadable`` (the read failed: no evidence either way).
+    """
+    expected = run.get("source_fingerprint")
+    if tl is None:
+        return {"status": "missing", "expected": expected, "current": None}
+    try:
+        current = source_fingerprint(tl)
+    except Exception as exc:
+        log.warning("execute: could not fingerprint the source timeline (%s)", exc)
+        return {"status": "unreadable", "expected": expected, "current": None}
+    recorded_id = run.get("source_timeline_id")
+    if recorded_id and tl.GetUniqueId() != recorded_id:
+        # The recorded id no longer resolves; a timeline of the same name is not that one.
+        return {"status": "changed", "expected": expected, "current": current}
+    if not expected:
+        return {"status": "not_recorded", "expected": None, "current": current}
+    return {
+        "status": "unchanged" if current == expected else "changed",
+        "expected": expected,
+        "current": current,
+    }
+
+
+SOURCE_CHANGED = "source timeline changed since analysis"
+
+
+def check_source_fingerprint(
+    run: Mapping[str, Any], project: Any, strict: bool = False
+) -> str | None:
+    """The warning when the source timeline is not what analyze saw, else ``None``.
+
+    ``strict=True`` raises :class:`SourceTimelineChanged` instead of returning the warning.
+    A run without a recorded fingerprint, or a timeline that cannot be read, has nothing to
+    compare and returns ``None``; a timeline that is gone or was re-created is a change.
+    The build-plan route and ``execute_plan`` choose the policy (Open question 6).
+    """
+    try:
+        tl = _find_timeline(project, run.get("source_timeline_id"), run.get("timeline_name"))
+    except AmbiguousAddress as exc:
+        raise ExecuteError(str(exc)) from exc
+    status = _source_status(run, tl)["status"]
+    if status in ("changed", "missing"):
+        if strict:
+            raise SourceTimelineChanged(SOURCE_CHANGED)
+        return SOURCE_CHANGED if status == "changed" else "source timeline not found"
+    return None
+
+
+def _read_accounting(new_tl, planned: dict) -> tuple[dict, dict | None]:
+    """Read the new timeline back and compare it with ``planned``; never raises.
+
+    Returns ``(accounting, snapshot)``; ``snapshot`` is ``None`` and the accounting is
+    ``verified: false, readback: false`` when the timeline could not be read.
+    """
+    try:
+        snap = placement.snapshot_timeline(new_tl)
+        return placement.build_accounting(planned, snap), snap
+    except Exception as exc:
+        log.warning("execute: could not read the new timeline back (%s)", exc)
+        return placement.unreadable_accounting(str(exc)), None
+
+
+def _mirror_dialogue(
+    project,
+    media_pool,
+    source_tl,
+    new_tl,
+    run: Mapping[str, Any],
+    resolved: list[dict],
+    planned: dict,
+    snap: dict | None,
+    placed_starts: Sequence[int | None] | None,
+    tl_fps: float,
+    build: str | None,
+    secondary_on: bool,
+) -> tuple[int, list[str], list[dict]]:
+    """E-004: append dialogue audio the main append did not carry. Never raises.
+
+    Returns ``(appended, warnings, segments_sent)``. Skipped when the run did not record
+    the dialogue track, when the readback failed, and when the secondary pass will carry a
+    dialogue track above A1 itself.
+    """
+    audio_track = run.get("audio_track")
+    if not audio_track or snap is None or placed_starts is None:
+        return 0, [], []
+    audio_track = int(audio_track)
+    if secondary_on and audio_track >= 2:
+        return 0, [], []
+    try:
+        models = [ResolvedCutSegment(**piece) for piece in resolved]
+        reserve = int(source_tl.GetTrackCount("audio") or 0) if secondary_on else 0
+        segments, warnings = plan_audio_mirror(
+            source_tl,
+            models,
+            planned["pieces"],
+            snap,
+            placed_starts,
+            audio_track=audio_track,
+            tl_fps=tl_fps,
+            reserve_tracks=reserve,
+        )
+    except Exception as exc:
+        return 0, [f"dialogue-audio mirror skipped: {exc}"], []
+    if not segments:
+        return 0, warnings, []
+    ok, reason = _ensure_tracks(new_tl, "audio", max(s["track_index"] for s in segments))
+    if not ok:
+        return 0, [*warnings, f"dialogue-audio mirror skipped: {reason}"], []
+    try:
+        result = append_subclips_with_ranges(
+            project, media_pool, segments, timeline=new_tl, build=build
+        )
+    except Exception as exc:
+        return 0, [*warnings, f"dialogue-audio mirror skipped: {exc}"], []
+    warnings += [*result.get("errors", []), *result.get("warnings", [])]
+    return int(result.get("appended", 0)), warnings, segments
+
+
 def _append_secondary_layers(
-    project, media_pool, source_tl, new_tl, resolved: list[dict], build: str | None
-) -> tuple[int, list[str]]:
+    project,
+    media_pool,
+    source_tl,
+    new_tl,
+    resolved: list[dict],
+    build: str | None,
+    placed_starts: Sequence[int | None] | None = None,
+) -> tuple[int, list[str], list[dict]]:
     """v6 secondary pass: carry V2+/A2+ items into the cut. Never raises for Resolve refusals.
 
-    The V1+A1 cut is already in place, so every problem here is a warning.
-    Returns ``(appended, warnings)``.
+    The V1+A1 cut is already in place, so every problem here is a warning. ``placed_starts``
+    (E-003) is where the readback found each piece; ``None`` keeps the planned cursor.
+    Returns ``(appended, warnings, segments_sent)``.
     """
     resolved_models = [ResolvedCutSegment(**piece) for piece in resolved]
-    segments, warnings = collect_secondary_track_overlaps(source_tl, new_tl, resolved_models)
+    segments, warnings = collect_secondary_track_overlaps(
+        source_tl, new_tl, resolved_models, placed_starts
+    )
     if not segments:
-        return 0, warnings
+        return 0, warnings, []
 
-    def skip(reason: str) -> tuple[int, list[str]]:
+    def skip(reason: str) -> tuple[int, list[str], list[dict]]:
         warnings.append(f"secondary-track pass skipped: {reason}")
-        return 0, warnings
+        return 0, warnings, []
 
     # AppendToTimeline writes to the current timeline; a refused switch skips this
     # pass rather than appending into whatever timeline is current.
@@ -277,7 +461,7 @@ def _append_secondary_layers(
         return skip(str(exc))
     warnings.extend(result.get("errors", []))
     warnings.extend(result.get("warnings", []))
-    return int(result.get("appended", 0)), warnings
+    return int(result.get("appended", 0)), warnings, list(segments)
 
 
 def _populate_subtitle_track(resolve, media_pool, new_tl, srt_path: str) -> dict[str, Any]:
@@ -358,46 +542,14 @@ def _populate_subtitle_track(resolve, media_pool, new_tl, srt_path: str) -> dict
     return {"ok": True, "method": "MediaPool.ImportMedia+AppendToTimeline"}
 
 
-def _drop_safe_zones(new_tl, spec: FormatSpec) -> dict[str, Any]:
-    """Drop platform-UI safe-zone guides. Best-effort, non-fatal.
-
-    Resolve's scripting API for inserting generators at specific positions
-    is version-dependent; we attempt ``InsertGeneratorIntoTimeline`` and
-    fall back to reporting skipped if the API doesn't cooperate. Full
-    implementation slated for the v2-10 manual spike once the correct
-    method signatures are confirmed against a live Resolve install.
-    """
-    zones = spec.safe_zones
-    if all(
-        pct <= 0
-        for pct in (
-            zones.top_pct,
-            zones.bottom_pct,
-            zones.left_pct,
-            zones.right_pct,
-        )
-    ):
-        return {"added": 0, "reason": "format declares no safe zones"}
-    insert = getattr(new_tl, "InsertGeneratorIntoTimeline", None)
-    if not callable(insert):
-        return {
-            "added": 0,
-            "reason": "InsertGeneratorIntoTimeline unavailable — manual spike pending",
-        }
-    # Placeholder: we know which zones to cover but the generator needs
-    # explicit size + position parameters that are not uniformly exposed
-    # across Resolve versions. Track as v2-10 follow-up.
-    return {
-        "added": 0,
-        "reason": "safe-zone generator placement requires Resolve-version spike",
-    }
-
-
 def execute_plan(
     run: dict,
     name_suffix: str = "_AI_Cut",
     custom_name: str | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    *,
+    strict_source: bool = False,
+    approved_plan_fingerprint: str | None = None,
 ) -> dict:
     """Build the cut timeline in Resolve. Returns a summary dict.
 
@@ -416,10 +568,23 @@ def execute_plan(
     :class:`ExecuteCancelled` is raised. The .drp snapshot is preserved
     either way.
 
+    ``strict_source`` — when the source timeline's fingerprint differs from the one
+    analyze recorded, raise :class:`SourceTimelineChanged` before anything is changed
+    (default: build anyway, add ``source timeline changed since analysis`` to
+    ``accounting.warnings`` and skip the secondary-layer pass, whose overlap math reads the
+    live source timeline). ``approved_plan_fingerprint`` — when given and different from
+    :func:`plan_fingerprint` of the plan, raise :class:`PlanChangedSinceReview` before any
+    Resolve call.
+
     Raises :class:`ExecuteError` on any pre-flight or build failure, or
     :class:`ExecuteCancelled` if ``cancel_check`` returned True. When the build
     fails after the new timeline exists, it is deleted and the timeline the user
     started on is made current again.
+
+    The new timeline is read back after the append and again at the end: the result's
+    ``accounting`` (compact) and ``accounting_full`` say what was planned, what was placed,
+    per track, whether it survives a save, and whether the source timeline is unchanged;
+    ``handles``, ``plan_fingerprint``, ``executed_at`` and ``report`` come with it.
 
     Resolve section: everything from ``_boilerplate()`` to the return. See the
     comment at its start for what is and is not Resolve work.
@@ -431,6 +596,13 @@ def execute_plan(
     resolved: list[dict] = plan.get("resolved_segments") or []
     if not resolved:
         raise ExecuteError("plan has no resolved_segments")
+
+    plan_fp = plan_fingerprint(plan)
+    if approved_plan_fingerprint and approved_plan_fingerprint != plan_fp:
+        raise PlanChangedSinceReview(
+            f"the plan changed since it was reviewed (approved {approved_plan_fingerprint}, "
+            f"now {plan_fp}); review it again"
+        )
 
     markers: list[dict] = (plan.get("markers") or {}).get("markers") or []
     user_settings: dict = plan.get("user_settings") or {}
@@ -451,13 +623,25 @@ def execute_plan(
     resolve, project, media_pool = _boilerplate()
 
     # 1. Pre-flight
-    source_tl = _find_timeline_by_name(project, run["timeline_name"])
+    try:
+        source_tl = _find_timeline(project, run.get("source_timeline_id"), run["timeline_name"])
+    except AmbiguousAddress as exc:
+        raise ExecuteError(str(exc)) from exc
     if source_tl is None:
         raise ExecuteError(
             f"Source timeline '{run['timeline_name']}' not found (renamed or deleted since analyze)"
         )
 
     source_fps = _timeline_fps_or_raise(source_tl, "source timeline")
+
+    # The source timeline as it is now, compared with what analyze saw. A mismatch is a
+    # warning (the picks are already resolved to source frames) unless the caller is strict;
+    # either way the secondary-layer pass, which reads the live source timeline, is skipped.
+    source_check = _source_status(run, source_tl)
+    source_changed = source_check["status"] == "changed"
+    if source_changed and strict_source:
+        raise SourceTimelineChanged(SOURCE_CHANGED)
+    pre_fingerprint = source_check["current"]
 
     # Every planned segment must still resolve to a media pool item. Checking
     # now means a missing source costs no timeline create/delete, and the cut
@@ -473,14 +657,17 @@ def execute_plan(
         }
         for piece in resolved
     ]
-    pool_ids = {clip.GetUniqueId() for _, clip in walk_clips(media_pool.GetRootFolder())}
-    unresolved = sorted(
-        {str(seg["source_item_id"]) for seg in segments_payload} - {str(i) for i in pool_ids}
-    )
+    clips_by_id = {
+        str(clip.GetUniqueId()): clip for _, clip in walk_clips(media_pool.GetRootFolder())
+    }
+    unresolved = sorted({str(seg["source_item_id"]) for seg in segments_payload} - set(clips_by_id))
     if unresolved:
         raise ExecuteError(
             "segments not placed: source media pool item(s) not found: " + ", ".join(unresolved)
         )
+
+    # Handle accounting is report-only: it reads clip lengths, changes nothing.
+    handles = check_handles(resolved, clips_by_id)
 
     _check_cancel(cancel_check, "pre-snapshot")
 
@@ -536,6 +723,43 @@ def execute_plan(
                 f"AppendToTimeline returned 0 items. errors={append_result.get('errors')}"
             )
 
+        # 4a. Read the new timeline back. Resolve can drop colliding records from an append
+        # without an error, so what was placed is what the timeline holds, not what the call
+        # answered. Zero V1 items with a working readback is fatal; any other disagreement
+        # is reported in the accounting (and is not fatal: the cut is there to inspect).
+        planned = placement.planned_from_resolved(
+            resolved,
+            tl_fps=new_fps,
+            start_frame=addressing.timeline_start_frame(new_tl),
+            clips_by_id=clips_by_id,
+        )
+        accounting, new_snap = _read_accounting(new_tl, planned)
+        if new_snap is not None and not any(
+            r["track_type"] == "video" and r["track_index"] == 1 and r["kind"] != "transition"
+            for r in new_snap["items"]
+        ):
+            raise ExecuteError(
+                "nothing was placed: video track 1 of the new timeline is empty after the append"
+            )
+        placed_starts = accounting["placed_starts"] if accounting["readback"] else None
+        secondary_on = bool(user_settings.get("preserve_secondary_tracks"))
+
+        # 4b. Dialogue audio that is not linked to the picked video.
+        audio_mirrored, mirror_warnings, mirror_sent = _mirror_dialogue(
+            project,
+            media_pool,
+            source_tl,
+            new_tl,
+            run,
+            resolved,
+            planned,
+            new_snap,
+            placed_starts,
+            new_fps,
+            build,
+            secondary_on,
+        )
+
         # v6 — Layer preservation: carry V2+/A2+ items overlapping picked ranges.
         # Opt-in via user_settings.preserve_secondary_tracks (default off).
         # Failures here are non-fatal — the V1+A1 cut is already in place, so
@@ -543,10 +767,37 @@ def execute_plan(
         # speed-ramped segments (deferred). See Implementation/cutmaster_ai/v6/.
         secondary_appended = 0
         secondary_warnings: list[str] = []
-        if user_settings.get("preserve_secondary_tracks"):
-            secondary_appended, secondary_warnings = _append_secondary_layers(
-                project, media_pool, source_tl, new_tl, resolved, build
+        secondary_sent: list[dict] = []
+        if secondary_on and source_changed:
+            secondary_warnings = [f"secondary-track pass skipped: {SOURCE_CHANGED}"]
+        elif secondary_on:
+            secondary_appended, secondary_warnings, secondary_sent = _append_secondary_layers(
+                project, media_pool, source_tl, new_tl, resolved, build, placed_starts
             )
+
+        # 4c. Final accounting, over everything that was appended, and whether it is durable.
+        planned["extras"] = [
+            *placement.extras_from_segments(mirror_sent, "dialogue audio"),
+            *placement.extras_from_segments(secondary_sent, "secondary layer"),
+        ]
+        accounting, final_snap = _read_accounting(new_tl, planned)
+        accounting["audio_mirrored"] = audio_mirrored
+        accounting["returned"] = append_result["appended"]
+        accounting["warnings"] = list(mirror_warnings)
+        if final_snap is None:
+            accounting["durable"], accounting["durable_note"] = "not_checked", "not read back"
+        else:
+            pm = None
+            if api_has(resolve, "GetProjectManager"):
+                try:
+                    pm = resolve.GetProjectManager()
+                except Exception:
+                    pm = None
+            durable, note = placement.check_durability(new_tl, final_snap, pm, project)
+            accounting["durable"], accounting["durable_note"] = durable, note
+            if durable is False:
+                accounting["verified"] = False
+                accounting["notes"].append(str(note))
 
         _check_cancel(cancel_check, "post-append")
     except ResolveError as exc:
@@ -558,6 +809,23 @@ def execute_plan(
         _discard_failed_build(project, media_pool, new_tl, starting)
         raise
 
+    # The source timeline must come out of the build exactly as it went in.
+    post_fingerprint: str | None = None
+    try:
+        post_fingerprint = source_fingerprint(source_tl)
+    except Exception as exc:
+        log.warning("execute: could not re-read the source timeline (%s)", exc)
+    if pre_fingerprint is None or post_fingerprint is None:
+        accounting["source_unchanged"] = None
+    else:
+        accounting["source_unchanged"] = pre_fingerprint == post_fingerprint
+        if not accounting["source_unchanged"]:
+            accounting["verified"] = False
+            accounting["notes"].append("SOURCE TIMELINE CHANGED DURING THE BUILD")
+    accounting["source_check"] = source_check["status"]
+    if source_changed:
+        accounting["warnings"].append(SOURCE_CHANGED)
+
     # 5. Drop markers mapped to the new timeline's time domain.
     #
     # NOTE: Timeline.AddMarker(frameId, ...) takes a frame RELATIVE to the
@@ -566,12 +834,17 @@ def execute_plan(
     # the absolute frame (86400 + offset) parks markers an hour past the
     # end of the timeline where Resolve's UI doesn't render them.
     markers_added = 0
-    markers_skipped: list[dict[str, Any]] = []
+    # B-roll windows are checked against the pieces of the cut first (L8-E-015): a window that
+    # would run past the end of its piece is clipped, one that keeps too little is dropped
+    # rather than placed poorly, and markers crowding each other are thinned.
+    checked = validate_markers(markers, resolved, fps=new_fps)
+    markers_skipped: list[dict[str, Any]] = list(checked["dropped"])
+    markers_adjusted: list[dict[str, Any]] = list(checked["adjusted"])
 
-    for marker in markers:
+    for marker in checked["kept"]:
         at_s = float(marker.get("at_s", 0.0))
         new_pos_s = map_source_to_new_timeline(resolved, at_s)
-        if new_pos_s is None:
+        if new_pos_s is None:  # validate_markers placed it, so this is a boundary rounding case
             markers_skipped.append(
                 {
                     "name": marker.get("name"),
@@ -617,7 +890,7 @@ def execute_plan(
         ) or []
         kept_words = remap_words_to_new_timeline(transcript_basis, resolved)
         caption_info["basis"] = "raw" if user_settings.get("takes_already_scrubbed") else "scrubbed"
-        caption_info.update(_write_captions_file(kept_words, snap["path"]))
+        caption_info.update(_write_captions_file(kept_words, snap["path"], fmt_spec))
         if caption_info.get("path"):
             caption_info["subtitle_track"] = _populate_subtitle_track(
                 resolve, media_pool, new_tl, caption_info["path"]
@@ -626,22 +899,34 @@ def execute_plan(
     # 7. Safe-zone guides (v2-10). Opt-in; no-ops on horizontal format.
     safe_zone_info: dict[str, Any] = {"enabled": safe_zones_enabled}
     if safe_zones_enabled:
-        safe_zone_info.update(_drop_safe_zones(new_tl, fmt_spec))
+        safe_zone_info.update(drop_safe_zones(project, media_pool, new_tl, fmt_spec, build=build))
 
-    return {
+    result = {
         "new_timeline_name": new_name,
         "appended": append_result["appended"],
         "append_errors": append_result.get("errors") or [],
         "markers_added": markers_added,
         "markers_skipped": markers_skipped,
+        "markers_adjusted": markers_adjusted,
         "snapshot_path": snap["path"],
         "snapshot_size_kb": snap["size_kb"],
         "format": format_info,
         "captions": caption_info,
         "safe_zones": safe_zone_info,
         "secondary_layers": {
-            "enabled": bool(user_settings.get("preserve_secondary_tracks")),
+            "enabled": secondary_on,
             "appended": secondary_appended,
             "warnings": secondary_warnings,
         },
+        "accounting": placement.compact_accounting(accounting),
+        "accounting_full": {k: v for k, v in accounting.items() if k != "placed_starts"},
+        "handles": handles,
+        "plan_fingerprint": plan_fp,
+        "source_unchanged": accounting["source_unchanged"],
+        "executed_at": _dt.datetime.now().isoformat(timespec="seconds"),
     }
+    try:
+        result["report"] = render_plan_report({**run, "execute": result})
+    except Exception as exc:  # the report is an extra; the build must not fail for it
+        log.warning("execute: could not render the plan report (%s)", exc)
+    return result

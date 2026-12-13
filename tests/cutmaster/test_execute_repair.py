@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from tests.cutmaster._l8_fakes import Pool, Project, Tl, clip
+from tests.cutmaster._l8_fakes import PlacingPool as Pool
+from tests.cutmaster._l8_fakes import Project, Tl, clip
 
 from cutmaster_ai.cutmaster.core import execute
 from cutmaster_ai.cutmaster.core.execute import ExecuteCancelled, ExecuteError, execute_plan
@@ -58,7 +59,7 @@ def test_happy_path_lands_the_cut_on_the_new_timeline(world):
     project, pool, src, _ = world
     out = execute_plan(_run())
     new = pool.created[0]
-    assert out["appended"] == 1
+    assert out["appended"] == 2  # the video item and its linked audio
     assert pool.appends[0][0] == new.GetUniqueId()
     assert project.GetCurrentTimeline() is new  # success: the user lands on the new cut
     assert pool.deleted == []
@@ -225,7 +226,7 @@ def test_secondary_pass_with_a_track_that_will_not_add_is_a_warning(world, monke
     }
     full.update(speed=1.0, speed_ramped=False, reason="")
     out = execute_plan(_run([full], {"preserve_secondary_tracks": True}))
-    assert out["appended"] == 1  # the V1+A1 cut stays
+    assert out["appended"] == 2  # the V1+A1 cut stays
     assert out["secondary_layers"]["appended"] == 0
     assert any("did not add a track" in w for w in out["secondary_layers"]["warnings"])
     assert len(pool.appends) == 1

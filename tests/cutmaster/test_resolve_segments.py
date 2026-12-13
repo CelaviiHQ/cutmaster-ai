@@ -266,3 +266,28 @@ def test_speed_ramped_item_warnings():
     # offset_in_item=24 timeline frames, 2x speed → 48 source frames
     assert seg.source_in_frame == 48
     assert seg.source_out_frame == 96
+
+
+# ---------------------------------------------------------------------------
+# Snapped boundaries (L8-E-012 wiring): offsets move head and tail by whole frames
+# ---------------------------------------------------------------------------
+
+
+def test_snap_offsets_move_head_and_tail_and_every_frame_agrees():
+    mp = _mp_item("UID1", "clip_A.mov")
+    item = _tl_item(start=86400, end=86640, mp_item=mp)
+    tl = _timeline(24.0, 86400, [item])
+    offsets = [{"index": 0, "start": {"offset_frames": 3}, "end": {"offset_frames": -2}}]
+
+    [seg] = resolve_segments(tl, [CutSegment(start_s=2.0, end_s=5.0)], offsets=offsets)
+    assert (seg.source_in_frame, seg.source_out_frame) == (51, 118)
+    assert (seg.timeline_start_frame, seg.timeline_end_frame) == (86451, 86518)
+    assert seg.start_s == pytest.approx(51 / 24) and seg.end_s == pytest.approx(118 / 24)
+
+
+def test_no_offsets_or_malformed_ones_change_nothing():
+    mp = _mp_item("UID1", "clip_A.mov")
+    tl = _timeline(24.0, 86400, [_tl_item(start=86400, end=86640, mp_item=mp)])
+    plain = resolve_segments(tl, [CutSegment(start_s=2.0, end_s=5.0)])
+    for offsets in (None, [], [{"index": 0}], [{"start": {"offset_frames": "x"}}]):
+        assert resolve_segments(tl, [CutSegment(start_s=2.0, end_s=5.0)], offsets=offsets) == plain

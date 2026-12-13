@@ -2813,3 +2813,160 @@ button.coherence-lift-step {
 .paint-swatch--beige      { background: #b8a888; }
 .paint-swatch--brown      { background: #6e4a32; }
 .paint-swatch--chocolate  { background: #4a2e22; }
+
+/* ── Phase 5 (L9-E): accounting, stale source, evidence, busy banner, usage, setup ─────────── */
+
+.resolve-busy {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-3);
+    margin: 0 0 var(--s-3);
+    padding: var(--s-2) var(--s-3);
+    border: 1px solid var(--warn);
+    border-radius: var(--radius-md);
+    background: rgba(255, 159, 10, 0.1);
+    color: var(--text-primary);
+    font-size: var(--fs-2);
+}
+.resolve-busy--hung { border-color: var(--err); background: rgba(255, 69, 58, 0.1); }
+
+.hdr-usage {
+    color: var(--text-tertiary);
+    font-size: var(--fs-1);
+    white-space: nowrap;
+    cursor: help;
+}
+
+.accounting {
+    margin: var(--s-3) 0;
+    padding: var(--s-3);
+    border: var(--border-thin);
+    border-radius: var(--radius-md);
+    background: var(--surface-1);
+    text-align: left;
+}
+.accounting--disagrees,
+.accounting--unverified,
+.accounting--problems { border-color: var(--err); }
+.accounting-banner {
+    padding: var(--s-2) var(--s-3);
+    margin-bottom: var(--s-2);
+    border-radius: var(--radius-sm);
+    background: rgba(255, 69, 58, 0.14);
+    color: var(--err);
+    font-size: var(--fs-3);
+}
+.accounting-banner span { color: var(--text-secondary); }
+.accounting-ok { margin: 0 0 var(--s-2); color: var(--ok); }
+.accounting-table {
+    border-collapse: collapse;
+    margin: var(--s-2) 0;
+    font-size: var(--fs-2);
+    font-variant-numeric: tabular-nums;
+}
+.accounting-table th,
+.accounting-table td { padding: 2px var(--s-3); text-align: right; border-bottom: var(--border-thin); }
+.accounting-table th:first-child,
+.accounting-table td:first-child { text-align: left; }
+.accounting-table tr.is-off td { color: var(--err); font-weight: 600; }
+.accounting-line { margin: var(--s-1) 0; font-size: var(--fs-2); }
+.accounting-line--bad { color: var(--err); }
+.accounting-notes { margin: var(--s-2) 0; padding-left: var(--s-4); color: var(--text-secondary); font-size: var(--fs-2); }
+.accounting-list { margin: var(--s-1) 0; font-size: var(--fs-2); }
+.accounting-list ul { margin: var(--s-1) 0; padding-left: var(--s-4); }
+.accounting-full {
+    max-height: 240px;
+    overflow: auto;
+    margin: var(--s-2) 0 0;
+    padding: var(--s-2);
+    background: var(--surface-0);
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-1);
+}
+
+.stale-card { border-color: var(--warn); }
+.stale-card h2 { color: var(--warn); }
+
+.notice {
+    margin: var(--s-2) 0;
+    padding: var(--s-2) var(--s-3);
+    border-radius: var(--radius-md);
+    font-size: var(--fs-2);
+    border: 1px solid var(--surface-3);
+}
+.notice ul { margin: var(--s-1) 0 0; padding-left: var(--s-4); }
+.notice-lead { margin: var(--s-1) 0; }
+/* "Not analysed" is amber with its own heading; it never shares the green of "clean". */
+.notice--unverified { border-color: var(--warn); background: rgba(255, 159, 10, 0.1); }
+.notice--unverified > strong { color: var(--warn); }
+.notice--human { border-color: var(--accent-blue-dim); background: var(--accent-blue-tint); }
+.plan-report-bar { margin-bottom: var(--s-3); }
+.report-manual { width: 100%; margin-top: var(--s-2); font-family: var(--font-mono); font-size: var(--fs-1); }
+
+.conf-chip {
+    display: inline-block;
+    padding: 0 var(--s-2);
+    border-radius: 999px;
+    font-size: var(--fs-1);
+    line-height: 18px;
+    border: 1px solid var(--surface-3);
+    color: var(--text-secondary);
+}
+.conf-chip--high { border-color: var(--ok); color: var(--ok); }
+.conf-chip--medium { border-color: var(--accent-blue-dim); color: var(--accent-blue); }
+.conf-chip--low { border-color: var(--warn); color: var(--warn); }
+.conf-chip--none { border-style: dashed; }
+.lift-list { list-style: none; margin: var(--s-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.lift-row {
+    display: flex;
+    align-items: center;
+    gap: var(--s-3);
+    width: 100%;
+    padding: var(--s-1) var(--s-2);
+    background: transparent;
+    border: 0;
+    text-align: left;
+    color: var(--text-primary);
+    font-size: var(--fs-2);
+    cursor: pointer;
+}
+.lift-row:hover { background: var(--surface-3); }
+.lift-kind { min-width: 84px; text-transform: capitalize; }
+.lift-why { flex: 1; color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lift-evidence { margin: 0 0 var(--s-1) var(--s-4); font-size: var(--fs-2); }
+
+.not-assessed {
+    margin: var(--s-2) 0 0;
+    padding-top: var(--s-2);
+    border-top: var(--border-thin);
+    color: var(--text-tertiary);
+    font-size: var(--fs-2);
+}
+.take-group-title { margin: var(--s-2) 0 var(--s-1); font-size: var(--fs-3); color: var(--text-secondary); }
+.take-list { list-style: none; margin: 0; padding: 0; }
+.take-list li { display: flex; flex-direction: column; padding: var(--s-1) 0; font-size: var(--fs-2); color: var(--text-tertiary); }
+.take-list li.is-picked { color: var(--text-primary); }
+.take-name { font-weight: 600; }
+.take-badge {
+    margin-left: var(--s-2);
+    padding: 0 var(--s-2);
+    border-radius: 999px;
+    background: var(--accent-blue-tint);
+    color: var(--accent-blue);
+    font-size: var(--fs-1);
+    font-weight: 400;
+}
+
+.estimate-modal h2 { margin-top: 0; }
+.estimate-layers { margin: var(--s-2) 0; padding-left: var(--s-4); font-size: var(--fs-2); }
+
+.setup-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s-2); }
+.setup-row { display: flex; gap: var(--s-2); font-size: var(--fs-2); }
+.setup-mark { width: 14px; text-align: center; font-weight: 700; }
+.setup-row--ok .setup-mark { color: var(--ok); }
+.setup-row--warn .setup-mark { color: var(--warn); }
+.setup-row--fail .setup-mark { color: var(--err); }
+.setup-row--info .setup-mark { color: var(--text-tertiary); }
+.setup-fix { display: flex; align-items: center; gap: var(--s-2); margin-top: 2px; }
+.stt-unavailable { margin: var(--s-2) 0 0; padding-left: var(--s-4); font-size: var(--fs-2); }

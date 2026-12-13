@@ -61,6 +61,7 @@ dev = [
 [project.scripts]
 cutmaster-ai = "cutmaster_ai:main"
 cutmaster-ai-panel = "cutmaster_ai.http.app:main"
+cutmaster-ai-transcribe = "cutmaster_ai.cutmaster.stt.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/CelaviiHQ/cutmaster-ai"

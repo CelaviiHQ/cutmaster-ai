@@ -114,9 +114,10 @@ def find_python() -> str | None:
 # MCP Client definitions
 # ---------------------------------------------------------------------------
 
-# A client with no "surface" key defers or searches tools itself (Claude Code, Cursor, VS Code) and
-# gets the server default, `slim`.  The others send every definition on every turn, so they get
-# `search`: about 4k tokens instead of 75k (`python scripts/measure_tool_surface.py`).
+# Every client gets the server default, `slim`.  A "surface" key marks a client that sends every
+# definition on every turn; `--search-surface` writes `search` for those: about 4k tokens instead of
+# 75k (`python scripts/measure_tool_surface.py`).  It is opt-in because tool search misses about one
+# request in six in its top 8 (`docs/tool-surface.md`).
 MCP_CLIENTS = [
     {
         "id": "claude-desktop",
@@ -449,7 +450,9 @@ def verify_resolve_connection(python_path: str) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 
 
-def configure_client(client: dict, venv_python: str, dry_run: bool = False) -> tuple[bool, str]:
+def configure_client(
+    client: dict, venv_python: str, dry_run: bool = False, search_surface: bool = False
+) -> tuple[bool, str]:
     """Write MCP config for a specific client. Returns (success, message)."""
     config_path = client["get_path"]()
     if config_path is None:
@@ -458,7 +461,7 @@ def configure_client(client: dict, venv_python: str, dry_run: bool = False) -> t
     config_key = client["config_key"]
     is_zed = client.get("format") == "zed"
 
-    surface = client.get("surface")
+    surface = client.get("surface") if search_surface else None
     if is_zed:
         server_entry = build_zed_entry(venv_python, str(PROJECT_DIR), surface)
     else:
@@ -486,13 +489,14 @@ def configure_client(client: dict, venv_python: str, dry_run: bool = False) -> t
 def print_manual_config(venv_python: str):
     """Print config snippets for manual setup."""
     entry = build_server_entry(venv_python, str(PROJECT_DIR))
-    zed_entry = build_zed_entry(venv_python, str(PROJECT_DIR), "search")
+    zed_entry = build_zed_entry(venv_python, str(PROJECT_DIR))
 
     print("\n--- Standard MCP Config (Cursor and most clients) ---")
     print(json.dumps({"mcpServers": {SERVER_NAME: entry}}, indent=2))
 
     print(
-        "\n--- Claude Desktop, Windsurf, Cline, Roo Code, Continue (send every tool up front) ---"
+        "\n--- Optional, for clients that send every tool up front (Claude Desktop, Windsurf,"
+        " Cline, Roo Code, Continue): a short list plus tool search ---"
     )
     search_entry = build_server_entry(venv_python, str(PROJECT_DIR), "search")
     print(json.dumps({"mcpServers": {SERVER_NAME: search_entry}}, indent=2))
@@ -508,7 +512,7 @@ def print_manual_config(venv_python: str):
     print(f"  Command: {venv_python}")
     print(f"  Args: -m {SERVER_MODULE}")
     print(f"  Working dir: {PROJECT_DIR}")
-    print("  Environment: CUTMASTER_SURFACE=search")
+    print("  Environment (optional, short list plus tool search): CUTMASTER_SURFACE=search")
 
 
 # ---------------------------------------------------------------------------
@@ -526,6 +530,12 @@ def main():
         default="",
         help="Comma-separated client IDs (e.g. 'claude-desktop,cursor'), "
         "'all' for all detected, or 'manual' for config snippets",
+    )
+    parser.add_argument(
+        "--search-surface",
+        action="store_true",
+        help="Write CUTMASTER_SURFACE=search for clients that load every tool up front "
+        "(a 35-tool list plus tool search instead of the full list)",
     )
     parser.add_argument("--dry-run", action="store_true", help="Preview without writing files")
     parser.add_argument("--no-venv", action="store_true", help="Skip virtual environment creation")
@@ -626,7 +636,7 @@ def main():
     print(f"\n  Configuring {len(selected)} client(s)...\n")
     results = []
     for client in selected:
-        success, msg = configure_client(client, venv_python, args.dry_run)
+        success, msg = configure_client(client, venv_python, args.dry_run, args.search_surface)
         status = "OK" if success else "FAILED"
         print(f"    {client['name']:20s} [{status}] {msg}")
         results.append((client["name"], success))

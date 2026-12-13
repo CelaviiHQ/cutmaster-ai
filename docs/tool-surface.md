@@ -5,7 +5,7 @@ CutMaster AI registers about 480 flat `cutmaster_*` tools. A client that sends e
 | `CUTMASTER_SURFACE` | What the list carries | When to use it |
 |---|---|---|
 | `slim` (default) | Every tool, with a lean wire format and one-line descriptions | Clients that defer or search tool definitions themselves (Claude Code, Cursor, VS Code), and anything not listed below |
-| `search` | 30 core tools, `cutmaster_search_tools`, `cutmaster_describe_tool` and three run tools | Clients that send every definition on every turn (Claude Desktop, Windsurf, Cline, Roo Code, Zed, Continue, JetBrains). `scripts/install.py` sets it for these |
+| `search` | 30 core tools, `cutmaster_search_tools`, `cutmaster_describe_tool` and three run tools | Clients that send every definition on every turn (Claude Desktop, Windsurf, Cline, Roo Code, Zed, Continue, JetBrains). `scripts/install.py --search-surface` sets it for these; it is opt-in while search misses about one request in six |
 | `full` | Every tool exactly as registered: long descriptions, titles, output schemas, tag block | Get the old behaviour back; contract tests |
 
 `CUTMASTER_TOOLSETS=core,color,fusion` narrows any surface to those groups (`core`, `project`, `media`, `timeline`, `color`, `fusion`, `deliver`, `audio`, `ai`, `system`) by hiding the rest, the way `CUTMASTER_SAFE_MODE=readonly` hides writes. A hidden tool is not callable. Neither variable changes while the server runs: the 2026-07-28 MCP specification does not allow a tool set that varies with other requests on a connection, and several clients ignore `list_changed`.

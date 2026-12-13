@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 
 from .base import TranscriptResponse, TranscriptWord
+from .registry import ProviderUnavailable
 
 log = logging.getLogger("cutmaster-ai.cutmaster.stt_deepgram")
 
@@ -37,6 +38,9 @@ API_URL = "https://api.deepgram.com/v1/listen"
 # well under a minute in practice, but Deepgram occasionally queues —
 # give the request room without hanging a run forever.
 REQUEST_TIMEOUT_S = 300.0
+#: HTTP statuses that mean "this engine cannot be used right now" rather than "this audio
+#: failed": bad key, payment, forbidden, rate limit (5xx is handled with them).
+_UNAVAILABLE_STATUS = frozenset({401, 402, 403, 429})
 
 
 def is_configured() -> bool:
@@ -51,11 +55,14 @@ def transcribe(
     language: str | None = None,
     diarize: bool = True,
     smart_format: bool = True,
+    filler_words: bool = True,
 ) -> TranscriptResponse:
     """Deepgram-backed implementation of :func:`stt.transcribe_audio`."""
     api_key = os.environ.get("DEEPGRAM_API_KEY")
     if not api_key:
-        raise ValueError("DEEPGRAM_API_KEY not set. Add it to .env or the environment.")
+        raise ProviderUnavailable(
+            "DEEPGRAM_API_KEY not set. Add it to the environment or a .env file."
+        )
 
     import httpx  # deferred — kept out of module import for lightweight CLI use
 
@@ -75,6 +82,10 @@ def transcribe(
         "punctuate": "true",
         "smart_format": "true" if smart_format else "false",
         "diarize": "true" if diarize else "false",
+        # Without this Deepgram drops "um" and "uh" from the word list (none in 8,574 words of a
+        # 47-minute run), so the scrubber's filler removal and the digest's filler candidates
+        # never see them.
+        "filler_words": "true" if filler_words else "false",
     }
     headers = {
         "Authorization": f"Token {api_key}",
@@ -93,12 +104,15 @@ def transcribe(
             timeout=REQUEST_TIMEOUT_S,
         )
     except httpx.HTTPError as exc:
-        raise RuntimeError(f"Deepgram request failed: {exc}") from exc
+        raise ProviderUnavailable(f"Deepgram request failed: {exc}") from exc
 
     if response.status_code >= 400:
         # Deepgram returns JSON error bodies that are concise and user-
         # facing — surface the message verbatim.
-        raise RuntimeError(f"Deepgram {response.status_code}: {response.text.strip()[:500]}")
+        message = f"Deepgram {response.status_code}: {response.text.strip()[:500]}"
+        if response.status_code in _UNAVAILABLE_STATUS or response.status_code >= 500:
+            raise ProviderUnavailable(message)  # key rejected, out of credit, rate limited, down
+        raise RuntimeError(message)
 
     try:
         payload = response.json()

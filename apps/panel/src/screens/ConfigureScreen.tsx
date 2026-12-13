@@ -25,6 +25,7 @@ import type {
     SpeakerRosterEntry,
     StoryAnalysis,
     TimelineMode,
+    Tightness,
     UserSettings,
 } from "../types";
 
@@ -108,6 +109,12 @@ interface Props {
     onNext: () => void;
 }
 
+const TIGHTNESS_HELP: Record<Tightness, string> = {
+    generous: "Generous leaves more room around pauses and cuts: first cuts that run long.",
+    balanced: "Balanced sits between generous and tight.",
+    tight: "Tight removes the most gap time, as the Tightener always has. Never more speech.",
+};
+
 function defaultExcludeKeys(bundle: PresetBundle | undefined): string[] {
     if (!bundle) return [];
     return bundle.exclude_categories
@@ -131,6 +138,8 @@ export default function ConfigureScreen({
     const [source, setSource] = useState<SourceAspectInfo | null>(null);
     const [speakerRoster, setSpeakerRoster] = useState<SpeakerRosterEntry[] | null>(null);
     const [formatAutoSelected, setFormatAutoSelected] = useState(false);
+    // Whether execute can add a subtitle track on the connected Resolve (backend flag, L9-E-013).
+    const [subtitleTrack, setSubtitleTrack] = useState<boolean | null>(null);
     const [loading, setLoading] = useState(true);
     const [err, setErr] = useState<string | null>(null);
 
@@ -151,6 +160,11 @@ export default function ConfigureScreen({
         api.speakers(runId)
             .then((r) => !cancelled && setSpeakerRoster(r.speakers))
             .catch(() => !cancelled && setSpeakerRoster([]));
+        api.projectInfo()
+            .then((info) => !cancelled && setSubtitleTrack(info.capabilities?.subtitle_track ?? null))
+            .catch(() => {
+                // Unknown build: the label stays neutral.
+            });
         api.sourceAspect(runId)
             .then((info) => {
                 if (cancelled) return;
@@ -824,7 +838,14 @@ export default function ConfigureScreen({
                                     })
                                 }
                             />
-                            Generate captions <span className="muted">(SRT + subtitle track)</span>
+                            Generate captions{" "}
+                            <span className="muted">
+                                {subtitleTrack === true
+                                    ? "(SRT + subtitle track)"
+                                    : subtitleTrack === false
+                                      ? "(SRT file only on this Resolve build)"
+                                      : "(SRT file; subtitle track where this Resolve supports it)"}
+                            </span>
                         </label>
                         {currentFormat !== "horizontal" && (
                             <label className="wym-check">
@@ -1142,6 +1163,38 @@ export default function ConfigureScreen({
                             />
                             Collapse restarts
                         </label>
+                        <div style={{ marginTop: 12 }}>
+                            <label id="tightness-label">How tight</label>
+                            <div
+                                className="segmented segmented--block"
+                                role="radiogroup"
+                                aria-labelledby="tightness-label"
+                            >
+                                {(["generous", "balanced", "tight"] as const).map((t) => {
+                                    const selected = scrubParams.tightness === t;
+                                    return (
+                                        <button
+                                            key={t}
+                                            type="button"
+                                            className={"seg-opt" + (selected ? " is-selected" : "")}
+                                            role="radio"
+                                            aria-checked={selected}
+                                            onClick={() =>
+                                                updateScrub({ tightness: selected ? undefined : t })
+                                            }
+                                            title={TIGHTNESS_HELP[t]}
+                                        >
+                                            {t[0].toUpperCase() + t.slice(1)}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <p className="seg-caption">
+                                {scrubParams.tightness
+                                    ? TIGHTNESS_HELP[scrubParams.tightness as Tightness]
+                                    : "Preset default (tight). Generous keeps more, tight removes more gaps, never more speech."}
+                            </p>
+                        </div>
                         <label style={{ display: "block", marginTop: 12 }}>
                             Dead-air gap threshold:{" "}
                             <code>

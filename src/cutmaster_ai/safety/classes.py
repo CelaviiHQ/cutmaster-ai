@@ -132,6 +132,10 @@ READ_EXACT = frozenset(
         "capture_frame",  # L7-P-002: returns an image; nothing persists
         "contact_sheet",  # L7-P-004: Resolve unchanged; saves the sheet under resolve-exports
         "review_cuts",  # L7-P-005: as contact_sheet
+        "cut_digest",  # L8-E-033: pages of the stored digest
+        "cut_validate_plan",  # L8-E-034: pure check of a plan against the digest
+        "cut_review",  # L8-E-036: writes one HTML file under the run folder, no Resolve
+        "plan_report",  # L8-E-017: renders a run record to Markdown or JSON, no Resolve
         "check_version_support",  # L1-P-007
         "check_render_progress",  # L1-P-017
         "runtime_status",  # L1-P-008
@@ -196,6 +200,8 @@ WRITE_EXACT = frozenset(
         "update_timeline_marker_custom_data",
         "append_subclips_with_ranges",
         "build_timeline_from_plan",  # L3-W-001: new bin, new timeline, imports missing media
+        "cut_prepare",  # L8-E-033: writes a run record and a WAV; sends the audio to Deepgram
+        "cut_build",  # L8-E-035: a new timeline through execute_plan; the source is never touched
         # L2 Phase 4
         "organize_clips",  # L2-W-003: moves clips between bins, creates bins
         "copy_clip_metadata",  # L2-W-004: writes metadata fields, previous values returned
@@ -276,6 +282,7 @@ OPEN_WORLD = frozenset(
         "analyze_frame",
         "color_assist",
         "compare_frames",
+        "cut_prepare",  # L8-E-033: the dialogue audio goes to Deepgram
         "describe_shot",
         "generate_look_reference",  # L7-O-011: sends a frame to the Gemini image model
         "execute_lua",

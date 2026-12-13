@@ -7,6 +7,9 @@ Each sub-module owns one slice of the panel's backend:
     build.py     — POST /build-plan (Director + Marker + source-frame map)
     execute.py   — POST /execute (materialise in Resolve) + POST /delete-cut
     runs.py      — GET /runs + POST /delete-run + POST /clone-run
+    report.py    — GET /plan-report/{run_id} (L8's plan report as Markdown or JSON)
+    usage.py     — GET /usage (the ai_usage table: tokens and cost estimate)
+    diagnostics.py — GET /diagnostics (doctor checks + STT providers + state DB)
 
 Module-level aliases ``auto_detect_mod`` and ``themes_mod`` are re-exported
 so existing tests that monkey-patch the old flat module keep working.
@@ -24,11 +27,14 @@ from . import (
     build,
     critique,
     debug,
+    diagnostics,
     execute,
     info,
     presets,
+    report,
     runs,
     sensory_cache,
+    usage,
 )
 
 router = APIRouter(prefix="/cutmaster", tags=["cutmaster"])
@@ -41,5 +47,8 @@ router.include_router(runs.router)
 router.include_router(sensory_cache.router)
 router.include_router(debug.router)
 router.include_router(critique.router)
+router.include_router(report.router)
+router.include_router(usage.router)
+router.include_router(diagnostics.router)
 
 __all__ = ["router", "auto_detect_mod", "themes_mod"]

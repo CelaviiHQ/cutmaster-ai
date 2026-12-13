@@ -638,7 +638,7 @@ def test_a_direct_destructive_call_still_asks():
 # --- installer and doctor ------------------------------------------------------
 
 
-def test_installer_gives_search_to_clients_that_load_every_tool_and_nothing_to_the_rest():
+def test_installer_marks_clients_that_load_every_tool_and_nothing_on_the_rest():
     by_id = {c["id"]: c for c in install.MCP_CLIENTS}
     for cid in ("claude-desktop", "windsurf", "cline", "roo-code", "zed", "continue", "jetbrains"):
         assert by_id[cid]["surface"] == "search", cid
@@ -653,13 +653,16 @@ def test_installer_gives_search_to_clients_that_load_every_tool_and_nothing_to_t
     assert "CUTMASTER_SURFACE" not in install.build_zed_entry("/py", "/dir")["command"]["env"]
 
 
-def test_configure_client_writes_the_surface_for_a_loads_everything_client(tmp_path):
+def test_configure_client_writes_the_search_surface_only_when_asked(tmp_path):
     cfg = tmp_path / "claude_desktop_config.json"
     client = {
         **next(c for c in install.MCP_CLIENTS if c["id"] == "claude-desktop"),
         "get_path": lambda: cfg,
     }
     ok, _ = install.configure_client(client, "/py", dry_run=False)
+    assert ok
+    assert "env" not in json.loads(cfg.read_text())["mcpServers"]["cutmaster-ai"]
+    ok, _ = install.configure_client(client, "/py", dry_run=False, search_surface=True)
     assert ok
     entry = json.loads(cfg.read_text())["mcpServers"]["cutmaster-ai"]
     assert entry["env"] == {"CUTMASTER_SURFACE": "search"}

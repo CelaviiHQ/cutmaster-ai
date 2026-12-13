@@ -98,6 +98,8 @@ CORE_TOOLS = (
 DOMAIN_MODULES: dict[str, str] = {
     "tools.project": "project",
     "cutmaster.core.snapshot": "project",
+    "cutmaster.core.report_tool": "timeline",
+    "cutmaster.chat": "timeline",
     "tools.media_pool": "media",
     "tools.media_storage": "media",
     "tools.lut_registry": "color",

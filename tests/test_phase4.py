@@ -15,6 +15,7 @@ AGENTS_DIR = PROJECT_ROOT / "agents"
 HOOKS_FILE = PROJECT_ROOT / "hooks" / "hooks.json"
 
 EXPECTED_SKILLS = [
+    "cut",
     "deliver",
     "preflight",
     "color-assist",

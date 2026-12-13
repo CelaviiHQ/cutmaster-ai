@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+from typing import Any
 
 from fastapi import HTTPException
 
@@ -75,3 +78,70 @@ def _dump_director_prompt(
         legacy.write_text(prompt_text, encoding="utf-8")
 
     return str(path)
+
+
+# Keys L8 puts on the run record (cut records, the unverified and skipped lists, per-take
+# fluency evidence); /build-plan copies them onto the plan so the Review screen reads one
+# document (L9-E-005, L9-E-006).
+PLAN_EVIDENCE_KEYS = ("cut_records", "unverified", "skipped", "take_evidence")
+
+
+def plan_fingerprint(plan: dict[str, Any]) -> str:
+    """First 16 hex of the sha256 of the plan's canonical JSON (L9-E-003).
+
+    Key order does not matter; ``plan_fingerprint`` itself is left out so the value can live on
+    the plan.  ``user_settings`` is part of the plan, so a settings change changes the hash.
+    """
+    body = {k: v for k, v in plan.items() if k != "plan_fingerprint"}
+    canon = json.dumps(body, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:16]
+
+
+def attach_review_data(run_id: str, run: dict | None, plan: dict[str, Any]) -> None:
+    """Copy L8's evidence lists and the source-timeline check onto ``plan``, then fingerprint it.
+
+    ``run`` is the route's in-memory record; the stored record is read too, because L8's
+    stages write to it directly.  Absent keys stay absent, so old runs render as before.
+    """
+    stored = state.load(run_id) or {}
+    for key in PLAN_EVIDENCE_KEYS:
+        for src in (run or {}, stored):
+            value = src.get(key)
+            if value:
+                plan[key] = value
+                break
+    check = (run or {}).get("_source_check")
+    if check:
+        if check.get("unchanged") is not None:
+            plan["source_unchanged"] = bool(check["unchanged"])
+        if check.get("warning"):
+            plan["source_warning"] = check["warning"]
+    plan["plan_fingerprint"] = plan_fingerprint(plan)
+
+
+def store_stage_evidence(
+    run: dict,
+    stage: str,
+    cut_records: list[dict],
+    unverified: list[dict],
+    skipped: list[dict],
+) -> None:
+    """Put one stage's evidence on the run (in memory; ``/build-plan`` copies it to the plan).
+
+    ``cut_records`` replace what an earlier pass of the same ``stage`` wrote (each is tagged
+    ``evidence["stage"]``); ``unverified`` and ``skipped`` are added once per identical
+    ``what``/``why``.  Same rules as ``core.cuts``, on the plain dicts the detectors return.
+    """
+    kept = [
+        r for r in run.get("cut_records") or [] if (r.get("evidence") or {}).get("stage") != stage
+    ]
+    run["cut_records"] = kept + [
+        {**r, "evidence": {**(r.get("evidence") or {}), "stage": stage}} for r in cut_records
+    ]
+    for key, items in (("unverified", unverified), ("skipped", skipped)):
+        have = run.setdefault(key, [])
+        seen = {(r.get("what"), r.get("why")) for r in have}
+        for item in items:
+            if (item.get("what"), item.get("why")) not in seen:
+                have.append(item)
+                seen.add((item.get("what"), item.get("why")))

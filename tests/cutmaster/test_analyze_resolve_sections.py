@@ -18,6 +18,8 @@ from cutmaster_ai.cutmaster.media import ffmpeg_audio, tools
 # helpers they call). A Resolve call whose stack holds none of them is a violation.
 SECTIONS = {
     "_find_timeline_by_name",
+    "_record_source_identity",
+    "_record_estimate",
     "pick_video_track",
     "pick_audio_tracks",
     "_read_vfr_sources",

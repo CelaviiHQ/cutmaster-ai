@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import CutIntentPicker from "./CutIntentPicker";
 import RunsDrawer from "./RunsDrawer";
+import SetupCard from "../components/SetupCard";
+import { isKnownSttProvider } from "../types";
 import TimelineDropdown from "./TimelineDropdown";
 import type {
     CutIntent,
@@ -684,18 +686,26 @@ export default function PresetPickScreen({
                                         onClick={() => onSttProviderChange(p.key)}
                                         title={
                                             disabled
-                                                ? `${p.key.toUpperCase()}_API_KEY not set in .env`
+                                                ? [p.reason, p.install_hint]
+                                                      .filter(Boolean)
+                                                      .join(" — ") ||
+                                                  `${p.key.toUpperCase()}_API_KEY not set in .env`
                                                 : p.label
                                         }
                                     >
                                         {/* Short label inside segment; full label
-                                            with cost/notes goes in the caption below. */}
+                                            with cost/notes goes in the caption below.
+                                            The label comes from the server's provider
+                                            registry, so a new provider needs no change here. */}
                                         {p.key === "gemini"
                                             ? "Gemini Flash-Lite"
                                             : p.key === "deepgram"
                                               ? "Deepgram Nova-3"
                                               : p.label}
-                                        {disabled && " · key missing"}
+                                        {disabled &&
+                                            (isKnownSttProvider(p.key)
+                                                ? " · key missing"
+                                                : " · not available")}
                                     </button>
                                 );
                             })}
@@ -703,8 +713,30 @@ export default function PresetPickScreen({
                         <p className="seg-caption">
                             {effectiveProvider === "deepgram"
                                 ? "Long-form, diarized · no word-level cap"
-                                : "Free with a Gemini key · ≤ 8 min audio"}
+                                : effectiveProvider === "gemini"
+                                  ? "Free with a Gemini key · ≤ 8 min audio"
+                                  : providers.find((p) => p.key === effectiveProvider)?.offline
+                                    ? "Runs on this machine · no per-minute cost"
+                                    : (providers.find((p) => p.key === effectiveProvider)?.label ?? "")}
                         </p>
+                        {providers.some((p) => !p.configured && (p.reason || p.install_hint)) && (
+                            <ul className="stt-unavailable muted">
+                                {providers
+                                    .filter((p) => !p.configured && (p.reason || p.install_hint))
+                                    .map((p) => (
+                                        <li key={p.key}>
+                                            <strong>{p.label}</strong>
+                                            {p.reason && <> — {p.reason}</>}
+                                            {p.install_hint && (
+                                                <>
+                                                    {" "}
+                                                    <code>{p.install_hint}</code>
+                                                </>
+                                            )}
+                                        </li>
+                                    ))}
+                            </ul>
+                        )}
                         {!sttConfigured && (
                             <div className="inline-warn">
                                 No STT key configured. Add either{" "}
@@ -812,6 +844,8 @@ export default function PresetPickScreen({
                     </div>
                 );
             })()}
+
+            <SetupCard />
 
             <RunsDrawer onReopen={onReopenRun} />
 

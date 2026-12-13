@@ -17,6 +17,7 @@ from cutmaster_ai.config import mcp
 NON_STR_RETURN_ALLOWLIST = {
     "cutmaster_capture_frame",
     "cutmaster_contact_sheet",
+    "cutmaster_cut_build",  # L8-E-035: returns the report and the cut sheet image
     "cutmaster_generate_look_reference",  # L7-O-011: returns the raw frame and the reference
     "cutmaster_review_cuts",
     "cutmaster_run_destructive",  # L0-S-006: the proxies return the target's own ToolResult

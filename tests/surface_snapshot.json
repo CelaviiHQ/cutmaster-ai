@@ -4977,6 +4977,314 @@
     },
     {
       "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Build an approved cut plan into a NEW timeline and return the report with a cut sheet to look at.\n\nOnly after the user approved the review: pass its ``plan_id`` as ``approved_plan_id``; a plan\nthat changed since, an invalid plan, or a timeline re-cut since the analysis is refused before\nanything is touched. Builds through ``execute_plan``: the source timeline is never modified,\na project snapshot is taken first, a failed build is deleted and your timeline restored. Then\nreturns the report and a sheet of the frames either side of the first ``max_cuts`` cuts\n(``cutmaster_review_cuts`` for the rest). Needs a saved project. No key.",
+      "name": "cutmaster_cut_build",
+      "output_schema": null,
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "approved_plan_id": {
+            "description": "The ``plan_id`` the user approved.",
+            "type": "string"
+          },
+          "max_cuts": {
+            "default": 8,
+            "description": "Cuts on the sheet.",
+            "type": "integer"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "The plan object or its JSON text."
+          },
+          "review_cuts": {
+            "default": true,
+            "description": "Also return the cut sheet.",
+            "type": "boolean"
+          },
+          "run_id": {
+            "description": "From ``cutmaster_cut_prepare``.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "plan",
+          "approved_plan_id"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Cut build"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read the next page of a cut digest, a skim of it, or the words of a range. No key; local.\n\nPages are by word cursor: ``start_word`` = ``next_start_word`` of the previous page.\n``detail``: ``full`` (whole utterances), ``skim`` (each long utterance cut to its first and\nlast words, about a third smaller), ``words`` (``[index, word, start_s, end_s, speaker]`` for\n``max_words`` words from ``start_word``, at most 400: use it to pick an exact cut inside a\nsentence).",
+      "name": "cutmaster_cut_digest",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "default": "full",
+            "description": "full, skim or words.",
+            "type": "string"
+          },
+          "max_words": {
+            "default": 1500,
+            "description": "Words per page.",
+            "type": "integer"
+          },
+          "run_id": {
+            "description": "From ``cutmaster_cut_prepare``.",
+            "type": "string"
+          },
+          "start_word": {
+            "default": 0,
+            "description": "First word index of the page.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Cut digest"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Transcribe a timeline with Deepgram and return a compact digest to cut from chat. DEEPGRAM_API_KEY.\n\nStart of cutting from chat: you make the editorial calls, CutMaster supplies the facts. It\nreads the picked video and dialogue tracks, extracts the audio, transcribes it (cached, and\npriced first: refuses over ``max_cost_usd``; ``estimate_only`` prices without buying), then\nfinds candidate cut points (fillers, false starts, long pauses) with evidence and returns\nthe overview, the first page of utterances with word indexes, the takes on the track and\nthe ``source_fingerprint`` to put in your plan. No model is called. The audio leaves the\nmachine for Deepgram, nothing else does. Read the rest with ``cutmaster_cut_digest``.",
+      "name": "cutmaster_cut_prepare",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "audio_track": {
+            "default": 0,
+            "description": "Dialogue track to transcribe; 0 = pick.",
+            "type": "integer"
+          },
+          "audio_tracks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Two or more dialogue tracks (host on A1, guest on A2): each is transcribed on\nits own and merged by time, the speaker label being the track (S1, S2 in the order\ngiven). Each track is billed in full."
+          },
+          "estimate_only": {
+            "default": false,
+            "description": "Price the transcription and stop.",
+            "type": "boolean"
+          },
+          "max_cost_usd": {
+            "default": 1.0,
+            "description": "Refuse a transcription estimated above this.",
+            "type": "number"
+          },
+          "page_words": {
+            "default": 1500,
+            "description": "Words on the first page.",
+            "type": "integer"
+          },
+          "pause_min_s": {
+            "default": 0.0,
+            "description": "Shortest gap that is a pause candidate; 0 = the preset's.",
+            "type": "number"
+          },
+          "preset": {
+            "default": "auto",
+            "description": "auto, vlog, interview, podcast, tutorial, wedding, product_demo, presentation,\nreaction, tightener, clip_hunter or short_generator; sets guidance and the pause\nthreshold (the overview carries its text).",
+            "type": "string"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline id, name or index; empty = current.",
+            "type": "string"
+          },
+          "video_track": {
+            "default": 0,
+            "description": "Video track to cut from; 0 = pick.",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Cut prepare"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Render the plan and what it does as a review page to show the user before a build. No key; local.\n\n``format='html'``: a self-contained page (no network, light and dark) written to a file whose\npath is returned; publish that file as an artifact, or pass ``inline=true`` to get the HTML\ntext. ``format='markdown'``: the same review as chat text, for a client without artifacts.\nShows what plays, what is taken out and why, what needs a human, what was not verified;\nafter a build it also shows what was placed. Never builds anything.",
+      "name": "cutmaster_cut_review",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "default": "html",
+            "description": "html or markdown.",
+            "type": "string"
+          },
+          "inline": {
+            "default": false,
+            "description": "With html, also return the page text.",
+            "type": "boolean"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "The plan object or its JSON text."
+          },
+          "run_id": {
+            "description": "From ``cutmaster_cut_prepare``.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Cut review"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Check a cut plan against the digest and return it normalised with every problem named. No key; local.\n\nPlan: ``{fingerprint, format, name?, handle_s?, captions?, allow_reuse?, segments: [{words:\n[first,last], drop?: [candidate id | [first,last] | {kind, min_confidence}], reason} or\n{start_s, end_s, reason}], markers?: [{at_s, name, color}]}`` in playback order; word indexes\nare the digest's, so a cut cannot land inside a word. Errors (out of bounds, cut inside a word,\noverlap, over a freeze or gap, stale fingerprint) block a build; warnings (short handles,\nnear-duplicate takes) do not. Pass an empty plan to get the JSON schema and an example. The\nreply carries ``plan_id``, the id a build is approved against.",
+      "name": "cutmaster_cut_validate_plan",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "plan": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "The plan object or its JSON text."
+          },
+          "run_id": {
+            "description": "From ``cutmaster_cut_prepare``.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Cut validate plan"
+    },
+    {
+      "annotations": {
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false,
@@ -19264,6 +19572,47 @@
         "safety:read"
       ],
       "title": "Plan reference match"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Report what a CutMaster run changes, left alone, could not verify and needs a human for.\n\nReads the run record only: no Resolve call. ``format`` is ``md`` (a Markdown page) or\n``json`` (the sections: summary, what_changes, left_alone, not_verified, needs_human,\nabstentions, verified). Anything a stage could not check is listed under not_verified and\nnever reported as clean; ``verified`` is false while any such item exists. The summary\ncarries lift_count, estimated_seconds_removed, the five largest_lifts and\nsource_unchanged. ``run_id`` is the 12-character id of a run.",
+      "name": "cutmaster_plan_report",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "default": "md",
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Plan report"
     },
     {
       "annotations": {

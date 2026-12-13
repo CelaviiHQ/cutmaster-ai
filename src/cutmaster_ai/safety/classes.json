@@ -631,6 +631,46 @@
     "open_world": false,
     "snapshot": "none"
   },
+  "cutmaster_cut_build": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_cut_digest": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_cut_prepare": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_cut_review": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_cut_validate_plan": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
   "cutmaster_decompose_compound_clip": {
     "class": "destructive",
     "code_exec": false,
@@ -2784,6 +2824,14 @@
     "snapshot": "none"
   },
   "cutmaster_plan_reference_match": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_plan_report": {
     "class": "read",
     "code_exec": false,
     "confirm": false,

@@ -291,6 +291,14 @@ class TrackListResponse(BaseModel):
 class ProjectInfoResponse(BaseModel):
     project_name: str
     timelines: list[TimelineInfo]
+    capabilities: dict[str, bool | None] = Field(
+        default_factory=dict,
+        description=(
+            "What the connected Resolve build can do, supplied by the backend so the panel "
+            "never compares versions itself. ``subtitle_track``: execute can add a subtitle "
+            "track (false on Resolve 21+, where the append aborts Resolve; null when unknown)."
+        ),
+    )
 
 
 class SpeakerRosterEntry(BaseModel):
@@ -562,6 +570,21 @@ class ExecuteRequest(BaseModel):
             "any pre-existing timeline in the project with the same base "
             "name. Safer than overwrite: the new timeline is verified first, "
             "and the .drp snapshot is preserved either way."
+        ),
+    )
+    plan_fingerprint: str | None = Field(
+        default=None,
+        description=(
+            "``plan_fingerprint`` of the plan the editor reviewed (returned by /build-plan). "
+            "When present and different from the stored plan's, /execute answers 409 "
+            "PLAN_CHANGED instead of building a plan nobody approved. Optional on the wire."
+        ),
+    )
+    acknowledge_stale: bool = Field(
+        default=False,
+        description=(
+            "Build even though the source timeline changed since analysis (the 409 "
+            "SOURCE_TIMELINE_CHANGED card's 'Build anyway')."
         ),
     )
 

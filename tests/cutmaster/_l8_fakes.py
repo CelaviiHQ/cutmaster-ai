@@ -14,6 +14,22 @@ from tests.resolve_fakes import (
 )
 
 
+class PlacedItem(FakeItem):
+    """An item on a timeline track, as ``GetItemListInTrack`` returns it after an append."""
+
+    def __init__(self, uid, clip, start, end, source_in=0, name=None, track=("video", 1)):
+        super().__init__(uid, name=name or clip.GetName(), start=start, end=end)
+        self._pool = clip
+        self._source_in = source_in
+        self._track = track
+
+    def GetSourceStartFrame(self):
+        return self._source_in
+
+    def GetTrackTypeAndIndex(self):
+        return list(self._track)
+
+
 class Tl(FakeTimeline):
     """A timeline with ``AddTrack``, settings writes and markers."""
 
@@ -94,9 +110,85 @@ class Pool(FakeMediaPool):
             return self.append_return
         items = []
         for n, row in enumerate(rows):
-            rec = row.get("recordFrame", target.GetStartFrame())
+            # One item per row, on the row's track, so a readback of the target finds it
+            # (the linked audio of a 'both' row is PlacingPool's business).
+            kind = "audio" if row.get("mediaType") == 2 else "video"
+            index = int(row.get("trackIndex", 1))
+            tracks = target.tracks.setdefault(kind, [])
+            while len(tracks) < index:
+                tracks.append([])
+            track = tracks[index - 1]
+            rec = row.get("recordFrame")
+            if rec is None:
+                rec = max((i.GetEnd() for i in track), default=target.GetStartFrame())
             span = row["endFrame"] - row["startFrame"]
-            items.append(FakeItem(f"{target.GetUniqueId()}-{n}", start=rec, end=rec + span))
+            item = PlacedItem(
+                f"{target.GetUniqueId()}-{n}",
+                row["mediaPoolItem"],
+                rec,
+                rec + span,
+                source_in=row["startFrame"],
+                track=(kind, index),
+            )
+            track.append(item)
+            items.append(item)
+        return items
+
+
+class PlacingPool(Pool):
+    """A pool whose appends really land on the target timeline's tracks (for readback tests)."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.drop_placements: set = set()  # row indexes, or (row, kind), dropped without an error
+
+    def AppendToTimeline(self, rows):
+        """Place each row on the current timeline the way Resolve does (when not overridden).
+
+        A row without ``recordFrame`` goes after the last item of its track; the placed
+        length is ``floor(N * tl_fps / src_fps)``; a row with no ``mediaType`` also puts the
+        linked audio on the same track index unless the clip reports ``Audio Ch`` 0.
+        ``drop_placements`` names rows (or ``(row, 'audio')`` halves) of the first append that
+        Resolve silently drops.
+        """
+        target = self.project.current
+        self.appends.append((target.GetUniqueId(), list(rows)))
+        if self.append_return is not None:
+            return self.append_return
+        tl_fps = float(target.GetSettings()["timelineFrameRate"])
+        items = []
+        drops = self.drop_placements if len(self.appends) == 1 else set()  # the main append only
+        for n, row in enumerate(rows):
+            if n in drops:
+                continue  # the whole row (picture and linked audio)
+            clip = row["mediaPoolItem"]
+            src_fps = float(clip.GetClipProperty("FPS") or tl_fps)
+            count = row["endFrame"] - row["startFrame"]
+            span = int(count * tl_fps / src_fps + 1e-9)
+            index = int(row.get("trackIndex", 1))
+            kinds = {1: ["video"], 2: ["audio"]}.get(row.get("mediaType"), ["video", "audio"])
+            if "audio" in kinds and str(clip.GetClipProperty("Audio Ch")) == "0":
+                kinds.remove("audio")
+            for kind in kinds:
+                if (n, kind) in drops:
+                    continue  # one half of the row
+                tracks = target.tracks.setdefault(kind, [])
+                while len(tracks) < index:
+                    tracks.append([])
+                track = tracks[index - 1]
+                rec = row.get("recordFrame")
+                if rec is None:
+                    rec = max((i.GetEnd() for i in track), default=target.GetStartFrame())
+                item = PlacedItem(
+                    f"{target.GetUniqueId()}-{kind[0]}{index}-{len(track)}",
+                    clip,
+                    rec,
+                    rec + span,
+                    source_in=row["startFrame"],
+                    track=(kind, index),
+                )
+                track.append(item)
+                items.append(item)
         return items
 
 

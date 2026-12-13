@@ -16,6 +16,9 @@ Reads Resolve; does not mutate anything. Safe for dry-run preview.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from typing import Any
+
 from pydantic import BaseModel
 
 from ..core.director import CutSegment
@@ -84,8 +87,20 @@ def _find_overlapping_pieces(
     return pieces, skip_warnings
 
 
+def _snap_frames(offsets: Sequence[Mapping[str, Any]] | None, index: int, side: str) -> int:
+    """``offsets[index][side]["offset_frames"]`` (``cut_snap.snap_plan_boundaries``), else 0."""
+    try:
+        return int(offsets[index][side]["offset_frames"]) if offsets else 0
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0
+
+
 def resolve_segments(
-    tl, segments: list[CutSegment], *, video_track: int | None = None
+    tl,
+    segments: list[CutSegment],
+    *,
+    video_track: int | None = None,
+    offsets: Sequence[Mapping[str, Any]] | None = None,
 ) -> list[ResolvedCutSegment]:
     """Turn timeline-seconds segments into source-frame pieces.
 
@@ -94,7 +109,10 @@ def resolve_segments(
     video track), raises :class:`ValueError`.
 
     ``video_track`` is 1-based; ``None`` auto-picks via
-    :func:`track_picker.pick_video_track`.
+    :func:`track_picker.pick_video_track`. ``offsets`` is ``snap_plan_boundaries(...)["offsets"]``
+    (one row per segment): each segment's head and tail move by their ``offset_frames``
+    (timeline frames, inside the gap they were scored in) before the pieces are cut, so every
+    downstream frame (source range, timeline range, seconds) agrees. ``None`` changes nothing.
     """
     from .track_picker import pick_video_track
 
@@ -107,9 +125,11 @@ def resolve_segments(
 
     out: list[ResolvedCutSegment] = []
 
-    for seg in segments:
-        seg_start_frame = tl_start + round(seg.start_s * fps)
-        seg_end_frame = tl_start + round(seg.end_s * fps)
+    for seg_index, seg in enumerate(segments):
+        seg_start_frame = (
+            tl_start + round(seg.start_s * fps) + _snap_frames(offsets, seg_index, "start")
+        )
+        seg_end_frame = tl_start + round(seg.end_s * fps) + _snap_frames(offsets, seg_index, "end")
 
         if seg_end_frame <= seg_start_frame:
             raise ValueError(f"segment [{seg.start_s},{seg.end_s}]s has non-positive duration")

@@ -149,6 +149,13 @@ export default function CutHealthCard({
                     sectionLabel={hasWarnings ? "Story coherence" : undefined}
                 />
             )}
+            {hasCritic && (
+                <p className="not-assessed">
+                    <strong>Not assessed:</strong> this score is the model&rsquo;s reading of how
+                    the transcript flows. It has not seen the picture and does not judge accuracy,
+                    tone or how the cut will perform.
+                </p>
+            )}
         </div>
     );
 }

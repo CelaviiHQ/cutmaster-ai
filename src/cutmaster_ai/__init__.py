@@ -74,6 +74,8 @@ from .cutmaster.core import state as cutmaster_state  # noqa: F401, E402
 from .cutmaster.core import pipeline  # noqa: F401, E402
 from .cutmaster.core import director  # noqa: F401, E402
 from .cutmaster.core import execute as cutmaster_execute  # noqa: F401, E402
+from .cutmaster.core import report_tool  # noqa: F401, E402
+from .cutmaster.chat import tools as cut_chat_tools  # noqa: F401, E402
 from .cutmaster import stt  # noqa: F401, E402 — subpackage re-exports base symbols
 from .cutmaster.analysis import scrubber  # noqa: F401, E402
 from .cutmaster.analysis import marker_agent  # noqa: F401, E402

@@ -1723,9 +1723,17 @@ def _reorder_mode_block(
     return ""
 
 
-def _take_groups_block(transcript: list[dict]) -> str:
-    """Render TAKE GROUPS rule when near-duplicate takes exist."""
+def _take_groups_block(transcript: list[dict], user_settings: dict | None = None) -> str:
+    """Render TAKE GROUPS rule when near-duplicate takes exist.
+
+    Each group also lists fluency evidence per take (L8-E-014): fillers per minute, false
+    starts, longest clean run. The pipeline computes it from the raw transcript (fillers
+    still in) and passes it as ``user_settings["take_evidence"]`` (what ``run["take_evidence"]``
+    holds); without that it is computed from ``transcript``, which on a scrubbed transcript
+    reads every take as clean. The evidence never picks: the Director still chooses.
+    """
     from ..analysis.take_dedup import detect_take_groups
+    from ..analysis.take_ranking import render_take_evidence, take_evidence_for_groups
 
     groups = detect_take_groups(transcript)
     if not groups:
@@ -1734,6 +1742,12 @@ def _take_groups_block(transcript: list[dict]) -> str:
     for i, g in enumerate(groups, start=1):
         lines.append(f"  - Group {i}: clip_index {g} — duplicate takes of the same line")
     joined = "\n".join(lines)
+    evidence = (user_settings or {}).get("take_evidence") or take_evidence_for_groups(
+        transcript, groups
+    )
+    evidence_text = render_take_evidence(evidence)
+    if evidence_text:
+        joined = f"{joined}\n{evidence_text}"
     return (
         "### TAKE GROUPS — NON-NEGOTIABLE\n"
         "The editor put multiple takes of the same content on the timeline. "
@@ -1838,7 +1852,7 @@ def _prompt(
     hook = _selected_hook_block(user_settings)
     pacing = _pacing_block(preset_view)
     coverage = _coverage_block(transcript)
-    take_groups = _take_groups_block(transcript)
+    take_groups = _take_groups_block(transcript, user_settings)
     chapters = (user_settings or {}).get("chapters") if user_settings else None
     reorder = _reorder_mode_block(preset_view, chapters)
     arc_roles = _arc_role_instruction() if preset_view is not preset else ""

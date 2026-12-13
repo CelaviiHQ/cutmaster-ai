@@ -84,6 +84,22 @@ OSS reserves the following top-level path prefixes and plugins **must not** regi
 
 Breaking any of these requires a major bump.
 
+#### `/cutmaster/**` additions in the editorial-pipeline release (all additive; nothing Studio calls today changes shape)
+
+| Route | Contract |
+|---|---|
+| `GET /cutmaster/plan-report/{run_id}?format=md\|json` | Markdown (default) or `{run_id, markdown, sections}`. 501 `{code: "REPORT_UNAVAILABLE"}` on a build without it. |
+| `GET /cutmaster/usage?day=&run_id=` and `GET /cutmaster/usage/runs` | Sums from the `ai_usage` table; `cost_estimate` is an estimate and `null` when nothing was priced. |
+| `POST /cutmaster/analyze/estimate` | Same body as `/analyze`; `{frames, calls, tokens_estimate, cost_estimate, cost_complete, layers, assumptions, needs_confirm}`. 501 `{code: "ESTIMATE_UNAVAILABLE"}`. |
+| `GET /cutmaster/diagnostics` | `{checks: [{name, status: ok\|warn\|fail\|info, detail, fix}], summary}`. Read-only; never returns a secret. |
+| `GET /cutmaster/stt-providers` | `default` and `providers[].key\|label\|configured` as before; new per provider: `available`, `reason`, `install_hint`, `offline`. `key` is any registered provider, not only `gemini` and `deepgram`. |
+| `GET /cutmaster/project-info` | New `capabilities: {subtitle_track: bool\|null}`. |
+| `POST /cutmaster/build-plan` | The plan gains `plan_fingerprint` and, when present on the run, `cut_records`, `unverified`, `skipped`, `take_evidence`, `source_unchanged`, `source_warning`. |
+| `POST /cutmaster/execute` | New optional request fields `plan_fingerprint` and `acknowledge_stale`; the result carries the executor's `accounting`. New refusals: `409 {detail: {code: "PLAN_CHANGED"}}` (only when `plan_fingerprint` was sent) and `409 {detail: {code: "SOURCE_TIMELINE_CHANGED"}}` (a run that recorded a source fingerprint at analyze). |
+| any route that calls Resolve | `503 {detail: {code: "RESOLVE_BUSY" \| "RESOLVE_HUNG", message, holder, since, retryable}}` when another caller holds the Resolve gate. Retry `RESOLVE_BUSY`; do not retry `RESOLVE_HUNG`. |
+
+`ai_usage` (migration `0002`) is an un-prefixed OSS table (section 5); the MCP server and the panel both write it, so open the file with WAL and a busy timeout (`migrations.runner.connect`).
+
 ---
 
 ## 3. Stdout protocol

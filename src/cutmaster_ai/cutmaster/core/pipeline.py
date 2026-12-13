@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ... import compat
 from ..analysis.scrubber import ScrubParams, scrub
-from . import state
+from . import cuts, state
 from .timeouts import MARKER_TIMEOUT_S, STT_TIMEOUT_S, with_timeout
 
 log = logging.getLogger("cutmaster-ai.cutmaster.pipeline")
@@ -72,6 +72,47 @@ def _find_timeline_by_name(project, name: str):
         if t and t.GetName() == name:
             return t
     return None
+
+
+def _find_timeline(project, timeline_id: str | None, name: str | None):
+    """The run's source timeline: by unique id when recorded, else by name (L8-E-005).
+
+    Prefers the id (``Project.GetTimelineFromUniqueId`` where callable, else a walk), falls
+    back to the name, and raises ``AmbiguousAddress`` listing the ids when the name matches
+    more than one timeline instead of picking the first. ``None`` when nothing matches.
+    """
+    from ..resolve_ops.timeline_fingerprint import find_timeline  # noqa: PLC0415
+
+    return find_timeline(project, timeline_id, name)
+
+
+def _record_source_identity(run: dict, tl) -> None:
+    """Store the source timeline's id and cut-structure fingerprint on the run (L8-E-005).
+
+    Execute recomputes both. A failed read stores nothing (the run then reports the check as
+    not recorded rather than failing the analyze).
+    """
+    from ..resolve_ops.timeline_fingerprint import source_fingerprint  # noqa: PLC0415
+
+    try:
+        run["source_timeline_id"] = tl.GetUniqueId()
+        run["source_fingerprint"] = source_fingerprint(tl)
+    except Exception as exc:
+        log.warning("analyze: could not record the source timeline identity (%s)", exc)
+
+
+def _record_estimate(run: dict, tl, settings: dict) -> None:
+    """Store the analyze cost estimate on the run (``run["estimate"]``, L8-E-032).
+
+    Priced from the timeline's own counts (one read of its items) before any paid stage
+    starts. A failure stores nothing: the estimate is information, never a gate here.
+    """
+    from .estimate import estimate_for_run  # noqa: PLC0415
+
+    try:
+        run["estimate"] = estimate_for_run(run, tl, settings)
+    except Exception as exc:
+        log.warning("analyze: could not estimate the cost (%s)", exc)
 
 
 def _read_int_setting(obj, key: str) -> int:
@@ -537,6 +578,10 @@ async def _scrub_stage(words: list[dict], params: ScrubParams, run, emit) -> lis
 
     result = await asyncio.to_thread(scrub, words, params)
     run["scrubbed"] = result.kept
+    # Typed record of what the scrubber took out (E-006), with the stage that wrote it so a
+    # re-run replaces rather than duplicates.
+    cuts.set_stage_records(run, "scrubber", cuts.scrub_stage_records(result))
+    run["tightness"] = params.tightness  # read by the audio-cue gate and the cut snapper
     # Persist the scrubber counts so auto-detect Tier 1 (structure scorer)
     # can read filler / restart / dead-air rates without re-running the
     # scrubber. Also used by future telemetry on scrub aggressiveness.
@@ -703,6 +748,33 @@ async def _shot_tag_attach(
     return annotated_scrubbed
 
 
+async def _take_evidence_stage(words: list[dict], run: dict) -> None:
+    """Fluency evidence per take group (L8-E-014), from the RAW transcript.
+
+    On scrubbed words every take reads clean (fillers and false starts are already gone), so
+    this runs on ``words`` before scrub's output replaces them. Stored as ``run["take_evidence"]``
+    (``[]`` when there are no near-duplicate takes); the build-plan route passes it to the
+    Director as ``user_settings["take_evidence"]``. Evidence informs, it never picks, and a
+    failure here costs nothing but the evidence.
+    """
+    from ..analysis.take_dedup import detect_take_groups
+    from ..analysis.take_ranking import take_evidence_for_groups
+
+    def compute() -> list[dict]:
+        groups = detect_take_groups(words)
+        return take_evidence_for_groups(words, groups) if groups else []
+
+    try:
+        run["take_evidence"] = await asyncio.to_thread(compute)
+    except Exception as exc:
+        log.warning("take evidence failed: %s", exc)
+        cuts.add_unverified(
+            run,
+            [cuts.Unverified(what="take fluency evidence", why=f"could not be computed: {exc}")],
+        )
+    state.save(run)
+
+
 async def _audio_cues_stage(
     tl, scrubbed_words: list[dict], run, emit, *, audio_track: int | None = None
 ) -> list[dict]:
@@ -722,8 +794,8 @@ async def _audio_cues_stage(
     returns the unmodified scrubbed words so the pipeline continues.
     """
     from ..analysis.audio_cues import (
+        analyze_audio_cues,
         attach_cues_to_transcript,
-        compute_audio_cues,
         summarise_cues,
     )
 
@@ -754,7 +826,13 @@ async def _audio_cues_stage(
             return scrubbed_words
 
     try:
-        cues = await asyncio.to_thread(compute_audio_cues, wav_path, scrubbed_words)
+        cue_result = await asyncio.to_thread(
+            analyze_audio_cues,
+            wav_path,
+            scrubbed_words,
+            tightness=run.get("tightness"),
+            gate="auto",
+        )
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -771,7 +849,14 @@ async def _audio_cues_stage(
     # mirroring how shot_tag stores shot_tags alongside the annotated
     # transcript. Keeps the full signal accessible without scanning
     # every transcript word.
+    cues = cue_result.cues
     run["audio_cues"] = list(cues)
+    # The evidence the cues came from (E-010): the cut snapper and the report read it. An
+    # unusable gate leaves ``is_silence_tail`` off every cue and says why under ``unverified``.
+    run["audio_gate"] = cue_result.gate.to_dict() if cue_result.gate else None
+    run["silences"] = [[round(a, 3), round(b, 3)] for a, b in cue_result.silences]
+    run["envelope"] = [[round(t, 2), round(db, 1)] for t, db in cue_result.envelope]
+    cuts.add_unverified(run, [cuts.Unverified(**u) for u in cue_result.unverified])
 
     # Attach to BOTH transcript + scrubbed so downstream consumers see
     # them regardless of which word list they read. Attach is a pure
@@ -830,8 +915,8 @@ async def run_analyze(
 
     Resolve sections (the only places a Resolve handle is touched; transcription,
     Director, shot-frame extraction, audio cues and boundary validation hold none):
-    ``_boilerplate()`` + ``_find_timeline_by_name`` + ``pick_video_track`` /
-    ``pick_audio_tracks``; ``_read_vfr_sources``; the item listing inside
+    ``_boilerplate()`` + ``_find_timeline_by_name`` + ``_record_source_identity`` (the
+    timeline's id and fingerprint) + ``_record_estimate`` (its item counts) + ``pick_video_track`` / ``pick_audio_tracks``; ``_read_vfr_sources``; the item listing inside
     ``extract_timeline_audio`` (``read_audio_sources``); and
     ``shot_tagger.build_video_item_specs``.
     """
@@ -864,6 +949,7 @@ async def run_analyze(
             state.save(run)
             return
 
+        _record_source_identity(run, tl)
         state.raise_if_cancelled(run_id)
 
         # Auto-pick source tracks from the timeline, or honour explicit
@@ -912,6 +998,16 @@ async def run_analyze(
 
         run["video_track"] = int(picked_video)
         run["audio_track"] = int(picked_audio)
+        _record_estimate(
+            run,
+            tl,
+            {
+                "layer_c_enabled": layer_c_enabled,
+                "layer_audio_enabled": layer_audio_enabled,
+                "stt_provider": stt_provider,
+                "per_clip_stt": per_clip_stt,
+            },
+        )
         state.save(run)
         log.info(
             "run_analyze: using V%d + A%d for run %s",
@@ -1008,6 +1104,7 @@ async def run_analyze(
         state.raise_if_cancelled(run_id)
 
         scrubbed = await _scrub_stage(words, scrub_params or ScrubParams(), run, state.emit)
+        await _take_evidence_stage(words, run)
 
         # Phase A — join the parallel shot_tag work. ``_shot_tag_collect``
         # already emitted started/progress/failed events; we only need to

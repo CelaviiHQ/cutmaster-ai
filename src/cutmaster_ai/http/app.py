@@ -24,6 +24,7 @@ from pathlib import Path
 try:
     from fastapi import FastAPI, Request
     from fastapi.middleware.cors import CORSMiddleware  # only for CUTMASTER_PANEL_AUTH=off
+    from fastapi.responses import JSONResponse
     from fastapi.staticfiles import StaticFiles
 except ImportError as exc:
     raise ImportError(
@@ -31,11 +32,15 @@ except ImportError as exc:
     ) from exc
 
 from .. import __version__
+from ..errors import ResolveBusy, ResolveHung
 from ..licensing import current_tier
 from ..logging_setup import configure_logging
+from ..migrations import default_db_path
 from ..migrations.runner import apply_migrations
+from ..migrations.usage import install_usage_sink
 from ..plugins import discover_panel_routes, registered_plugins
 from .routes import cutmaster as cutmaster_routes
+from .routes.cutmaster._gate import gate_detail
 from .security import (
     LOOPBACK_HOSTS,
     GateConfig,
@@ -104,6 +109,13 @@ def create_app() -> FastAPI:
             ),
         )
 
+    # A gate wait that ran out anywhere in a route (L9-E-007): 503 with the holder, so the
+    # panel can say "Resolve is busy with <holder>" and retry the read routes.
+    @app.exception_handler(ResolveBusy)
+    @app.exception_handler(ResolveHung)
+    async def _resolve_unavailable(_request: Request, exc: ResolveBusy | ResolveHung):
+        return JSONResponse(status_code=503, content={"detail": gate_detail(exc)})
+
     # Registered after the gate, so it wraps it: a denied request is still access-logged.
     access_log = logging.getLogger("cutmaster-ai.http.access")
 
@@ -162,9 +174,12 @@ def _pick_free_port() -> int:
 
 
 def _default_state_db_path() -> str:
-    """Default Panel SQLite location. Overridden by ``CUTMASTER_PANEL_DB``."""
-    home = os.path.expanduser("~")
-    return os.path.join(home, ".cutmaster", "panel", "state.db")
+    """Default Panel SQLite location. Overridden by ``CUTMASTER_PANEL_DB``.
+
+    One helper for the panel and the MCP side (``migrations.default_db_path``), because both
+    write ``ai_usage`` into the same file.
+    """
+    return default_db_path()
 
 
 def token_file_path() -> Path:
@@ -261,11 +276,14 @@ def main() -> None:
     configure_logging()
     log.info("Starting cutmaster-ai-panel on http://%s:%d", host, port)
 
-    db_path = os.environ.get("CUTMASTER_PANEL_DB", _default_state_db_path())
+    db_path = _default_state_db_path()
     try:
         applied = apply_migrations(db_path)
         if applied:
             log.info("Applied %d migration(s): %s", len(applied), ", ".join(applied))
+        # Count this process's model and speech-to-text calls (L9-E-009). A migration failure
+        # above is logged and does not stop the panel; without the table the sink stays quiet.
+        install_usage_sink(db_path, source="panel")
     except Exception:
         log.exception("Panel state migrations failed at %s", db_path)
 

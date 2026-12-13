@@ -80,6 +80,7 @@ def transcribe_audio(
     audio_path: Path,
     model: str | None = None,
     provider: str | None = None,
+    language: str | None = None,
 ) -> TranscriptResponse:
     """Transcribe ``audio_path`` through the chosen provider.
 
@@ -89,47 +90,47 @@ def transcribe_audio(
             documents its own default.
         provider: Optional override. Falls back to ``CUTMASTER_STT_PROVIDER``
             env var, then to Gemini.
+        language: Optional language code for providers that take one (Deepgram);
+            others ignore it.
+
+    Every successful call is recorded (provider, model, audio seconds, bytes, estimated
+    cost) through :mod:`stt.usage`.
 
     Raises:
         FileNotFoundError: the audio file is missing.
         ValueError: unknown provider, or the provider is missing its API
-            key / SDK.
+            key / SDK (:class:`registry.ProviderUnavailable`, also a ``ValueError``).
         RuntimeError: the provider responded but the payload didn't match
             the ``TranscriptResponse`` schema.
     """
+    from . import registry
+    from .usage import record_stt_usage
+
     audio_path = Path(audio_path)
     if not audio_path.exists():
         raise FileNotFoundError(str(audio_path))
 
     chosen = (provider or DEFAULT_PROVIDER).lower()
-    if chosen == "gemini":
-        from .gemini import transcribe as _gemini_transcribe
-
-        return _gemini_transcribe(audio_path, model)
-    if chosen == "deepgram":
-        from .deepgram import transcribe as _deepgram_transcribe
-
-        return _deepgram_transcribe(audio_path, model)
-    raise ValueError(f"unknown STT provider '{chosen}'. Valid: 'gemini', 'deepgram'.")
+    spec = registry.get(chosen)
+    response = spec.transcribe(audio_path, model, language)
+    record_stt_usage(chosen, model or registry.default_model(chosen), audio_path, response)
+    return response
 
 
 def available_providers() -> dict[str, bool]:
     """Report which providers are configured. Surfaces in the UI / logs.
 
-    Each provider self-reports via its module's ``is_configured()`` so we
-    don't import optional dependencies at module-load time.
+    Each provider self-reports through the registry (``stt.registry``), so no optional
+    dependency is imported at module-load time. Return type: ``{name: configured}``;
+    :func:`provider_info` carries the labels and reasons.
     """
-    status: dict[str, bool] = {}
-    try:
-        from .gemini import is_configured as _gemini_ok
+    from . import registry
 
-        status["gemini"] = _gemini_ok()
-    except Exception:
-        status["gemini"] = False
-    try:
-        from .deepgram import is_configured as _deepgram_ok
+    return registry.available()
 
-        status["deepgram"] = _deepgram_ok()
-    except Exception:
-        status["deepgram"] = False
-    return status
+
+def provider_info() -> dict[str, dict]:
+    """Per provider ``label``, ``available``, ``reason``, ``install_hint``, ``offline``."""
+    from . import registry
+
+    return registry.provider_info()
