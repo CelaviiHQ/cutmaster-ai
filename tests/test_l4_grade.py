@@ -111,7 +111,7 @@ def test_quick_grade_reports_each_action_from_a_read_back(monkeypatch):
     assert out["actions"]["lut"]["verified"] and out["actions"]["lut"]["readback"] == "Sony/a.cube"
     assert out["actions"]["cdl"]["verified"] is True
     assert out["actions"]["label"] == {"requested": "LUT", "readback": "LUT", "verified": True}
-    assert out["actions"]["still"]["new_still_index"] == 0
+    assert out["actions"]["still"]["new_still_index"] == 1
     assert item.layer_calls and all(isinstance(layer, int) for layer in item.layer_calls)
 
 

@@ -1,0 +1,14 @@
+// Transform DCTL with alpha (Resolve 19.1+): float4 in, float4 out. The alpha-mode tag
+// says whether Resolve hands the transform straight or premultiplied colour.
+// Runs through the ResolveFX DCTL plugin; a SetLUT application is a LUT and ignores alpha.
+// CutMaster AI · L5 Phase 3 · template id: transform_alpha
+// Behaviour adapted from davinci-resolve-mcp v5.14.48 (MIT, (c) 2025-2026 DaVinci Resolve MCP Contributors and Bradford Operations LLC).
+
+DEFINE_UI_PARAMS(alpha_gain, Alpha Gain, DCTLUI_SLIDER_FLOAT, {{ALPHA_GAIN}}, 0.0, 4.0, 0.001)
+
+DEFINE_DCTL_ALPHA_MODE_{{ALPHA_MODE}}
+
+__DEVICE__ float4 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B, float p_A)
+{
+    return make_float4(p_R, p_G, p_B, _saturatef(p_A * alpha_gain));
+}

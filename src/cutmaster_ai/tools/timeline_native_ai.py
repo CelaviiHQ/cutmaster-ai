@@ -23,7 +23,13 @@ import json
 
 from .. import context
 from ..config import mcp
-from ..errors import InvalidAddress, WriteNotApplied, api_has, safe_resolve_call
+from ..errors import (
+    InvalidAddress,
+    ResolveVersionTooOld,
+    WriteNotApplied,
+    api_has,
+    safe_resolve_call,
+)
 from ..resolve import _boilerplate, _require_studio
 from ..utils import jobwait
 from .timeline_mgmt import _count_items
@@ -47,7 +53,62 @@ _LANGUAGES: dict[str, str] = {
     "russian": "AUTO_CAPTION_RUSSIAN",
     "spanish": "AUTO_CAPTION_SPANISH",
     "swedish": "AUTO_CAPTION_SWEDISH",
+    # 21.1 stub (names read at call time; absent on an older build)
+    "finnish": "AUTO_CAPTION_FINNISH",
+    "hindi": "AUTO_CAPTION_HINDI",
+    "indonesian": "AUTO_CAPTION_INDONESIAN",
+    "malay": "AUTO_CAPTION_MALAY",
+    "polish": "AUTO_CAPTION_POLISH",
+    "romanian": "AUTO_CAPTION_ROMANIAN",
+    "turkish": "AUTO_CAPTION_TURKISH",
+    "vietnamese": "AUTO_CAPTION_VIETNAMESE",
+    "tamil": "AUTO_CAPTION_TAMIL",
+    "thai": "AUTO_CAPTION_THAI",
 }
+
+#: Languages the 21.2.1 stub marks as extended: they need ``extendedLanguageSupport`` (and the
+#: extended models from the Extras package).  The constants exist on 21.2.1.7 (measured).
+_EXTENDED_LANGUAGES: dict[str, str] = {
+    name.lower(): f"AUTO_CAPTION_{name}"
+    for name in [
+        "AFRIKAANS",
+        "ARABIC",
+        "ARMENIAN",
+        "AZERBAIJANI",
+        "BELARUSIAN",
+        "BOSNIAN",
+        "BULGARIAN",
+        "CANTONESE",
+        "CATALAN",
+        "CROATIAN",
+        "CZECH",
+        "ESTONIAN",
+        "GALICIAN",
+        "GREEK",
+        "HEBREW",
+        "HUNGARIAN",
+        "ICELANDIC",
+        "KANNADA",
+        "KAZAKH",
+        "LATVIAN",
+        "LITHUANIAN",
+        "MACEDONIAN",
+        "MAORI",
+        "MARATHI",
+        "MYANMAR",
+        "NEPALI",
+        "PERSIAN",
+        "SERBIAN",
+        "SLOVAK",
+        "SLOVENIAN",
+        "SWAHILI",
+        "TAGALOG",
+        "UKRAINIAN",
+        "URDU",
+        "WELSH",
+    ]
+}
+_ALL_LANGUAGES = {**_LANGUAGES, **_EXTENDED_LANGUAGES}
 
 _PRESETS: dict[str, str] = {
     "default": "AUTO_CAPTION_SUBTITLE_DEFAULT",
@@ -60,6 +121,11 @@ _LINE_BREAKS: dict[str, str] = {
     "single": "AUTO_CAPTION_LINE_SINGLE",
     "double": "AUTO_CAPTION_LINE_DOUBLE",
 }
+
+
+def _available_languages(resolve) -> list[str]:
+    """Friendly language names whose constant exists on the running build."""
+    return sorted(k for k, v in _ALL_LANGUAGES.items() if getattr(resolve, v, None) is not None)
 
 
 def _resolve_constant(resolve, suffix: str, label: str) -> float | int:
@@ -98,7 +164,7 @@ def _caption_settings(
     in either form, an unknown key returns False), so the caller may pick either; this
     never retries with the other one.
     """
-    lang = _resolve_constant(resolve, _LANGUAGES[lang_key], "language value")
+    lang = _resolve_constant(resolve, _ALL_LANGUAGES[lang_key], "language value")
     preset = _resolve_constant(resolve, _PRESETS[preset_key], "caption preset value")
     brk = _resolve_constant(resolve, _LINE_BREAKS[break_key], "line break value")
     if form == "string":
@@ -188,7 +254,13 @@ def cutmaster_create_subtitles_from_audio(
             ``portuguese`` / ``japanese`` / ``korean`` /
             ``mandarin`` (simplified) / ``mandarin-traditional`` /
             ``russian`` / ``dutch`` / ``danish`` / ``swedish`` /
-            ``norwegian``.
+            ``norwegian``, and from 21.1 ``finnish`` / ``hindi`` /
+            ``indonesian`` / ``malay`` / ``polish`` / ``romanian`` /
+            ``turkish`` / ``vietnamese`` / ``tamil`` / ``thai``.  The 35 extended
+            languages (``arabic``, ``czech``, ``greek``, ``hebrew``, ``hungarian``,
+            ``ukrainian``, ``welsh``, ...; see ``_EXTENDED_LANGUAGES``) switch on
+            ``extended_language_support`` and ``settings_form='string'`` by themselves and
+            fail when the extended models (Extras package) are not installed.
         caption_preset: ``default`` (Subtitle Default) / ``teletext`` /
             ``netflix``. Netflix forces 16 chars-per-line if you don't
             override; default is 42.
@@ -210,8 +282,6 @@ def cutmaster_create_subtitles_from_audio(
     lang_key = language.strip().lower()
     preset_key = caption_preset.strip().lower()
     break_key = line_break.strip().lower()
-    if lang_key not in _LANGUAGES:
-        raise ValueError(f"Invalid language '{language}'. Allowed: {sorted(_LANGUAGES)}.")
     if preset_key not in _PRESETS:
         raise ValueError(f"Invalid caption_preset '{caption_preset}'. Allowed: {sorted(_PRESETS)}.")
     if break_key not in _LINE_BREAKS:
@@ -223,7 +293,18 @@ def cutmaster_create_subtitles_from_audio(
     if wait_seconds < 0:
         raise ValueError("wait_seconds must be 0 or more.")
 
+    if lang_key not in _ALL_LANGUAGES:
+        raise ValueError(f"Invalid language '{language}'. Allowed: {sorted(_ALL_LANGUAGES)}.")
     resolve, project, _ = _boilerplate()
+    if getattr(resolve, _ALL_LANGUAGES[lang_key], None) is None:
+        raise ResolveVersionTooOld(
+            f"language '{language}' needs Resolve >= 21.1 ({_ALL_LANGUAGES[lang_key]} is not "
+            f"exposed on this build). This build has: {_available_languages(resolve)}.",
+            floor="21.1",
+        )
+    if lang_key in _EXTENDED_LANGUAGES:
+        # extended languages need the string-key form with extendedLanguageSupport on
+        extended_language_support, settings_form = True, "string"
     with context.restoring_timeline(project, timeline or None) as tl:
         if tl is None:
             return "No current timeline."
@@ -338,6 +419,38 @@ def cutmaster_detect_scene_cuts(
             "items_after": items_after if complete else None,
             "cuts_added": (items_after - items_before) if complete else None,
             "snapshot": snap.get("path"),
+        },
+        indent=2,
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_timeline_ai_job_status(job: str) -> str:
+    """Read the status of the last subtitle or scene-cut job without starting one (21.1.1+).
+
+    Use it when ``cutmaster_create_subtitles_from_audio`` or ``cutmaster_detect_scene_cuts``
+    returned ``complete: false`` and the job kept running.  ``status`` is Resolve's own
+    dict untouched (``JobStatus``, ``CompletionPercentage``, ``Error`` ...); ``terminal``
+    is true once the job is Complete, Cancelled or Failed.
+
+    Args:
+        job: 'subtitles' or 'scene_cuts'.
+    """
+    if job not in ("subtitles", "scene_cuts"):
+        raise InvalidAddress("job must be 'subtitles' or 'scene_cuts'")
+    _, project, _ = _boilerplate()
+    rec = jobwait.poll_once(job, project=project)
+    if rec["state"] == "blocking-build":
+        raise ResolveVersionTooOld(f"needs Resolve >= 21.1.1: {rec.get('note')}", floor="21.1.1")
+    terminal = rec["state"] in ("complete", "failed", "cancelled")
+    return json.dumps(
+        {
+            "job": job,
+            "status": rec["raw"],
+            "state": rec["state"],
+            "terminal": terminal,
+            "error": rec.get("error"),
         },
         indent=2,
     )

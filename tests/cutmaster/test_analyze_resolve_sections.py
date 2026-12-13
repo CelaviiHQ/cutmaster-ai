@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests.cutmaster._audio_fixtures import write_silent_wav
 from tests.resolve_fakes import FakeClip, FakeItem, FakeProject, FakeTimeline
 
 from cutmaster_ai.cutmaster.core import pipeline, state
@@ -118,7 +118,7 @@ def analyze_env(tmp_path, monkeypatch):
         stubs.append(("ffmpeg", stack()))
         for arg in cmd:
             if str(arg).endswith(".wav"):
-                Path(arg).write_bytes(b"RIFF")
+                write_silent_wav(arg, 8.0)
         return SimpleNamespace(returncode=0, stderr="", stdout="")
 
     monkeypatch.setattr(tools, "run", ffmpeg_run)

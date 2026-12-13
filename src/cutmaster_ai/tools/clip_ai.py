@@ -30,9 +30,11 @@ Verified live on Resolve 21.0.0b.20 Studio. See ``api_verification.md``.
 import contextlib
 import json
 
-from .. import addressing, compat, context
+from .. import addressing, compat, context, resolve_gate
 from ..config import mcp
+from ..constants import MARKER_COLORS
 from ..errors import (
+    ConfirmationRequired,
     InvalidAddress,
     TimelineNotFound,
     WriteNotApplied,
@@ -40,8 +42,8 @@ from ..errors import (
     safe_resolve_call,
 )
 from ..readback import ai_result
-from ..resolve import _boilerplate, _require_studio
-from .media_pool import run_status_job
+from ..resolve import _boilerplate, _require_studio, api_constant, build_at_least
+from .media_pool import _resolve_bin, _resolve_clip, run_status_job
 
 _MAGIC_MASK_MODES: dict[str, str] = {
     "f": "F",
@@ -326,4 +328,367 @@ def cutmaster_stabilize(
     return json.dumps(
         {"stabilized": True, "item": item.GetName(), "timeline_item_id": item.GetUniqueId()},
         indent=2,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 (L2-P-016 to P-020, P-024): Resolve 21 AI operations on a clip or a bin
+# ---------------------------------------------------------------------------
+
+#: feature -> substrings of the Extras package names it needs (README 21.2.1; matched in
+#: lower case, the names Resolve prints differ in case from the ones it lists).
+_FEATURE_PACKAGES: dict[str, tuple[str, ...]] = {
+    "intellisearch_faster": ("intellisearch - faster",),
+    "intellisearch_better": ("intellisearch - better",),
+    "slate": ("slate id", "intellisearch - faster"),
+    "transcription": ("extended ai transcription",),
+    "speech": ("speech generator",),
+}
+
+
+def extras_packages(resolve) -> list[dict] | None:
+    """``Resolve.GetExtrasPackages()`` rows (21.2+), or None when this build cannot list them.
+
+    Each row is ``{name, description, status, progress, downloadSize, installedSize}``; ``status`` is
+    ``installed``, ``downloading``, ``installing`` or ``notInstalled``, ``progress`` 0.0 to 1.0.
+    """
+    if not api_has(resolve, "GetExtrasPackages"):
+        return None
+    return [dict(p) for p in resolve.GetExtrasPackages() or []]
+
+
+def explain_missing_extra(resolve, feature: str, reason: str | None = None) -> str:
+    """A failure message that names the Extras pack(s) ``feature`` needs and their status.
+
+    ``feature`` is one of ``intellisearch_faster``, ``intellisearch_better``, ``slate``,
+    ``transcription``, ``speech``.  Below Resolve 21.2 the packs cannot be listed.
+    """
+    lead = (reason or "Resolve returned a failure").rstrip(".")
+    wanted = _FEATURE_PACKAGES.get(feature, ())
+    packs = extras_packages(resolve)
+    if packs is None:
+        return f"{lead}. Resolve < 21.2 cannot list installed Extras packages; install the one this feature needs in Resolve."
+    hits = [p for p in packs if any(w in str(p.get("name", "")).lower() for w in wanted)]
+    if not hits:
+        return f"{lead}. No Extras package matching {list(wanted)} is listed."
+    listing = ", ".join(f"{p['name']} ({p['status']})" for p in hits)
+    return f"{lead}. Extras: {listing}."
+
+
+def _ai_scope(media_pool, scope: str, target: str):
+    """``(clip_or_bin, clips_in_scope)`` for ``scope`` ``clip`` or ``bin`` and an id, name or path."""
+    kind = (scope or "").strip().lower()
+    if not target or not str(target).strip():
+        raise InvalidAddress("target is required (a clip id or name, or a bin id or path)")
+    if kind == "clip":
+        clip = _resolve_clip(media_pool, "", target)
+        return clip, [clip]
+    if kind == "bin":
+        folder = _resolve_bin(media_pool, target, "", allow_root=True)
+        return folder, [c for _, c in addressing.walk_clips(folder)]
+    raise InvalidAddress(f"scope must be 'clip' or 'bin', got {scope!r}")
+
+
+def _category(clip) -> str:
+    return compat.get_clip_property(clip).get("Category") or ""
+
+
+def _classification(obj, clips, call: str, what: str) -> str:
+    before = {c.GetUniqueId(): _category(c) for c in clips}
+    result = ai_result(getattr(obj, call)())
+    if not result:
+        raise WriteNotApplied(
+            f"Resolve did not {what}: "
+            + (result.reason or "it returned False (a clip with no audio is refused)")
+        )
+    rows = [
+        {
+            "unique_id": c.GetUniqueId(),
+            "name": c.GetName(),
+            "before": before[c.GetUniqueId()],
+            "after": _category(c),
+        }
+        for c in clips
+    ]
+    return json.dumps({"clips": rows, "changed": sum(r["before"] != r["after"] for r in rows)})
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_classify_audio(target: str, scope: str = "clip") -> str:
+    """Classify audio of a clip or bin as Dialogue, Music, Effect ... (Resolve 21.0+, Studio).
+
+    ``PerformAudioClassification`` needs no Extras pack.  The clip ``Category`` property is read
+    before and after (``''`` to ``Dialogue``); a clip with no audio is refused by Resolve and is
+    left unchanged in a bin call.
+
+    Args:
+        target: Clip id or name, or bin id or path.
+        scope: ``clip`` or ``bin``.
+    """
+    _require_studio("PerformAudioClassification")
+    _, _, mp = _boilerplate()
+    obj, clips = _ai_scope(mp, scope, target)
+    return _classification(obj, clips, "PerformAudioClassification", "classify the audio")
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_clear_audio_classification(target: str, scope: str = "clip") -> str:
+    """Clear audio classification of a clip or bin (the ``Category`` becomes ``Uncategorized``).
+
+    Args:
+        target: Clip id or name, or bin id or path.
+        scope: ``clip`` or ``bin``.
+    """
+    _require_studio("ClearAudioClassification")
+    _, _, mp = _boilerplate()
+    obj, clips = _ai_scope(mp, scope, target)
+    return _classification(obj, clips, "ClearAudioClassification", "clear the classification")
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_analyze_intellisearch(
+    target: str, scope: str = "clip", identify_faces: bool = False, better_mode: bool = False
+) -> str:
+    """Run IntelliSearch analysis on a clip or bin (Resolve 21.0+, Studio, needs an Extras pack).
+
+    ``AnalyzeForIntellisearch(identifyFaces, isBetterMode)`` needs the pack "AI IntelliSearch -
+    Faster" (or "- Better" with ``better_mode``); a missing pack is an error naming the pack and
+    its status.  Not on the 21.1.1 non-blocking list: treated as blocking.  Nothing readable
+    changes on the clip, so the result is Resolve's answer only.
+
+    Args:
+        target: Clip id or name, or bin id or path.
+        scope: ``clip`` or ``bin``.
+        identify_faces: Identify faces.
+        better_mode: Use the "Better" model.
+    """
+    _require_studio("AnalyzeForIntellisearch")
+    resolve, _, mp = _boilerplate()
+    obj, clips = _ai_scope(mp, scope, target)
+    result = ai_result(obj.AnalyzeForIntellisearch(bool(identify_faces), bool(better_mode)))
+    if not result:
+        feature = "intellisearch_better" if better_mode else "intellisearch_faster"
+        raise WriteNotApplied(
+            explain_missing_extra(
+                resolve, feature, result.reason or "AnalyzeForIntellisearch returned False"
+            )
+        )
+    return json.dumps({"analyzed": len(clips), "better_mode": bool(better_mode)})
+
+
+def _slate_markers(clips, color: str) -> list[dict]:
+    rows = []
+    for clip in clips:
+        for frame, marker in sorted((clip.GetMarkers() or {}).items()):
+            if str(marker.get("color", "")).lower() == color.lower():
+                rows.append(
+                    {
+                        "unique_id": clip.GetUniqueId(),
+                        "name": clip.GetName(),
+                        "frame": frame,
+                        "duration": marker.get("duration"),
+                        "marker_name": marker.get("name"),
+                    }
+                )
+    return rows
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_analyze_slate(
+    target: str, scope: str = "clip", marker_color: str = "Blue", wait_seconds: float = 30.0
+) -> str:
+    """Find slates in a clip or bin and mark them (``AnalyzeForSlate``, 21.0+, Studio, Extras pack).
+
+    Needs "AI IntelliSearch - Faster" (a missing pack is an error naming it).  Resolve adds a
+    duration marker of ``marker_color`` over each slate; the text written on a slate is not read.
+    The job runs in the background on 21.1.1+: this polls ``GetAnalyzeForSlateStatus`` for up to
+    ``wait_seconds`` (``{done: false, status}`` when it runs out).  Sends the live ``MARKER_*``
+    constant (a plain colour name returns False on 21.2.1.7).  Returns the marker frames and
+    durations found.
+
+    Args:
+        target: Clip id or name, or bin id or path.
+        scope: ``clip`` or ``bin``.
+        marker_color: One of the 16 marker colours except none.
+        wait_seconds: Seconds to wait for completion (default 30; 0 returns right after the start).
+    """
+    color = (marker_color or "").strip().capitalize()
+    if color not in MARKER_COLORS:
+        raise InvalidAddress(f"marker_color must be one of {', '.join(sorted(MARKER_COLORS))}")
+    _require_studio("AnalyzeForSlate")
+    resolve, project, mp = _boilerplate()
+    obj, clips = _ai_scope(mp, scope, target)
+    constant = api_constant(resolve, f"MARKER_{color.upper()}")
+    record = run_status_job(
+        lambda: obj.AnalyzeForSlate(constant), "slate", project=project, wait_seconds=wait_seconds
+    )
+    state = record["state"]
+    if state == "not-started" and record["error"]:
+        raise WriteNotApplied(explain_missing_extra(resolve, "slate", str(record["error"])))
+    if state == "blocking-build" and not ai_result(record["start_return"]):
+        raise WriteNotApplied(
+            explain_missing_extra(
+                resolve,
+                "slate",
+                ai_result(record["start_return"]).reason or "AnalyzeForSlate returned False",
+            )
+        )
+    if state in ("failed", "cancelled"):
+        raise WriteNotApplied(f"slate analysis {state}: {record['error'] or record['status']}")
+    done = state in ("complete", "blocking-build")
+    return json.dumps(
+        {
+            "done": done,
+            "state": state,
+            "status": record["raw"],
+            "markers": _slate_markers(clips, color) if done else None,
+            "note": "markers only; the text on a slate is not read",
+        },
+        indent=2,
+        default=str,
+    )
+
+
+_DEBLUR_KEYS = frozenset(
+    {
+        "FileName",
+        "Format",
+        "Codec",
+        "EncodingProfile",
+        "Encoder",
+        "UseExtremeMode",
+        "UseMarkInMarkOut",
+        "RenderAtSourceRes",
+        "UseMoreGpuMemory",
+    }
+)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_remove_motion_blur(
+    target: str, scope: str = "clip", options: dict | None = None, confirm: bool = False
+) -> str:
+    """Render deblurred copies of a clip or bin (``RemoveMotionBlur``, 21.0+, Studio).
+
+    RENDERS NEW MEDIA and BLOCKS the scripting bridge until done (on 21.2.1.7 a 6 s 640x360 clip
+    did not return in 5 minutes and no file appeared), so ``confirm=true`` is required.  The
+    source stays.  Returns ``[{source_id, new_id, new_name}]``.  Only the mark in/out range is
+    processed by default (``cutmaster_set_clip_marks``).  ``options`` (``DeblurOptions``, sent
+    as given): ``FileName`` (default ``'%{Source Name} Deblur'``), ``Format``, ``Codec``,
+    ``EncodingProfile`` (H.264/H.265), ``Encoder`` (``Native``/``MainConcept``, H.265),
+    ``UseExtremeMode`` (True), ``UseMarkInMarkOut`` (True), ``RenderAtSourceRes`` (False),
+    ``UseMoreGpuMemory`` (False).
+
+    Args:
+        target: Clip id or name, or bin id or path.
+        scope: ``clip`` or ``bin``.
+        options: Deblur options object.
+        confirm: Required: this renders media and blocks Resolve.
+    """
+    if options is not None and (not isinstance(options, dict) or set(options) - _DEBLUR_KEYS):
+        raise InvalidAddress(f"options must be an object with keys from {sorted(_DEBLUR_KEYS)}")
+    if not confirm:
+        raise ConfirmationRequired(
+            "RemoveMotionBlur renders new media and blocks Resolve until it finishes",
+            remediation="Pass confirm=true.",
+        )
+    _require_studio("RemoveMotionBlur")
+    _, _, mp = _boilerplate()
+    obj, clips = _ai_scope(mp, scope, target)
+    with resolve_gate.long_resolve_op("remove_motion_blur"):
+        raw = (
+            obj.RemoveMotionBlur(options or {})
+            if scope.lower() == "clip"
+            else (obj.RemoveMotionBlur(options) if options else obj.RemoveMotionBlur())
+        )
+    result = ai_result(raw)
+    if not result:
+        raise WriteNotApplied(
+            f"Resolve did not remove motion blur: {result.reason or 'returned False; nothing was rendered'}"
+        )
+    pairs = [(clips[0], raw)] if scope.lower() == "clip" else [tuple(p) for p in raw]
+    return json.dumps(
+        [
+            {"source_id": src.GetUniqueId(), "new_id": new.GetUniqueId(), "new_name": new.GetName()}
+            for src, new in pairs
+        ]
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 (L2-P-020): find Magic Mask nodes before a render
+# ---------------------------------------------------------------------------
+
+
+def _mask_nodes(graph, where: str) -> list[dict]:
+    """Nodes of ``graph`` whose label or tool list mentions a Magic Mask."""
+    found = []
+    for index in range(1, int(graph.GetNumNodes() or 0) + 1):
+        label = graph.GetNodeLabel(index) or ""
+        tools = graph.GetToolsInNode(index) or []
+        text = " ".join([label, *map(str, tools)]).lower()
+        if "magic mask" in text or "magicmask" in text:
+            found.append({"graph": where, "node_index": index, "node_label": label, "tools": tools})
+    return found
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_find_magic_masks(timeline: str = "", allow_node_scan: bool = False) -> str:
+    """List timeline items whose color nodes hold a Magic Mask (read-only; run before a render).
+
+    An untracked Magic Mask can make a render fail with "Unable to load project".  Walks every
+    video clip's node graph and its color group's pre- and post-clip graphs (``GetNumNodes``,
+    ``GetNodeLabel``, ``GetToolsInNode``) and reports nodes whose label or tools mention Magic
+    Mask.  ``GetToolsInNode`` crashed Resolve 19.1.3 on some graphs, so below 21 it needs
+    ``allow_node_scan``.  Returns ``{items_scanned, masks: [{timeline_item_id, name, track, graph,
+    node_index, node_label, tools}], unreadable}``.
+
+    Args:
+        timeline: Timeline id or name ('' = the current timeline).
+        allow_node_scan: Allow the node scan on Resolve below 21.0.
+    """
+    _, project, _ = _boilerplate()
+    if build_at_least("21.0") is False and not allow_node_scan:
+        raise InvalidAddress(
+            "GetToolsInNode crashed Resolve 19.1.3 on some graphs; pass allow_node_scan=true to scan anyway"
+        )
+    tl = (
+        addressing.resolve_timeline(project, timeline) if timeline else project.GetCurrentTimeline()
+    )
+    if not tl:
+        raise TimelineNotFound("No current timeline.")
+    masks, scanned, unreadable, seen_groups = [], 0, 0, set()
+    for track in range(1, int(tl.GetTrackCount("video") or 0) + 1):
+        items = tl.GetItemListInTrack("video", track) or []
+        for item, kind in zip(items, addressing.classify_items(items, "video"), strict=True):
+            if kind != "clip":
+                continue
+            scanned += 1
+            where = {"timeline_item_id": item.GetUniqueId(), "name": item.GetName(), "track": track}
+            graphs = [("clip", item.GetNodeGraph() if api_has(item, "GetNodeGraph") else None)]
+            group = item.GetColorGroup() if api_has(item, "GetColorGroup") else None
+            if group and group.GetName() not in seen_groups:
+                seen_groups.add(group.GetName())
+                graphs += [
+                    ("group_pre", group.GetPreClipNodeGraph()),
+                    ("group_post", group.GetPostClipNodeGraph()),
+                ]
+            for label, graph in graphs:
+                if graph is None:
+                    unreadable += 1
+                    continue
+                masks += [dict(where, **m) for m in _mask_nodes(graph, label)]
+    return json.dumps(
+        {
+            "timeline": tl.GetName(),
+            "items_scanned": scanned,
+            "masks": masks,
+            "unreadable": unreadable,
+        }
     )

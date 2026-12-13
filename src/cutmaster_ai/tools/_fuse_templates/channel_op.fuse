@@ -1,0 +1,67 @@
+--[[
+Channel operation tool: combines the foreground into the background with Image:ChannelOpOf.
+CutMaster AI template id: channel_op. Behaviour ported from davinci-resolve-mcp v5.14.48 (MIT; Copyright (c) 2025-2026 DaVinci Resolve MCP Contributors and Bradford Operations LLC).
+]]
+
+FuRegisterClass("{{CLASS_ID}}", CT_Tool, {
+    REGS_Category = "{{CATEGORY}}",
+    REGS_OpIconString = "{{CLASS_ID}}",
+    REGS_OpDescription = "{{DESCRIPTION}}",
+    REGS_Name = "{{NAME}}",
+})
+
+function Create()
+    InOperation = self:AddInput("Operation", "Operation", {
+        LINKID_DataType = "Number",
+        INPID_InputControl = "ComboControl",
+        INP_Integer = true,
+        INP_Default = {{OPERATION_INDEX}},
+        { CCS_AddString = "Copy" },
+        { CCS_AddString = "Add" },
+        { CCS_AddString = "Subtract" },
+        { CCS_AddString = "Multiply" },
+        { CCS_AddString = "Divide" },
+        { CCS_AddString = "Max" },
+        { CCS_AddString = "Min" },
+        { CCS_AddString = "Invert" },
+        { CCS_AddString = "Difference" },
+        { CCS_AddString = "SignedAdd" },
+        { CCS_AddString = "Threshold" },
+    })
+
+    InBackground = self:AddInput("Background", "Background", {
+        LINKID_DataType = "Image",
+        LINK_Main = 1,
+    })
+
+    InForeground = self:AddInput("Foreground", "Foreground", {
+        LINKID_DataType = "Image",
+        LINK_Main = 2,
+        INP_Required = false,
+    })
+
+    OutImage = self:AddOutput("Output", "Output", {
+        LINKID_DataType = "Image",
+        LINK_Main = 1,
+    })
+end
+
+local op_table = {
+    [0] = "Copy", "Add", "Subtract", "Multiply", "Divide",
+    "Max", "Min", "Invert", "Difference", "SignedAdd", "Threshold",
+}
+
+function Process(req)
+    local bg = InBackground:GetValue(req)
+    local fg = InForeground:GetValue(req)
+    if fg == nil then
+        fg = bg
+    end
+    local op = op_table[InOperation:GetValue(req).Value]
+
+    local out = bg:ChannelOpOf(op, fg, {
+        R = "Fg.R", G = "Fg.G", B = "Fg.B", A = "Fg.A",
+    })
+
+    OutImage:Set(req, out)
+end

@@ -36,6 +36,9 @@ from ..errors import (
 )
 from ..resolve import _boilerplate, known_build_string
 from ..safety.destructive import register_destructive
+from ..utils.paths import confine_output_path
+from .gallery import locate_stills
+from .lut_files import parse_lut
 from .lut_registry import master_lut_dir, require_lut_applied, set_lut_staged
 
 _CLIP_LEVEL_NOTE = (
@@ -70,6 +73,10 @@ register_destructive(
     confirm=True,
     trap="TimelineItem.CopyGrades",
 )
+# These make their own backup version first, so no project snapshot is asked for.
+register_destructive("apply_auto_color", rating="medium")
+register_destructive("apply_arri_cdl_lut", rating="medium")
+register_destructive("clear_auto_color", rating="medium")
 
 
 # ---------------------------------------------------------------------------
@@ -1011,12 +1018,14 @@ def grab_still_checked(project) -> dict:
     grew = before is not None and after is not None and after == before + 1
     if not still and not grew:
         raise WriteNotApplied("GrabStill produced no still.")
+    # A still is sorted in by clip position, not appended: find it by a momentary label.
+    index = locate_stills(album, [still])[0] if still and grew else None
     name = gallery.GetAlbumName(album) if album and api_has(gallery, "GetAlbumName") else None
     return {
         "album": name,
         "stills_before": before,
         "stills_after": after,
-        "new_still_index": (after - 1) if grew else None,
+        "new_still_index": index,
         "verified": grew,
     }
 
@@ -1028,7 +1037,7 @@ def cutmaster_grab_still() -> str:
 
     Every grab adds a still to the current album; remove it with ``cutmaster_delete_stills``.
     Refused while the playhead is moving. Returns the album name, the still counts before
-    and after and the new still's index (a still has no id; the index is its address).
+    and after and the new still's 1-based index (a still has no id; the index is its address).
     Measured on 21.2.1.7: the grab works from any page and itself switches Resolve to the
     Color page, so the starting page is put back.
     """
@@ -1405,6 +1414,587 @@ def cutmaster_reset_clip_grade(
             "snapshot": snap.get("path"),
             **outcome,
             "notes": [note] if note else [],
+        },
+        indent=2,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 · node colours, cache state, auto color, LUT export, ARRI CDL
+# ---------------------------------------------------------------------------
+
+#: The sixteen node colours of the 21.2.1 stub (the same names as clip colours); "" clears.
+NODE_COLORS = (
+    "Orange",
+    "Apricot",
+    "Yellow",
+    "Lime",
+    "Olive",
+    "Green",
+    "Teal",
+    "Navy",
+    "Blue",
+    "Purple",
+    "Violet",
+    "Pink",
+    "Tan",
+    "Beige",
+    "Brown",
+    "Chocolate",
+)
+#: Measured 21.2.1.7: both cache getters return ints and both setters want ints (the stub says
+#: bool and string, and Resolve refuses those).  The Fusion cache uses the ``CACHE_*`` values.
+_FUSION_CACHE_VALUES = {"auto": -1, "enabled": 1, "disabled": 0}
+_FUSION_CACHE_NAMES = {v: k for k, v in _FUSION_CACHE_VALUES.items()}
+_LUT_EXPORTS = {
+    "17": "EXPORT_LUT_17PTCUBE",
+    "33": "EXPORT_LUT_33PTCUBE",
+    "65": "EXPORT_LUT_65PTCUBE",
+    "vlut": "EXPORT_LUT_PANASONICVLUT",
+}
+
+
+def _node_color_name(color) -> str:
+    text = str(color).strip()
+    if not text:
+        return ""
+    for name in NODE_COLORS:
+        if name.lower() == text.lower():
+            return name
+    raise InvalidAddress(
+        f"unknown node colour {color!r}; use one of {', '.join(NODE_COLORS)} or ''"
+    )
+
+
+def _graph_for(
+    project,
+    track_type,
+    track_index,
+    item_index,
+    timeline_item_id,
+    layer_index,
+    timeline_graph,
+    group_name="",
+    graph_type="pre",
+):
+    """``(graph, notes)``: a colour group's pre or post graph when named, else ``_graph_target``."""
+    if group_name:
+        if graph_type not in ("pre", "post"):
+            raise InvalidAddress("graph_type must be 'pre' or 'post'")
+        group = _find_group(project, group_name)
+        return _fetch_graph(project, None, f"group_{graph_type}", 1, group), []
+    graph, _, notes = _graph_target(
+        project, track_type, track_index, item_index, timeline_item_id, layer_index, timeline_graph
+    )
+    return graph, notes
+
+
+def _has_method(obj, name: str) -> None:
+    """Raise an unsupported error when ``obj`` lacks ``name`` (for methods with no version floor)."""
+    if not api_has(obj, name):
+        raise _unsupported(f"{name}() is not available on this Resolve build ({_build()}).")
+
+
+def _backup_version(item, label: str) -> str:
+    """``AddVersion("<label> <time>", 0)`` read back; raises when the new version is not active."""
+    name = f"{label} {datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    made = item.AddVersion(name, 0)
+    if _version_name(item) != name:
+        raise WriteNotApplied(f"AddVersion returned {made!r} but the backup version is not active.")
+    return name
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_node_color(
+    node_index: int,
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    layer_index: int = 1,
+    timeline_graph: bool = False,
+    timeline_item_id: str = "",
+    group_name: str = "",
+    graph_type: str = "pre",
+) -> str:
+    """Get a node's colour tag (Resolve 21.1.2+); '' when none. Targets a clip, the timeline or a group graph.
+
+    Args:
+        item_index: 1-based item position on the track; ignored with timeline_item_id.
+        node_index: 1-based node index.
+        group_name: Read a color group's graph instead; graph_type is 'pre' or 'post'.
+    """
+    _, project, _ = _boilerplate()
+    graph, notes = _graph_for(
+        project,
+        track_type,
+        track_index,
+        item_index,
+        timeline_item_id,
+        layer_index,
+        timeline_graph,
+        group_name,
+        graph_type,
+    )
+    _requires_method(graph, "GetNodeColor", "21.1.2", build=_build())
+    _check_node(graph, node_index)
+    color = graph.GetNodeColor(node_index) or ""
+    return json.dumps({"node_index": node_index, "color": color, "notes": notes}, indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_set_node_color(
+    node_index: int,
+    color: str,
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    layer_index: int = 1,
+    timeline_graph: bool = False,
+    timeline_item_id: str = "",
+    group_name: str = "",
+    graph_type: str = "pre",
+) -> str:
+    """Set a node's colour tag (Resolve 21.1.2+) and read it back; '' clears it.
+
+    Args:
+        item_index: 1-based item position on the track; ignored with timeline_item_id.
+        node_index: 1-based node index.
+        color: One of Orange, Apricot, Yellow, Lime, Olive, Green, Teal, Navy, Blue, Purple, Violet, Pink, Tan, Beige, Brown, Chocolate, or ''.
+        group_name: Target a color group's graph instead; graph_type is 'pre' or 'post'.
+    """
+    name = _node_color_name(color)
+    _, project, _ = _boilerplate()
+    graph, notes = _graph_for(
+        project,
+        track_type,
+        track_index,
+        item_index,
+        timeline_item_id,
+        layer_index,
+        timeline_graph,
+        group_name,
+        graph_type,
+    )
+    _requires_method(graph, "SetNodeColor", "21.1.2", build=_build())
+    _check_node(graph, node_index)
+    ok = graph.SetNodeColor(node_index, name)
+    read = graph.GetNodeColor(node_index) or ""
+    if read != name:
+        raise WriteNotApplied(
+            f"SetNodeColor returned {ok!r} but node {node_index} reads back {read!r}, not {name!r}"
+        )
+    return json.dumps(
+        {"requested": name, "readback": read, "verified": True, "notes": notes}, indent=2
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_reset_node_colors(
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    layer_index: int = 1,
+    timeline_item_id: str = "",
+) -> str:
+    """Clear every node colour tag on a clip's active version (Resolve 20.2+), colours read before and after.
+
+    Args:
+        item_index: 1-based item position on the track; ignored with timeline_item_id.
+    """
+    _, project, _ = _boilerplate()
+    _, item, note = pick_gradeable_item(
+        project, track_type, track_index, item_index, timeline_item_id
+    )
+    _requires_method(item, "ResetAllNodeColors", "20.2", build=_build())
+
+    def colours():
+        graph = resolve_graph(project, item, False, layer_index)
+        if not api_has(graph, "GetNodeColor"):
+            return None
+        return [graph.GetNodeColor(i) or "" for i in range(1, _node_count(graph) + 1)]
+
+    before = colours()
+    ok = item.ResetAllNodeColors()
+    after = colours()
+    if after is not None and any(after):
+        raise WriteNotApplied(f"ResetAllNodeColors returned {ok!r} but colours remain: {after}")
+    if not ok and after is None:
+        raise WriteNotApplied("Resolve refused ResetAllNodeColors.")
+    cleared = (
+        [i for i, c in enumerate(before, 1) if c]
+        if before is not None and after is not None
+        else []
+    )
+    return json.dumps(
+        {
+            "item": _unique_id(item),
+            "colors_before": before,
+            "colors_after": after,
+            "cleared": cleared,
+            "verified": after is not None,
+            "notes": [note] if note else [],
+        },
+        indent=2,
+    )
+
+
+# --- item output cache (L4-P-009, P-010; ruling 18) -----------------------------------------
+
+
+def _cache_state(item) -> dict:
+    color = (
+        item.GetIsColorOutputCacheEnabled()
+        if api_has(item, "GetIsColorOutputCacheEnabled")
+        else None
+    )
+    fusion = (
+        item.GetIsFusionOutputCacheEnabled()
+        if api_has(item, "GetIsFusionOutputCacheEnabled")
+        else None
+    )
+    return {
+        "color_output_cache": None if color is None else bool(color),
+        "fusion_output_cache": _FUSION_CACHE_NAMES.get(fusion, fusion),
+    }
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_item_cache_state(
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    timeline_item_id: str = "",
+) -> str:
+    """Get a timeline item's colour output cache (bool) and Fusion output cache ('auto', 'enabled' or 'disabled').
+
+    Args:
+        item_index: 1-based item position on the track; ignored with timeline_item_id.
+    """
+    _, project, _ = _boilerplate()
+    _, item = get_item(project, track_type, track_index, item_index, timeline_item_id)
+    return json.dumps({"item": _unique_id(item), **_cache_state(item)}, indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_set_item_cache_state(
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    timeline_item_id: str = "",
+    color_output_cache: bool | None = None,
+    fusion_output_cache: str = "",
+) -> str:
+    """Set a timeline item's colour and/or Fusion output cache and read each back.
+
+    Args:
+        item_index: 1-based item position on the track; ignored with timeline_item_id.
+        color_output_cache: True or False; omit to leave it.
+        fusion_output_cache: 'auto', 'enabled' or 'disabled'; empty to leave it.
+    """
+    fusion = str(fusion_output_cache).strip().lower()
+    if color_output_cache is None and not fusion:
+        raise InvalidAddress("give color_output_cache and/or fusion_output_cache")
+    if fusion and fusion not in _FUSION_CACHE_VALUES:
+        raise InvalidAddress(
+            f"fusion_output_cache must be one of {', '.join(_FUSION_CACHE_VALUES)}"
+        )
+    _, project, _ = _boilerplate()
+    _, item = get_item(project, track_type, track_index, item_index, timeline_item_id)
+    before = _cache_state(item)
+    problems = []
+    if color_output_cache is not None:
+        _has_method(item, "SetColorOutputCache")
+        ok = item.SetColorOutputCache(1 if color_output_cache else 0)
+        read = _cache_state(item)["color_output_cache"]
+        if read != bool(color_output_cache):
+            problems.append(f"SetColorOutputCache returned {ok!r}, item reads back {read!r}")
+    if fusion:
+        _has_method(item, "SetFusionOutputCache")
+        ok = item.SetFusionOutputCache(_FUSION_CACHE_VALUES[fusion])
+        read = _cache_state(item)["fusion_output_cache"]
+        if read != fusion:
+            problems.append(f"SetFusionOutputCache returned {ok!r}, item reads back {read!r}")
+    after = _cache_state(item)
+    if problems:
+        raise WriteNotApplied("; ".join(problems))
+    return json.dumps(
+        {"item": _unique_id(item), "before": before, "after": after, "verified": True}, indent=2
+    )
+
+
+# --- auto color (21.2) ----------------------------------------------------------------------
+
+
+def _auto_color_state(item) -> str:
+    """'enabled', 'disabled' or 'none' from ``GetAutoColorEnabled`` (True, False, None)."""
+    value = item.GetAutoColorEnabled()
+    return "none" if value is None else ("enabled" if value else "disabled")
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_apply_auto_color(
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    timeline_item_id: str = "",
+    layer_index: int = 1,
+) -> str:
+    """Analyse a clip and replace its grade with the automatic balance (Resolve 21.2+).
+
+    DESTRUCTIVE. It grades the frame under the playhead, or the clip's first frame when the
+    playhead is elsewhere, and replaces a previous auto color. A backup version
+    ``pre-autocolor <time>`` is made first (reload it with ``cutmaster_load_version``).
+    Works from any page (measured on 21.2.1.7). Returns the node records before and after.
+
+    Args:
+        item_index: 1-based item position on the track; ignored with timeline_item_id.
+    """
+    resolve, project, _ = _boilerplate()
+    tl, item, note = pick_gradeable_item(
+        project, track_type, track_index, item_index, timeline_item_id
+    )
+    _requires_method(item, "ApplyAutoColor", "21.2", build=_build())
+    context.playback_guard(tl)
+    backup = _backup_version(item, "pre-autocolor")
+    before = read_graph_nodes(resolve_graph(project, item, False, layer_index), resolve, project)
+    ok = item.ApplyAutoColor()
+    state = _auto_color_state(item)
+    after = read_graph_nodes(resolve_graph(project, item, False, layer_index), resolve, project)
+    if not ok or state != "enabled":
+        raise WriteNotApplied(
+            f"ApplyAutoColor returned {ok!r} and auto color reads {state!r}; "
+            f"the backup version {backup!r} holds the earlier grade."
+        )
+    return json.dumps(
+        {
+            "item": _unique_id(item),
+            "auto_color": state,
+            "backup_version": backup,
+            "nodes_before": before,
+            "nodes_after": after,
+            "notes": [note] if note else [],
+        },
+        indent=2,
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_auto_color(
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    timeline_item_id: str = "",
+) -> str:
+    """Whether a clip's auto color is 'enabled', 'disabled' or 'none' (Resolve 21.2+).
+
+    Args:
+        item_index: 1-based item position on the track; ignored with timeline_item_id.
+    """
+    _, project, _ = _boilerplate()
+    _, item = get_item(project, track_type, track_index, item_index, timeline_item_id)
+    _requires_method(item, "GetAutoColorEnabled", "21.2", build=_build())
+    return json.dumps({"item": _unique_id(item), "auto_color": _auto_color_state(item)}, indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_set_auto_color_enabled(
+    enabled: bool,
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    timeline_item_id: str = "",
+) -> str:
+    """Turn the grade a previous auto color produced on or off (Resolve 21.2+) and read it back.
+
+    Args:
+        item_index: 1-based item position on the track; ignored with timeline_item_id.
+    """
+    _, project, _ = _boilerplate()
+    _, item = get_item(project, track_type, track_index, item_index, timeline_item_id)
+    _requires_method(item, "SetAutoColorEnabled", "21.2", build=_build())
+    if _auto_color_state(item) == "none":
+        raise InvalidAddress("The clip has no auto color; run cutmaster_apply_auto_color first.")
+    ok = item.SetAutoColorEnabled(bool(enabled))
+    state = _auto_color_state(item)
+    want = "enabled" if enabled else "disabled"
+    if state != want:
+        raise WriteNotApplied(f"SetAutoColorEnabled returned {ok!r} but auto color reads {state!r}")
+    return json.dumps(
+        {"item": _unique_id(item), "requested": want, "readback": state, "verified": True},
+        indent=2,
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_clear_auto_color(
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    timeline_item_id: str = "",
+) -> str:
+    """Discard a clip's auto color grade (Resolve 21.2+); it must then read 'none'.
+
+    Args:
+        item_index: 1-based item position on the track; ignored with timeline_item_id.
+    """
+    _, project, _ = _boilerplate()
+    _, item = get_item(project, track_type, track_index, item_index, timeline_item_id)
+    _requires_method(item, "ClearAutoColor", "21.2", build=_build())
+    before = _auto_color_state(item)
+    ok = item.ClearAutoColor()
+    state = _auto_color_state(item)
+    if state != "none":
+        raise WriteNotApplied(f"ClearAutoColor returned {ok!r} but auto color reads {state!r}")
+    return json.dumps(
+        {"item": _unique_id(item), "before": before, "auto_color": state, "verified": True},
+        indent=2,
+    )
+
+
+# --- ARRI CDL and LUT -----------------------------------------------------------------------
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_apply_arri_cdl_lut(
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    timeline_item_id: str = "",
+    layer_index: int = 1,
+    preserve_previous_version: bool = True,
+) -> str:
+    """Apply the clip's ARRI CDL and LUT (Graph.ApplyArriCdlLut) and report what changed.
+
+    DESTRUCTIVE: the call rewrites the node graph. A backup version ``pre-arri <time>`` is
+    made first. Works from any page; on a clip with no ARRI metadata Resolve answers True and
+    changes nothing (measured 21.2.1.7). Node count, labels and LUTs are compared on graphs fetched before and after.
+
+    Args:
+        item_index: 1-based item position on the track; ignored with timeline_item_id.
+    """
+    resolve, project, _ = _boilerplate()
+    tl, item, note = pick_gradeable_item(
+        project, track_type, track_index, item_index, timeline_item_id
+    )
+    context.playback_guard(tl)
+    graph = resolve_graph(project, item, False, layer_index)
+    _has_method(graph, "ApplyArriCdlLut")
+    before = graph_fingerprint(graph)
+    backup = _backup_version(item, "pre-arri") if preserve_previous_version else None
+    if backup:
+        graph = resolve_graph(project, item, False, layer_index)
+    ok = graph.ApplyArriCdlLut()
+    del graph  # the call rewrites the graph; read the result through a fresh one
+    after = graph_fingerprint(resolve_graph(project, item, False, layer_index))
+    changed = after != before
+    if not ok:
+        raise WriteNotApplied(
+            "Resolve returned False for ApplyArriCdlLut (the clip may carry no ARRI CDL)."
+        )
+    return json.dumps(
+        {
+            "item": _unique_id(item),
+            "applied": True,
+            "changed": changed,
+            "backup_version": backup,
+            "before": before,
+            "after": after,
+            "notes": ([note] if note else [])
+            + (
+                []
+                if changed
+                else ["Resolve returned True but the node count, labels and LUTs are unchanged"]
+            ),
+        },
+        indent=2,
+    )
+
+
+# --- LUT export -----------------------------------------------------------------------------
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_export_lut(
+    output_path: str,
+    lut_type: str = "33",
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    timeline_item_id: str = "",
+) -> str:
+    """Bake a clip's grade to a LUT file (TimelineItem.ExportLUT) and check the file.
+
+    Runs on the Color page and puts the page back. Refuses to overwrite an existing file. The
+    file is checked for size, not for look: see ``notes``.
+
+    Args:
+        item_index: 1-based item position on the track; ignored with timeline_item_id.
+        output_path: File to write; Resolve adds ``.cube``, and writes a VLUT as ``.vlt``.
+        lut_type: '17', '33' or '65' point cube, or 'vlut' (Panasonic VLUT).
+    """
+    if not output_path or not str(output_path).strip():
+        raise InvalidAddress("output_path must not be empty")
+    kind = str(lut_type).strip().lower().replace("pt", "").replace("cube", "").strip("-_ ")
+    if kind not in _LUT_EXPORTS:
+        raise InvalidAddress("lut_type must be 17, 33, 65 or vlut")
+    resolve, project, _ = _boilerplate()
+    tl, item, note = pick_gradeable_item(
+        project, track_type, track_index, item_index, timeline_item_id
+    )
+    _has_method(item, "ExportLUT")
+    const = _LUT_EXPORTS[kind]
+    value = api_constant(resolve, const, project)
+    if value is None:
+        raise _unsupported(f"Resolve constant {const} is not available on this build.")
+    target = confine_output_path(output_path)
+    # Measured 21.2.1.7: Resolve appends ".cube" to a name without it and writes a Panasonic
+    # VLUT as "<stem>.vlt", whatever extension was asked for.
+    if kind == "vlut":
+        written = os.path.splitext(target)[0] + ".vlt"
+    else:
+        written = target if target.lower().endswith(".cube") else target + ".cube"
+    if os.path.exists(written):
+        raise InvalidAddress(f"{written} already exists; give a new file name.")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    context.playback_guard(tl)
+    with context.restoring_page(resolve, "color", timeline=tl):
+        ok = item.ExportLUT(value, target)
+    if not os.path.isfile(written) or os.path.getsize(written) == 0:
+        raise WriteNotApplied(f"ExportLUT returned {ok!r} and wrote no file at {written}.")
+    summary = None
+    if kind != "vlut":
+        summary = parse_lut(written, samples=0)
+        if summary.get("size") != int(kind):
+            raise WriteNotApplied(
+                f"The exported cube has size {summary.get('size')}, expected {kind} points: {written}"
+            )
+    notes = [note] if note else []
+    if summary and summary["zero_rows"] > summary["entries"] // 2:
+        notes.append(
+            f"{summary['zero_rows']} of {summary['entries']} rows are exactly 0 0 0: this does "
+            "not look like a baked grade. Resolve 21.2.1.7 wrote 17-point data into a 33-point "
+            "file here; check the LUT against a rendered frame before using it."
+        )
+    return json.dumps(
+        {
+            "item": _unique_id(item),
+            "path": written,
+            "lut_type": const,
+            "bytes": os.path.getsize(written),
+            "lut": summary,
+            "verified": not any("baked grade" in n for n in notes),
+            "notes": notes,
         },
         indent=2,
     )

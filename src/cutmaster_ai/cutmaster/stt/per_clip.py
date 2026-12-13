@@ -69,6 +69,9 @@ class ClipAudioSpec:
     # [(source_path, in_s, out_s), ...] — one entry per contiguous file range.
     segments: list[tuple[str, float, float]] = field(default_factory=list)
     wav_path: str = ""  # filled by extract_per_clip_audio
+    # Source seconds consumed per timeline second (a retimed item). ``segments`` already
+    # spans ``duration_s * speed`` of source; extraction stretches it back to ``duration_s``.
+    speed: float = 1.0
 
     @property
     def cache_key(self) -> str:
@@ -110,6 +113,7 @@ def build_clip_audio_specs(tl, track_index: int | None = None, project=None) -> 
     compounds, broken links) are skipped with a warning so the pipeline
     can surface which takes need attention.
     """
+    from ..media.ffmpeg_audio import apply_item_speed
     from ..media.frame_math import _timeline_fps, _timeline_start_frame
     from ..media.source_resolver import resolve_item_to_segments
     from ..resolve_ops.track_picker import pick_audio_tracks
@@ -143,6 +147,17 @@ def build_clip_audio_specs(tl, track_index: int | None = None, project=None) -> 
             )
             continue
 
+        # A retimed item plays ``speed`` source seconds per timeline second.
+        segments, speed, skip_reason = apply_item_speed(item, mp_item, segments)
+        if not segments:
+            log.warning(
+                "Audio item %d ('%s') skipped: %s",
+                idx,
+                mp_item.GetName() or "?",
+                skip_reason,
+            )
+            continue
+
         duration_frames = item.GetDuration()
         timeline_offset_frame = item.GetStart() - tl_start
         seg_tuples = [(str(s.path), s.in_s, s.out_s) for s in segments]
@@ -165,6 +180,7 @@ def build_clip_audio_specs(tl, track_index: int | None = None, project=None) -> 
                 timeline_offset_s=timeline_offset_frame / fps,
                 duration_s=duration_frames / fps,
                 segments=seg_tuples,
+                speed=speed,
             )
         )
 
@@ -181,34 +197,20 @@ def _require_ffmpeg() -> None:
 
 
 def _extract_wav(
-    seg_path: str, in_s: float, out_s: float, wav: Path, sample_rate: int, channels: int
+    seg_path: str,
+    in_s: float,
+    out_s: float,
+    wav: Path,
+    sample_rate: int,
+    channels: int,
+    speed: float = 1.0,
 ) -> None:
     """One ffmpeg range-extract to a mono WAV. Raises ``RuntimeError`` on failure or timeout."""
-    r = tools.run(
-        tools.ffmpeg(
-            "-y",
-            "-loglevel",
-            "error",
-            "-ss",
-            f"{in_s:.3f}",
-            "-to",
-            f"{out_s:.3f}",
-            "-i",
-            seg_path,
-            "-vn",
-            "-ac",
-            str(channels),
-            "-ar",
-            str(sample_rate),
-            str(wav),
-        ),
-        tools.SEGMENT_TIMEOUT_S,
-        f"ffmpeg per-clip extract on {Path(seg_path).name}",
+    from ..media.ffmpeg_audio import extract_range_wav  # lazy
+
+    extract_range_wav(
+        seg_path, in_s, out_s, wav, sample_rate, channels, speed, what="ffmpeg per-clip extract"
     )
-    if r.returncode != 0:
-        raise RuntimeError(
-            f"ffmpeg per-clip extract failed on {Path(seg_path).name}: {r.stderr.strip()}"
-        )
 
 
 def extract_per_clip_audio(
@@ -250,8 +252,8 @@ def extract_per_clip_audio(
             seg_path, in_s, out_s = segments[0]
             # Single-segment fast path.
             if out_s is None:
-                out_s = in_s + spec.duration_s
-            _extract_wav(seg_path, in_s, out_s, wav, sample_rate, channels)
+                out_s = in_s + spec.duration_s * spec.speed
+            _extract_wav(seg_path, in_s, out_s, wav, sample_rate, channels, spec.speed)
         else:
             # Multi-segment: extract each to a temp wav then concat.
             with tempfile.TemporaryDirectory() as tmp:

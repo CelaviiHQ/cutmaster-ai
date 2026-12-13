@@ -12,8 +12,9 @@ Notes shared by every tool here:
   normalised ``state`` comes from ``CompletionPercentage`` and ``Error`` only.
 
 Portions (``_match_by_label_or_id`` and the format/codec id normalisation) are
-ported from upstream ``src/utils/render_ids.py``, MIT licence, Copyright (c)
-samuelgursky and contributors.
+ported from upstream ``src/utils/render_ids.py``, and ``RenderWatch`` from
+``src/utils/render_progress.py``, MIT licence, Copyright (c) samuelgursky and
+contributors.
 """
 
 from __future__ import annotations
@@ -35,11 +36,17 @@ from ..errors import (
     ResolveError,
     TimelineNotFound,
     WriteNotApplied,
+    _requires_method,
     api_has,
     safe_resolve_call,
 )
 from ..resolve import _boilerplate, _ser, build_at_least, resolve_safe_dir_ex
+from ..safety.destructive import register_destructive
 from ..utils import paths as _paths
+from ..utils import proc as _proc
+
+register_destructive("cutmaster_delete_render_preset", rating="medium")
+register_destructive("cutmaster_update_render_preset", rating="medium")
 
 # ---------------------------------------------------------------------------
 # Job helpers
@@ -970,14 +977,15 @@ def cutmaster_save_render_preset(name: str) -> str:
     Args:
         name: Name for the new preset.
     """
-    _, project, _ = _boilerplate()
+    resolve, project, _ = _boilerplate()
     if name in (project.GetRenderPresetList() or []):
         raise ResolveError(
             f"a render preset named {name!r} already exists; choose another name.",
             code="PRESET_EXISTS",
             category="refused",
         )
-    saved = project.SaveAsNewRenderPreset(name)
+    with restoring_page(resolve):  # SaveAsNewRenderPreset switches to Deliver (21.2.1.7)
+        saved = project.SaveAsNewRenderPreset(name)
     if name not in (project.GetRenderPresetList() or []):
         raise WriteNotApplied(
             f"SaveAsNewRenderPreset({name!r}) returned {saved!r} but the name is not in the "
@@ -1279,3 +1287,706 @@ def cutmaster_get_render_job_status(job_id: str) -> str:
     if not status or not isinstance(status, dict):
         raise AddressNotFound(f"No status for render job {job_id!r}.", unresolved=[job_id])
     return json.dumps({**_ser(status), "state": _job_state(status)}, indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 (parity): render mode, presets, quick export, audio formats
+# ---------------------------------------------------------------------------
+
+_RENDER_MODES = {0: "Individual clips", 1: "Single clip"}
+_RENDER_MODE_ALIASES = {"individual": 0, "individual clips": 0, "single": 1, "single clip": 1}
+
+
+def _render_mode_number(mode: Any) -> int:
+    if isinstance(mode, bool):
+        raise InvalidAddress("mode must be 'individual', 'single', 0 or 1.")
+    if isinstance(mode, int) and mode in _RENDER_MODES:
+        return mode
+    if isinstance(mode, str):
+        text = mode.strip().lower()
+        if text in _RENDER_MODE_ALIASES:
+            return _RENDER_MODE_ALIASES[text]
+        if text in ("0", "1"):
+            return int(text)
+    raise InvalidAddress(
+        f"unknown render mode {mode!r}: use 'individual' (0, one file per clip) or 'single' "
+        "(1, one file for the timeline)."
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_render_mode() -> str:
+    """Get the render mode: ``{mode, name}`` (0 Individual clips, 1 Single clip).
+
+    The getter switches Resolve to the Deliver page; the page is put back.
+    """
+    resolve, project, _ = _boilerplate()
+    with restoring_page(resolve):
+        mode = project.GetCurrentRenderMode()
+    return json.dumps({"mode": mode, "name": _RENDER_MODES.get(mode)})
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_set_render_mode(mode: str | int) -> str:
+    """Set the render mode and read it back; the page is restored.
+
+    Args:
+        mode: ``individual`` / 0 (one file per clip) or ``single`` / 1 (one file).
+    """
+    resolve, project, _ = _boilerplate()
+    wanted = _render_mode_number(mode)
+    with restoring_page(resolve):
+        returned = project.SetCurrentRenderMode(wanted)
+        got = project.GetCurrentRenderMode()
+    if got != wanted:
+        raise WriteNotApplied(
+            f"SetCurrentRenderMode({wanted}) returned {returned!r} but the mode reads {got!r}."
+        )
+    return json.dumps({"mode": got, "name": _RENDER_MODES.get(got)})
+
+
+def _require_preset(project, name: str) -> list[str]:
+    presets = [str(p) for p in (project.GetRenderPresetList() or [])]
+    if name not in presets:
+        raise AddressNotFound(
+            f"render preset {name!r} not found. Available: {', '.join(presets) or 'none'}.",
+            unresolved=[name],
+        )
+    return presets
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_delete_render_preset(name: str) -> str:
+    """Delete a render preset by name and confirm it is gone.
+
+    Args:
+        name: A preset from ``cutmaster_list_render_presets``.
+    """
+    resolve, project, _ = _boilerplate()
+    _require_preset(project, name)
+    with restoring_page(resolve):
+        returned = project.DeleteRenderPreset(name)
+    if name in (project.GetRenderPresetList() or []):
+        raise WriteNotApplied(
+            f"DeleteRenderPreset({name!r}) returned {returned!r} but the preset is still listed."
+        )
+    return json.dumps({"deleted": True, "name": name})
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_update_render_preset(name: str) -> str:
+    """Overwrite a render preset with the current render settings (needs Resolve 21.1).
+
+    Args:
+        name: A preset from ``cutmaster_list_render_presets``.
+    """
+    resolve, project, _ = _boilerplate()
+    _requires_method(project, "UpdateRenderPreset", "21.1")
+    _require_preset(project, name)
+    with restoring_page(resolve):
+        returned = project.UpdateRenderPreset(name)
+    if not returned:
+        raise WriteNotApplied(f"UpdateRenderPreset({name!r}) returned {returned!r}.")
+    return json.dumps({"updated": True, "name": name})
+
+
+def _quick_export_names(project) -> list[str]:
+    return [str(n) for n in (project.GetQuickExportRenderPresets() or [])]
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_set_quick_export_enabled(name: str, enabled: bool = True) -> str:
+    """Offer a user render preset in Quick Export, or stop offering it (needs Resolve 21.1).
+
+    Measured on 21.2.1.7: only presets you saved can be toggled (built-in presets return
+    False), and ``GetQuickExportRenderPresets`` lists only Resolve's own destinations, so a
+    user preset never shows there: the result is ``verified: false`` and the change is
+    visible only in Resolve's Quick Export dialog.
+
+    Args:
+        name: A preset from ``cutmaster_list_render_presets``.
+        enabled: True to offer it in Quick Export, False to remove it.
+    """
+    resolve, project, _ = _boilerplate()
+    _requires_method(project, "SetQuickExportEnabledForRenderPreset", "21.1")
+    _require_preset(project, name)
+    with restoring_page(resolve):
+        returned = project.SetQuickExportEnabledForRenderPreset(name, bool(enabled))
+    if returned is not True:
+        raise WriteNotApplied(
+            f"SetQuickExportEnabledForRenderPreset({name!r}, {bool(enabled)}) returned "
+            f"{returned!r}: built-in presets cannot be toggled; only presets you saved can."
+        )
+    listed = name in _quick_export_names(project)
+    return json.dumps(
+        {
+            "name": name,
+            "requested": bool(enabled),
+            "returned": True,
+            "verified": listed == bool(enabled),
+            "listed_in_quick_export": listed,
+        }
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_quick_export_presets() -> str:
+    """List the render presets offered by Quick Export."""
+    _, project, _ = _boilerplate()
+    return json.dumps(_quick_export_names(project), indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_audio_render_formats() -> str:
+    """List audio render formats (``{display name: id}``; needs Resolve 21.1).
+
+    The route to an audio-only deliverable: pair an id with ``AudioFormat`` in
+    ``cutmaster_set_render_settings`` (only while ``ExportVideo`` is False).
+    """
+    _, project, _ = _boilerplate()
+    _requires_method(project, "GetAudioRenderFormats", "21.1")
+    return json.dumps(_ser(project.GetAudioRenderFormats() or {}), indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_audio_render_codecs(format_name: str) -> str:
+    """List audio codecs of an audio render format (``{description: id}``; needs Resolve 21.1).
+
+    Args:
+        format_name: Format display name or id from ``cutmaster_get_audio_render_formats``
+            (the file extension such as ``wav``, not the display label, is what Resolve takes).
+    """
+    _, project, _ = _boilerplate()
+    _requires_method(project, "GetAudioRenderCodecs", "21.1")
+    formats = project.GetAudioRenderFormats() or {}
+    fmt_id = _match_by_label_or_id(formats, format_name) if isinstance(format_name, str) else None
+    if fmt_id is None:
+        raise AddressNotFound(
+            f"audio render format {format_name!r} not found. Available: "
+            f"{', '.join(f'{k} ({v})' for k, v in formats.items()) or 'none'}.",
+            unresolved=[format_name],
+        )
+    return json.dumps(
+        {"format": fmt_id, "codecs": _ser(project.GetAudioRenderCodecs(fmt_id) or {})}, indent=2
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 (parity): render progress and output verification
+# ---------------------------------------------------------------------------
+
+STALL_SECONDS_DEFAULT = 120.0
+STALL_SECONDS_MIN = 10.0
+WAIT_SECONDS_MAX = 30.0
+_MAX_SCAN = 20000
+
+STALL_GUIDANCE = (
+    "Look at Resolve's window for a dialog such as 'Timeout when waiting for frame N for "
+    "recording, frame dropped'. A very slow frame can look the same, so check before acting. "
+    "cutmaster_stop_render reports whether the render really stopped; if it did not, "
+    "restarting Resolve was the only reported way out (save first if Resolve still responds)."
+)
+
+
+def _output_signature(job: dict) -> tuple[int, int, int] | None:
+    """(folder mtime, bytes, newest file mtime) of a job's output folder, or None.
+
+    The folder, not ``OutputFilename``: for an image sequence that names the first frame
+    only, which never grows. Past ``_MAX_SCAN`` files the folder's own mtime still changes
+    with every new frame.  ``None`` when the folder is not readable from this machine (a
+    remote workstation's ``TargetDir``).
+    """
+    folder = job.get("TargetDir")
+    if not folder:
+        return None
+    try:
+        size = newest = 0
+        with os.scandir(str(folder)) as entries:
+            for index, entry in enumerate(entries):
+                if index >= _MAX_SCAN:
+                    break
+                if entry.is_file():
+                    st = entry.stat()
+                    size, newest = size + st.st_size, max(newest, st.st_mtime_ns)
+        return (os.stat(str(folder)).st_mtime_ns, size, newest)
+    except OSError:
+        return None
+
+
+class RenderWatch:
+    """Remembers when the render last moved, so a caller polls instead of blocking.
+
+    ``IsRenderingInProgress`` stays True when a render hangs behind a dialog, so neither
+    it nor one status read shows the hang; time does: no job's percentage moves and no
+    output file changes.  In a healthy render the percentage moved about every 11 s while
+    files changed at least once a second (Studio 19.1.3.7: ProRes, H.264, DPX).  A queued
+    job sits at 0% while another renders, so the whole queue is watched.
+    """
+
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._clock, self._sleep = clock, sleep
+        self._key: Any = None
+        self._signature: Any = None
+        self._changed_at = 0.0
+
+    def _read(self, project) -> dict:
+        rendering = bool(project.IsRenderingInProgress())
+        jobs, signature = [], []
+        for job in _job_list(project):
+            job_id = job.get("JobId")
+            status = dict(project.GetRenderJobStatus(job_id) or {})
+            state = _job_state(status)
+            output = None if state in ("completed", "failed") else _output_signature(job)
+            signature.append(
+                (job_id, status.get("CompletionPercentage"), str(status.get("Error") or ""), output)
+            )
+            jobs.append({"job_id": job_id, "status": status, "state": state, "output": output})
+        return {"rendering": rendering, "jobs": jobs, "signature": tuple(signature)}
+
+    def check(
+        self,
+        project,
+        key: Any,
+        *,
+        job_id: str | None = None,
+        wait_seconds: float = 0.0,
+        stall_seconds: float = STALL_SECONDS_DEFAULT,
+    ) -> dict:
+        """``state`` is progressing, quiet, stalled, completed, failed, not_rendering or job_not_found."""
+        deadline = self._clock() + wait_seconds
+        first = True
+        while True:
+            now = self._read(project)
+            at = self._clock()
+            fresh = first and (not now["rendering"] or self._key != key or self._signature is None)
+            moved = not fresh and now["signature"] != self._signature
+            if fresh or moved:
+                self._changed_at = at
+            self._key = key
+            self._signature = now["signature"] if now["rendering"] else None
+            first = False
+            job = next((j for j in now["jobs"] if j["job_id"] == job_id), None) if job_id else None
+            if job_id and job is None:
+                state = "job_not_found"
+            elif job and job["state"] == "completed":
+                state = "completed"
+            elif job and job["state"] == "failed":
+                state = "failed"
+            elif not now["rendering"]:
+                state = "not_rendering"
+            elif moved:
+                state = "progressing"
+            else:
+                state = "stalled" if at - self._changed_at >= stall_seconds else "quiet"
+            if state != "quiet" or at >= deadline:
+                break
+            self._sleep(min(1.0, max(0.05, deadline - at)))
+        watched = [job] if job else [j for j in now["jobs"] if j["state"] != "completed"]
+        return {
+            "state": state,
+            "rendering": now["rendering"],
+            "seconds_without_progress": round(at - self._changed_at, 1)
+            if now["rendering"]
+            else None,
+            "stall_seconds": stall_seconds,
+            "jobs": [
+                {
+                    "job_id": j["job_id"],
+                    "state": j["state"],
+                    "completion": j["status"].get("CompletionPercentage"),
+                    "error": j["status"].get("Error") or None,
+                    "job_status": j["status"].get("JobStatus"),
+                    "output_folder_bytes": j["output"][1] if j["output"] else None,
+                }
+                for j in watched
+            ],
+        }
+
+
+#: One watch per server process: the last change it saw is what separates "quiet" from "stalled".
+_WATCH = RenderWatch()
+
+
+@mcp.tool
+@safe_resolve_call(gate=False)
+def cutmaster_check_render_progress(
+    job_id: str = "", wait_seconds: float = 0.0, stall_seconds: float = STALL_SECONDS_DEFAULT
+) -> str:
+    """Tell a working render from a hung one, by job percentage and output-folder change.
+
+    ``IsRenderingInProgress`` stays True when a render hangs behind a dialog. Each call
+    records every job's percentage and the output folder's size and mtimes, and answers
+    ``progressing``, ``quiet`` (nothing changed yet), ``stalled`` (nothing changed for
+    ``stall_seconds``), ``completed``, ``failed``, ``not_rendering`` or ``job_not_found``.
+    Poll it; the state is remembered between calls. Completion is 100% with no error,
+    never the localised ``JobStatus`` text. A job on a remote workstation is judged by
+    percentage and error, and by the folder only when this machine can read it.
+
+    Args:
+        job_id: Watch one job (``JobId`` string); empty watches the queue.
+        wait_seconds: Poll inside the call for up to this long (max 30) while quiet.
+        stall_seconds: No change for this long means stalled (default 120, min 10).
+    """
+    _, project, _ = _boilerplate()
+    if job_id:
+        _check_job_id(job_id)
+    wait = min(max(float(wait_seconds), 0.0), WAIT_SECONDS_MAX)
+    stall = max(float(stall_seconds), STALL_SECONDS_MIN)
+    result = _WATCH.check(
+        project,
+        (project.GetUniqueId(), job_id or ""),
+        job_id=job_id or None,
+        wait_seconds=wait,
+        stall_seconds=stall,
+    )
+    if result["state"] == "stalled":
+        result["guidance"] = STALL_GUIDANCE
+    return json.dumps(result, indent=2)
+
+
+_IMAGE_EXTS = frozenset(
+    {".dpx", ".exr", ".tif", ".tiff", ".jpg", ".jpeg", ".png", ".bmp", ".cin", ".jp2", ".j2c"}
+)
+_STUB_BYTES_PER_SECOND = 2000
+
+
+def _frame_rate_of(entry: dict) -> float | None:
+    try:
+        fps = float(entry.get("FrameRate"))
+    except (TypeError, ValueError):
+        return None
+    return fps if fps > 0 else None
+
+
+def _locate_output(entry: dict) -> str | None:
+    """The rendered file or folder of a job entry, or ``None`` when it cannot be found."""
+    target = entry.get("TargetDir")
+    if not target:
+        return None
+    name = entry.get("OutputFilename")
+    if name:
+        path = os.path.join(str(target), str(name))
+        if os.path.exists(path):
+            return path
+    custom = entry.get("CustomName")
+    if custom and os.path.isdir(str(target)):
+        found = [
+            os.path.join(str(target), f)
+            for f in os.listdir(str(target))
+            if f.startswith(str(custom))
+        ]
+        if found:
+            return max(found, key=os.path.getmtime)
+    return os.path.join(str(target), str(name)) if name else None
+
+
+def _timeline_extent(project, timeline_name: Any) -> dict | None:
+    """Start frame and the video/audio item extent of the named timeline, or ``None``."""
+    for index in range(1, int(project.GetTimelineCount() or 0) + 1):
+        tl = project.GetTimelineByIndex(index)
+        if tl is None or tl.GetName() != timeline_name:
+            continue
+        starts, ends, audio = [], [], 0
+        for track in range(1, int(tl.GetTrackCount("video") or 0) + 1):
+            for item in tl.GetItemListInTrack("video", track) or []:
+                starts.append(item.GetStart())
+                ends.append(item.GetEnd())
+        for track in range(1, int(tl.GetTrackCount("audio") or 0) + 1):
+            audio += len(tl.GetItemListInTrack("audio", track) or [])
+        return {
+            "start": tl.GetStartFrame(),
+            "item_start": min(starts) if starts else None,
+            "item_end": max(ends) if ends else None,
+            "audio_items": audio,
+        }
+    return None
+
+
+def _ffprobe(path: str) -> tuple[dict | None, str | None]:
+    """``(parsed ffprobe JSON, None)`` or ``(None, reason)``."""
+    exe = _proc.which_tool("ffprobe")
+    if not exe:
+        return None, "ffprobe was not found"
+    res = _proc.safe_run(
+        [
+            exe,
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration,size:stream=index,codec_type,codec_name,width,height,nb_frames",
+            "-of",
+            "json",
+            path,
+        ],
+        timeout=60,
+    )
+    if not res.ok:
+        return None, (res.stderr or res.error or "ffprobe failed").strip()[-300:]
+    try:
+        return json.loads(res.stdout or "{}"), None
+    except ValueError:
+        return None, "ffprobe printed no JSON"
+
+
+def _check_sequence(path: str, expected: int | None, problems: list[str]) -> dict:
+    """Image-sequence output: count the frames and check the first and last file."""
+    folder, name = os.path.split(path)
+    stem, ext = os.path.splitext(name)
+    prefix = stem.rstrip("0123456789")
+    frames = sorted(
+        f
+        for f in os.listdir(folder)
+        if f.lower().endswith(ext.lower())
+        and f.startswith(prefix)
+        and f[len(prefix) :][: -len(ext)].isdigit()
+    )
+    info: dict[str, Any] = {"kind": "image_sequence", "frames": len(frames)}
+    if not frames:
+        problems.append(f"no image-sequence files matching {prefix!r}*{ext} in {folder!r}")
+        return info
+    for label, f in (("first", frames[0]), ("last", frames[-1])):
+        full = os.path.join(folder, f)
+        info[label] = f
+        if os.path.getsize(full) == 0:
+            problems.append(f"{label} frame {f!r} is empty")
+    if expected is not None and len(frames) != expected:
+        problems.append(f"expected {expected} frames, found {len(frames)}")
+    return info
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_verify_render_output(
+    job_id: str,
+    expected_frames: int | None = None,
+    expected_duration_seconds: float | None = None,
+    expect_subtitle_sidecar: bool = False,
+) -> str:
+    """Check that a completed render job wrote a real file: a job at 100% can hold a stub.
+
+    Checks the file exists and is not empty, ffprobe finds the video and audio streams that
+    were exported, the duration matches the job's marks, and the marks fit the timeline's
+    items (content before the timeline start makes Resolve rewrite the marks to one frame
+    that still shows Complete). Image sequences and IMF/DCP folders: files are counted.
+    Refuses a job that is not completed. Loudness is not measured.
+
+    Args:
+        job_id: The ``JobId`` string from ``cutmaster_get_render_jobs``.
+        expected_frames: Override the frame count the marks imply.
+        expected_duration_seconds: Override the duration the marks imply.
+        expect_subtitle_sidecar: Require a ``.srt`` / ``.vtt`` / ``.ass`` beside the output.
+
+    Returns ``{ok, problems, warnings, file, size, duration, streams}``.
+    """
+    _, project, _ = _boilerplate()
+    _check_job_id(job_id)
+    entry = _job_entry(project, job_id)
+    if entry is None:
+        raise AddressNotFound(f"render job {job_id!r} is not in the queue.", unresolved=[job_id])
+    status = project.GetRenderJobStatus(job_id) or {}
+    state = _job_state(status)
+    if state != "completed":
+        raise ResolveError(
+            f"render job {job_id} is {state!r}, not completed; verify it after it finishes "
+            "(cutmaster_check_render_progress).",
+            code="JOB_NOT_COMPLETED",
+            category="refused",
+        )
+    problems: list[str] = []
+    warnings: list[str] = []
+    out: dict[str, Any] = {
+        "file": None,
+        "size": None,
+        "duration": None,
+        "streams": [],
+    }
+
+    fps = _frame_rate_of(entry)
+    frames = expected_frames
+    mark_in, mark_out = entry.get("MarkIn"), entry.get("MarkOut")
+    if frames is None and isinstance(mark_in, int | float) and isinstance(mark_out, int | float):
+        frames = int(mark_out - mark_in + 1)
+    expected_duration = expected_duration_seconds
+    if expected_duration is None and frames is not None and fps:
+        expected_duration = frames / fps
+
+    extent = _timeline_extent(project, entry.get("TimelineName"))
+    if extent and extent["item_start"] is not None and extent["start"] is not None:
+        if extent["item_start"] < extent["start"]:
+            problems.append(
+                "content is placed before the timeline start: Resolve rewrites such a "
+                "job's marks to a one-frame range that still shows Complete"
+            )
+        elif (
+            frames is not None
+            and frames <= 1
+            and extent["item_end"] is not None
+            and extent["item_end"] - extent["item_start"] > 2
+        ):
+            problems.append(
+                f"the job's marks span {frames} frame but the timeline holds "
+                f"{extent['item_end'] - extent['item_start']} frames of video"
+            )
+
+    path = _locate_output(entry)
+    out["file"] = path
+    if not path or not os.path.exists(path):
+        problems.append(f"the output file was not found at {path!r}")
+        return json.dumps(
+            {"ok": False, "problems": problems, "warnings": warnings, **out}, indent=2
+        )
+
+    ext = os.path.splitext(path)[1].lower()
+    if os.path.isdir(path):
+        files = [f for _, _, names in os.walk(path) for f in names]
+        out["kind"] = "folder"
+        out["size"] = sum(
+            os.path.getsize(os.path.join(root, f))
+            for root, _, names in os.walk(path)
+            for f in names
+        )
+        if not files:
+            problems.append(f"the output folder {path!r} is empty")
+        out["files"] = len(files)
+    elif ext in _IMAGE_EXTS:
+        out["size"] = os.path.getsize(path)
+        out.update(_check_sequence(path, frames, problems))
+    else:
+        out["size"] = os.path.getsize(path)
+        if out["size"] == 0:
+            problems.append("the output file is empty")
+        else:
+            probe, why = _ffprobe(path)
+            if probe is None:
+                warnings.append(f"stream and duration checks skipped: {why}")
+            else:
+                streams = probe.get("streams") or []
+                out["streams"] = [
+                    {k: s.get(k) for k in ("codec_type", "codec_name", "width", "height")}
+                    for s in streams
+                ]
+                try:
+                    out["duration"] = float((probe.get("format") or {}).get("duration"))
+                except (TypeError, ValueError):
+                    out["duration"] = None
+                kinds = {s.get("codec_type") for s in streams}
+                if entry.get("IsExportVideo", True) and "video" not in kinds:
+                    problems.append(
+                        "no video stream although video was exported; check the loaded "
+                        "preset (an 'Audio Only' preset followed by ExportVideo=True writes none)"
+                    )
+                if entry.get("IsExportAudio", True) and "audio" not in kinds:
+                    if extent is not None and extent["audio_items"] == 0:
+                        warnings.append("no audio stream; the timeline has no audio items")
+                    else:
+                        problems.append("no audio stream although audio was exported")
+                duration = out["duration"]
+                if duration is None:
+                    problems.append("ffprobe could not read a duration")
+                else:
+                    if expected_duration is not None:
+                        tolerance = max(0.1, 2 / (fps or 24), 0.015 * expected_duration)
+                        if abs(duration - expected_duration) > tolerance:
+                            problems.append(
+                                f"duration {duration:.2f}s differs from the expected "
+                                f"{expected_duration:.2f}s"
+                            )
+                    if duration > 0 and out["size"] / duration < _STUB_BYTES_PER_SECOND:
+                        warnings.append(
+                            f"{out['size'] / duration:.0f} bytes per second looks like a stub file"
+                        )
+    if expect_subtitle_sidecar:
+        stem = os.path.splitext(path)[0]
+        if not any(os.path.isfile(stem + e) for e in (".srt", ".vtt", ".ass")):
+            problems.append("no subtitle sidecar (.srt/.vtt/.ass) was written beside the output")
+    return json.dumps(
+        {"ok": not problems, "problems": problems, "warnings": warnings, **out}, indent=2
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 (parity): remote rendering workstations (21.2.1)
+# ---------------------------------------------------------------------------
+
+
+def _workstations(project) -> list[str]:
+    return [str(w) for w in (project.GetRemoteRenderingWorkstations() or [])]
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_list_render_workstations(job_id: str = "") -> str:
+    """List the systems that can render remotely, and where a job is assigned (needs 21.2.1).
+
+    Returns ``{workstations: [hostname]}`` (an empty list is normal on a single machine)
+    and, with ``job_id``, ``{job_id, workstation}`` where ``workstation`` is ``''`` (render
+    locally), ``'*'`` (any available remote system) or ``'?'`` (unknown system).
+
+    Args:
+        job_id: A queued job's ``JobId`` string (optional).
+    """
+    resolve, project, _ = _boilerplate()
+    _requires_method(project, "GetRemoteRenderingWorkstations", "21.2.1")
+    out: dict[str, Any] = {}
+    with restoring_page(resolve):
+        out["workstations"] = _workstations(project)
+        if job_id:
+            _check_job_id(job_id)
+            if _job_entry(project, job_id) is None:
+                raise AddressNotFound(
+                    f"render job {job_id!r} is not in the queue.", unresolved=[job_id]
+                )
+            out["job_id"] = job_id
+            out["workstation"] = project.GetRenderJobRemoteWorkstation(job_id)
+    return json.dumps(out, indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_set_render_job_workstation(job_id: str, workstation: str) -> str:
+    """Assign a queued render job to a workstation and read the assignment back (needs 21.2.1).
+
+    Args:
+        job_id: A queued job's ``JobId`` string; it must not be rendering.
+        workstation: ``''`` (render locally), ``'*'`` (any available remote system) or a
+            hostname from ``cutmaster_list_render_workstations``.
+
+    Returns ``{job_id, requested, workstation}``.
+    """
+    resolve, project, _ = _boilerplate()
+    _requires_method(project, "SetRenderJobRemoteWorkstation", "21.2.1")
+    _check_job_id(job_id)
+    if not isinstance(workstation, str):
+        raise InvalidAddress("workstation must be a string ('', '*' or a hostname).")
+    if _job_entry(project, job_id) is None:
+        raise AddressNotFound(f"render job {job_id!r} is not in the queue.", unresolved=[job_id])
+    job_state = _job_state(project.GetRenderJobStatus(job_id))
+    if job_state == "rendering":
+        raise ResolveBusy(f"render job {job_id} is rendering; it cannot be reassigned now.")
+    with restoring_page(resolve):
+        if workstation not in ("", "*") and workstation not in _workstations(project):
+            raise AddressNotFound(
+                f"workstation {workstation!r} is not available. Available: "
+                f"{', '.join(_workstations(project)) or 'none'}.",
+                unresolved=[workstation],
+            )
+        returned = project.SetRenderJobRemoteWorkstation(job_id, workstation)
+        actual = project.GetRenderJobRemoteWorkstation(job_id)
+    if actual != workstation:
+        raise WriteNotApplied(
+            f"SetRenderJobRemoteWorkstation({job_id!r}, {workstation!r}) returned {returned!r} "
+            f"but the assignment reads {actual!r}."
+        )
+    return json.dumps({"job_id": job_id, "requested": workstation, "workstation": actual})

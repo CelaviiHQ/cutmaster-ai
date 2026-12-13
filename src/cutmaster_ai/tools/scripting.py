@@ -22,6 +22,7 @@ import secrets
 import tempfile
 import threading
 import traceback
+from functools import cache
 from pathlib import Path
 
 from ..config import mcp
@@ -340,3 +341,183 @@ def cutmaster_execute_lua(script: str, timeout: float = 30.0) -> str:
         },
         indent=2,
     )
+
+
+# ---------------------------------------------------------------------------
+# API surface search (L5-P-040)
+# ---------------------------------------------------------------------------
+
+_PACKAGE_DIR = Path(__file__).resolve().parent.parent
+#: Calls that take a method name as a string literal in argument 2 (``api_has(obj, "Name")``).
+_NAME_ARG_CALLS = frozenset({"getattr", "api_has", "_requires_method", "_try", "_call"})
+
+
+@cache
+def _wrapped_methods() -> frozenset[str]:
+    """Method names (``GetName``, ``AddTool``, ...) that a module of this package calls or references.
+
+    Built once from the package source with ``ast``: an attribute call or reference whose name
+    starts with a capital letter and is not all capitals, plus a string literal in the second
+    argument of ``getattr`` / ``api_has`` / ``_requires_method``. By name, not by receiver class,
+    so ``wrapped`` is true for ``Timeline.GetName`` if any object's ``GetName`` is called.
+    """
+    names: set[str] = set()
+
+    def is_method(n: str) -> bool:
+        return n[:1].isupper() and not n.isupper()
+
+    for path in sorted(_PACKAGE_DIR.rglob("*.py")):
+        if "ledger" in path.parts:
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+                if is_method(node.attr):
+                    names.add(node.attr)
+            elif isinstance(node, ast.Call) and len(node.args) >= 2:
+                fn = node.func
+                fname = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", "")
+                arg = node.args[1]
+                if (
+                    fname in _NAME_ARG_CALLS
+                    and isinstance(arg, ast.Constant)
+                    and isinstance(arg.value, str)
+                    and is_method(arg.value)
+                ):
+                    names.add(arg.value)
+    return frozenset(names)
+
+
+def _surface_symbols() -> dict[str, list[str]]:
+    """``{"Class.method": [build, ...]}`` over every surface file (live builds, then the documented one)."""
+    from ..ledger import surface
+
+    out: dict[str, list[str]] = {}
+    for build in surface.available_builds():
+        data = surface.load(build[: -len(".doc")] if build.endswith(".doc") else build)
+        if data is None:
+            continue
+        label = f"{build[: -len('.doc')]} (documented)" if build.endswith(".doc") else build
+        for cls, methods in data.get("classes", {}).items():
+            for m in methods:
+                out.setdefault(f"{cls}.{m}", []).append(label)
+    return out
+
+
+def _newest_live_build() -> str | None:
+    from ..ledger import surface
+
+    live = [b for b in surface.available_builds() if not b.endswith(".doc")]
+    return live[-1] if live else None
+
+
+def _api_row(symbol: str, builds: list[str], *, detail: bool = False) -> dict:
+    from ..ledger import availability, effective_traps
+
+    build = _newest_live_build()
+    verdict = availability(symbol, build)
+    traps = effective_traps(symbol)
+    row = {
+        "symbol": symbol,
+        "object": symbol.partition(".")[0],
+        "available_on": builds,
+        "verdict": str(verdict),
+        "wrapped": symbol.partition(".")[2] in _wrapped_methods(),
+    }
+    if getattr(verdict, "floor", None):
+        row["floor"] = verdict.floor
+    if traps:
+        top = traps[0]
+        row["trap"] = (
+            {
+                "status": top.status,
+                "reality": top.reality,
+                "recommended": top.recommended,
+                "evidence": top.evidence,
+                "lane_step": list(top.lane_step),
+            }
+            if detail
+            else {"status": top.status, "reality": top.reality[:200]}
+        )
+    if detail:
+        row["verdict_evidence"] = getattr(verdict, "evidence", "")
+        row["verdict_note"] = getattr(verdict, "note", "")
+        row["more_traps"] = len(traps) - 1 if traps else 0
+    return row
+
+
+def search_api(query: str, object: str = "", limit: int = 30) -> dict:
+    """Search the per-build API surface and the trap table; see ``cutmaster_search_api``."""
+    from ..ledger import traps as ledger_traps
+
+    needle = (query or "").strip().lower()
+    if not needle:
+        raise ValueError("query is required.")
+    cls = (object or "").strip().lower()
+    symbols = _surface_symbols()
+    names = set(symbols)
+    for row in ledger_traps.all_traps():  # a symbol we know is absent is still an answer
+        if row.api_symbol and row.active:
+            names.add(row.api_symbol)
+    hits = sorted(
+        s for s in names if needle in s.lower() and (not cls or s.partition(".")[0].lower() == cls)
+    )
+    rows = [_api_row(s, symbols.get(s, [])) for s in hits[:limit]]
+    return {"query": query, "count": len(hits), "shown": len(rows), "results": rows}
+
+
+@mcp.tool
+@safe_resolve_call(gate=False)
+def cutmaster_search_api(query: str, object: str = "", limit: int = 30) -> str:
+    """Does Resolve have X? Search the API surface by name, with no Resolve connection.
+
+    Substring match over ``Class.method`` on every captured build (a live capture
+    of 21.0.0b.20 and 21.2.1.7, and Blackmagic's 21.2.1 stub). Each result says which
+    builds list it (``available_on``), the ledger ``verdict``, whether one of our
+    tools calls a method of that name (``wrapped``) and the known trap if there is one.
+    A name that does not exist (``AddKeyframe``) still answers when the ledger
+    records it as absent.
+
+    Args:
+        query: Part of a name, e.g. ``Fusion``, ``GetEffects``, ``Keyframe``.
+        object: Limit to one class (``Timeline``, ``TimelineItem``, ``MediaPool``, ...).
+        limit: Most results returned (default 30).
+    """
+    return json.dumps(search_api(query, object, limit), indent=2)
+
+
+@mcp.tool
+@safe_resolve_call(gate=False)
+def cutmaster_describe_api(symbol: str) -> str:
+    """Describe one API symbol, ``Class.method``: where it exists, its floor, whether we wrap it, its trap.
+
+    Adds the ledger's trap record (``reality``, ``recommended``, ``evidence``,
+    ``lane_step``) when there is one. A bare method name lists every class that has it.
+
+    Args:
+        symbol: ``Class.method`` (e.g. ``TimelineItem.AddKeyframe``) or a method name.
+    """
+    wanted = (symbol or "").strip()
+    if not wanted:
+        raise ValueError("symbol is required.")
+    symbols = _surface_symbols()
+    from ..ledger import traps as ledger_traps
+
+    known = set(symbols) | {t.api_symbol for t in ledger_traps.all_traps() if t.api_symbol}
+    exact = [s for s in known if s.lower() == wanted.lower()]
+    if not exact and "." not in wanted:
+        exact = [s for s in known if s.partition(".")[2].lower() == wanted.lower()]
+    if not exact:
+        return json.dumps(
+            {
+                "symbol": wanted,
+                "found": False,
+                "note": "No such symbol in any captured surface or trap row.",
+            },
+            indent=2,
+        )
+    rows = [_api_row(s, symbols.get(s, []), detail=True) for s in sorted(exact)]
+    return json.dumps(rows[0] if len(rows) == 1 else {"symbol": wanted, "matches": rows}, indent=2)

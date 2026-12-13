@@ -25,6 +25,22 @@ DCTL_OK = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_syntax_checker(monkeypatch):
+    """The Lua syntax check starts ``fuscript``: not in offline tests (see test_l5_p_fuse.py)."""
+    monkeypatch.setattr(
+        fuse_plugins,
+        "check_lua_syntax",
+        lambda source, timeout=15.0: {
+            "checker": "unavailable",
+            "tool": None,
+            "ok": None,
+            "error": None,
+            "line": None,
+        },
+    )
+
+
 @pytest.fixture
 def dctl_dir(monkeypatch, tmp_path):
     d = tmp_path / "LUT"

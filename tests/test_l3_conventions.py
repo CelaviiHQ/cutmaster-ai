@@ -90,6 +90,16 @@ NOT_TIMELINE_SCOPED = {
     "cutmaster_assembly_from_bin",
     "cutmaster_conform_timeline",
     "cutmaster_relink_offline_clips",
+    # Phase 3: effects list is Resolve-wide; the pool-clip marker family addresses a pool clip;
+    # the job status reads the project's last subtitle / scene-cut job
+    "cutmaster_list_available_effects",
+    "cutmaster_get_timeline_ai_job_status",
+    "cutmaster_get_clip_marker_by_custom_data",
+    "cutmaster_get_clip_marker_custom_data",
+    "cutmaster_update_clip_marker_custom_data",
+    "cutmaster_delete_clip_marker_at_frame",
+    "cutmaster_delete_clip_markers_by_color",
+    "cutmaster_delete_clip_marker_by_custom_data",
 }
 
 

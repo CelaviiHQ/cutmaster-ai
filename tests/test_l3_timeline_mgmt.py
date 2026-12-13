@@ -331,9 +331,12 @@ class TestCreateFromClips:
             raw(tm.cutmaster_create_timeline_from_clips)("New", ["a.mov", "ghost.mov"])
         assert pool_world[2].created == []
 
-    def test_clips_from_two_bins_are_refused(self, pool_world):
-        with pytest.raises(InvalidClipInfo):
-            raw(tm.cutmaster_create_timeline_from_clips)("New", ["a.mov", "c.mov"])
+    def test_clips_from_two_bins_are_accepted_with_a_warning(self, pool_world):
+        # Measured on 21.2.1.7 (F-049): Resolve builds the timeline from clips in several bins.
+        r = call(tm.cutmaster_create_timeline_from_clips, "New", ["a.mov", "c.mov"])
+        assert r["items"] == 2
+        assert any("different bins" in w for w in r["warnings"])
+        assert pool_world[2].created[0][2].GetName() == "Master"  # the first clip's bin
 
     def test_make_current(self, pool_world):
         call(tm.cutmaster_create_timeline_from_clips, "New", ["a.mov"], make_current=True)

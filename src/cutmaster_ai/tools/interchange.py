@@ -17,12 +17,13 @@ from ..errors import (
     OutputPathRefused,
     ResolveError,
     WriteNotApplied,
+    _requires_method,
     compare_builds,
     safe_resolve_call,
 )
 from ..resolve import _boilerplate
 from ..utils import paths as _paths
-from .timeline_edit import _timeline_scope
+from .timeline_edit import _option_dict, _timeline_scope
 from .timeline_mgmt import _count_items, _export_timeline_file
 
 #: ``ImportOptions`` keys (21.2.1 stub); ``timelineName`` and ``importSourceClips``
@@ -322,3 +323,82 @@ def cutmaster_import_timeline_file(
         set_project_settings=set_project_settings,
     )
     return json.dumps(result, indent=2)
+
+
+#: ``AAFImportOptions`` keys (21.2.1 stub) for ``Timeline.ImportIntoTimeline``.
+AAF_INTO_KEYS = (
+    "autoImportSourceClipsIntoMediaPool",
+    "ignoreFileExtensionsWhenMatching",
+    "linkToSourceCameraFiles",
+    "useSizingInfo",
+    "importMultiChannelAudioTracksAsLinkedGroups",
+    "insertAdditionalTracks",
+    "insertWithOffset",
+    "sourceClipsPath",
+    "sourceClipsFolders",
+)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_import_into_timeline(
+    path: str, options: dict | str | None = None, timeline: str = ""
+) -> str:
+    """Merge an AAF file's items into an existing timeline (``Timeline.ImportIntoTimeline``).
+
+    AAF only; for a new timeline use ``cutmaster_import_timeline_file``.  ``options`` is an
+    object or JSON string with keys from Blackmagic's ``AAFImportOptions``:
+    ``autoImportSourceClipsIntoMediaPool``, ``ignoreFileExtensionsWhenMatching``,
+    ``linkToSourceCameraFiles``, ``useSizingInfo``,
+    ``importMultiChannelAudioTracksAsLinkedGroups``, ``insertAdditionalTracks``,
+    ``insertWithOffset`` ('00:00:00:00', used when ``insertAdditionalTracks`` is false),
+    ``sourceClipsPath`` and ``sourceClipsFolders`` (bin names or ids).  An unknown key is
+    refused (Resolve drops typos silently).  The result gives the item counts before and
+    after.  "Link to source camera files" can link most clips and still pick the wrong
+    takes: only a frame comparison against a reference catches that.
+
+    Args:
+        path: Path to the .aaf file.
+        options: AAF import options.
+        timeline: Timeline to merge into (name or unique id); empty = the current timeline.
+    """
+    if not str(path).lower().endswith(".aaf"):
+        raise InvalidAddress(
+            "ImportIntoTimeline takes an AAF file; use cutmaster_import_timeline_file"
+        )
+    opts = _option_dict(options, AAF_INTO_KEYS, "options")
+    try:
+        full = _paths.confine_output_path(path)
+    except _paths.OutputPathRefused as exc:
+        raise OutputPathRefused(str(exc)) from exc
+    if not os.path.exists(full):
+        raise InvalidAddress(f"AAF file {full!r} does not exist")
+    resolve, project, mp = _boilerplate()
+    if "sourceClipsFolders" in opts:
+        refs = opts["sourceClipsFolders"]
+        if isinstance(refs, str):
+            refs = [refs]
+        opts["sourceClipsFolders"] = [addressing.resolve_bin(mp, r, allow_root=True) for r in refs]
+    with _timeline_scope(project, timeline) as tl:
+        _requires_method(tl, "ImportIntoTimeline", "19.1")
+        before = _count_items(tl)
+        ok = tl.ImportIntoTimeline(full, opts) if opts else tl.ImportIntoTimeline(full)
+        after = _count_items(tl)
+        name = tl.GetName()
+    if not ok:
+        raise WriteNotApplied(
+            f"ImportIntoTimeline returned {ok!r} for {full}: the file's source media may not "
+            "resolve (try autoImportSourceClipsIntoMediaPool false with sourceClipsFolders), or "
+            "the file is not a valid AAF"
+        )
+    warnings = [] if after > before else ["the call succeeded but the item count did not grow"]
+    return json.dumps(
+        {
+            "timeline": name,
+            "items_before": before,
+            "items_after": after,
+            "added": after - before,
+            "warnings": warnings,
+        },
+        indent=2,
+    )

@@ -1,0 +1,14 @@
+// ACES Input Device Transform — install category aces_idt (ACES Transforms/IDT).
+// Resolve scans ACES DCTLs at startup only: restart Resolve after installing.
+// parametric none: non-parametric, edit transform() to convert your source to AP0 linear.
+// parametric v1 / v2: DEFINE_ACES_PARAM / DEFINE_ACES_V2_PARAM plus AcesInvOutputTransform.
+// The parametric values are Blackmagic's P3-D65 samples (v1 108 nits, v2 625 nits); edit them for another display.
+// CutMaster AI · L5 Phase 3 · template id: aces_idt
+// Behaviour adapted from davinci-resolve-mcp v5.14.48 (MIT, (c) 2025-2026 DaVinci Resolve MCP Contributors and Bradford Operations LLC).
+
+{{ACES_DEFINE}}
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)
+{
+    {{ACES_BODY}}
+}

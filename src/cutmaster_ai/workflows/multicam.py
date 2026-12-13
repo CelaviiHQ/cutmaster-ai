@@ -6,9 +6,9 @@ Native multicam creation exists from Resolve 21.1:
 Blackmagic's 21.1 changelog and 21.2.1 stub).  It is absent on the 21.0.0b.20
 beta.  An earlier version of this module said no multicam creation exists; the
 rejected name ``CreateMultiCamClipWithMediaItems`` is not a Resolve method, but
-``CreateMulticamClip`` is, so a wrapper (``cutmaster_create_multicam_clip``,
-Phase 3 step L2-P-013) belongs here and says "needs Resolve >= 21.1" below 21.1.
-This module ships ``cutmaster_auto_sync_audio`` today.
+``CreateMulticamClip`` is.  Its wrapper, ``cutmaster_create_multicam_clip``
+(L2-P-013), lives in ``tools/media_pool.py`` and says "needs Resolve >= 21.1"
+below 21.1.  This module ships ``cutmaster_auto_sync_audio``.
 
 Verified live on Resolve 21.2.1.7 and 21.0.0b.20 — see ``api_verification.md``.
 """
@@ -27,6 +27,11 @@ from ..tools.media_pool import _resolve_clips
 _SYNC_MODES: dict[str, str] = {
     "waveform": "AUDIO_SYNC_WAVEFORM",
     "timecode": "AUDIO_SYNC_TIMECODE",
+    # Measured on 21.2.1.7 (L2-P-022): each links the pair; they sync on the clips' mark in,
+    # mark out and first marker.
+    "in": "AUDIO_SYNC_IN",
+    "out": "AUDIO_SYNC_OUT",
+    "marker": "AUDIO_SYNC_MARKER",
 }
 
 _CHANNEL_KEYWORDS: dict[str, str] = {
@@ -145,8 +150,10 @@ def cutmaster_auto_sync_audio(
     Args:
         clip_names: Names of media-pool clips (e.g. ``["cam_a.mp4", "lavalier.wav"]``);
             a name shared by two clips is an error listing both.
-        sync_mode: ``timecode`` (default, as in Resolve — matches by source TC) or
-            ``waveform`` (matches audio waveforms).
+        sync_mode: ``timecode`` (default, as in Resolve — matches by source TC),
+            ``waveform`` (matches audio waveforms), or ``in`` / ``out`` / ``marker`` (align the
+            clips' mark in, mark out or first marker; set them first, see
+            ``cutmaster_set_clip_marks``).
         channel: Waveform mode only: which audio channel to compare on, from 1 to
             the smallest channel count among the clips. ``auto`` (default of this
             tool; Resolve's own documented default is channel 1), ``mix``, or a
@@ -168,7 +175,7 @@ def cutmaster_auto_sync_audio(
 
     mode_key = sync_mode.strip().lower()
     if mode_key not in _SYNC_MODES:
-        raise ValueError(f"Invalid sync_mode '{sync_mode}'. Allowed: waveform / timecode.")
+        raise ValueError(f"Invalid sync_mode '{sync_mode}'. Allowed: {' / '.join(_SYNC_MODES)}.")
 
     _require_studio("AutoSyncAudio")
     resolve, _, media_pool = _boilerplate()  # before any resolve.AUDIO_SYNC_* read

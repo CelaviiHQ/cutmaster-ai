@@ -7,6 +7,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from tests.cutmaster._audio_fixtures import write_silent_wav as _write_silent_wav
 from tests.resolve_fakes import FakeItem, FakeTimeline
 
 from cutmaster_ai.cutmaster.core import pipeline
@@ -85,7 +86,7 @@ def test_audio_extract_runs_ffmpeg_outside_the_resolve_section(monkeypatch, tmp_
 
     def read(timeline, track_index):
         timeline.GetItemListInTrack("audio", 1)  # a Resolve read, inside the section
-        return 1, [(src, 0.0, 1.0)], []
+        return 1, [ffmpeg_audio.AudioSegment(src, 0.0, 1.0, 0.0)], []
 
     monkeypatch.setattr(ffmpeg_audio, "read_audio_sources", read)
     monkeypatch.setattr(tools, "require_tool", lambda *names: None)
@@ -96,6 +97,7 @@ def test_audio_extract_runs_ffmpeg_outside_the_resolve_section(monkeypatch, tmp_
 
     def run(cmd, default_timeout, what):
         log.insert(0, "__closed__")
+        _write_silent_wav(cmd[-1], 1.0)  # the last argument is the output WAV
         return Done()
 
     monkeypatch.setattr(tools, "run", run)

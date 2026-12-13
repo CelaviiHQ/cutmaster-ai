@@ -119,11 +119,23 @@ READ_EXACT = frozenset(
         "analyze_frame",
         "compare_frames",
         "describe_shot",
+        "describe_api",  # L5-P-040: answers from the packaged surface files, no Resolve call
         "ocr_frame",
         "timeline_critique",
         "suggest_markers",
         "visual_continuity_check",
         "refresh_fuses",  # re-lists user Fuses; changes nothing in Resolve
+        "find_magic_masks",  # L2 Phase 3
+        "transcription_capabilities",  # L2 Phase 3
+        "capture_frame",  # L7-P-002: returns an image; nothing persists
+        "contact_sheet",  # L7-P-004: Resolve unchanged; saves the sheet under resolve-exports
+        "review_cuts",  # L7-P-005: as contact_sheet
+        "check_version_support",  # L1-P-007
+        "check_render_progress",  # L1-P-017
+        "runtime_status",  # L1-P-008
+        "verify_render_output",  # L1-P-018
+        "analyze_audio_levels",  # L6-P-012: Resolve's own analysis, writes nothing
+        "audio_boundary_report",  # L6-P-009
     }
 )
 
@@ -135,17 +147,35 @@ WRITE_EXACT = frozenset(
         "get_render_settings",
         "color_assist",  # writes only with apply=True, so it is not read-only
         "create_subtitles_from_audio",
+        "attenuate_lut",  # L4-P-019: writes a new file under <master>/MCP/
         "detect_scene_cuts",
-        "fusion_bulk_set_expressions",  # not registered yet (L5)
+        "encrypt_dctl",
+        "generate_speech",  # L6-P-008: adds a WAV to the media pool, optionally to the timeline
+        "normalize_audio_level",  # L6-P-005: writes clip gain; previous values are returned
+        "fusion_bulk_set_expressions",
         "fusion_end_undo",
         "fusion_render",
+        "reset_node_colors",  # L4-P-008: clears colour tags only
         "fusion_undo",
-        "install_script",  # not registered yet (L5)
+        "install_script",
         "set_current_timeline",
         "stabilize",
+        # L2 Phase 3: verbs the tables send elsewhere or miss
+        "clear_clip_marks",  # a mark in/out range, reversible by setting it again
+        "clear_audio_classification",
+        "classify_audio",
+        "analyze_intellisearch",
+        "analyze_slate",
+        "remove_motion_blur",  # renders new media beside the source and keeps the original
+        "monitor_growing_file",
         "switch_page",
         "update_timeline_marker_custom_data",
         "append_subclips_with_ranges",
+        # L3 Phase 3: verbs the tables send to destructive but that only reset a setting
+        "clear_mark_in_out",
+        "clear_item_clip_color",
+        "grade_version_snapshot",
+        "grade_version_restore",
     }
 )
 
@@ -157,6 +187,11 @@ DESTRUCTIVE_EXACT = frozenset(
         "apply_fairlight_preset",
         "auto_sync_audio",
         "update_layout_preset",
+        "update_render_preset",  # L1-P-012: overwrites a preset
+        "reset_intellisearch_analysis",  # L1-P-006
+        "uninstall_extras_package",  # L1-P-027
+        "apply_arri_cdl_lut",  # L4-P-011: rewrites the node graph
+        "apply_auto_color",  # L4-P-022: replaces the grade
         "batch_apply_lut",
         "setup_log_grade",
         "create_compound_clip",
@@ -173,10 +208,17 @@ DESTRUCTIVE_EXACT = frozenset(
         "import_project",
         "load_version",
         "replace_clip",
+        "replace_clip_preserve_sub_clip",  # L2 Phase 3
+        "link_full_resolution_media",  # L2 Phase 3
         "reset_clip_grade",
         "restore_project",
         "stop_render",
         "switch_database",
+        # L3 Phase 3
+        "copy_item_attributes",  # L3-P-037: overwrites the targets' attributes
+        "decompose_compound_clip",  # L3-P-039
+        "flatten_multicam",  # L3-P-020
+        "ripple_delete_silence",  # L3-P-038: cuts and ripples audio and linked picture
     }
 )
 
@@ -202,6 +244,7 @@ OPEN_WORLD = frozenset(
         "describe_shot",
         "execute_lua",
         "execute_python",
+        "install_extras_package",  # L1-P-026: downloads from Blackmagic
         "match_to_reference",
         "ocr_frame",
         "suggest_markers",

@@ -14,6 +14,23 @@ from fastmcp.exceptions import ToolError
 from cutmaster_ai.tools import dctl, fuse_plugins, fusion_inspect
 from cutmaster_ai.workflows import multicam
 
+
+@pytest.fixture(autouse=True)
+def _no_syntax_checker(monkeypatch):
+    """The Fuse syntax check starts ``fuscript``: not in offline tests (see test_l5_p_fuse.py)."""
+    monkeypatch.setattr(
+        fuse_plugins,
+        "check_lua_syntax",
+        lambda source, timeout=15.0: {
+            "checker": "unavailable",
+            "tool": None,
+            "ok": None,
+            "error": None,
+            "line": None,
+        },
+    )
+
+
 # ---------------------------------------------------------------------------
 # C4 · Fusion inspector — module shape + cursor encoding
 # ---------------------------------------------------------------------------
@@ -96,9 +113,9 @@ class TestFuseValidator:
 
 
 class TestFuseTemplates:
-    def test_list_templates_returns_4(self):
+    def test_list_templates_returns_the_four_originals_and_more(self):
         out = json.loads(fuse_plugins.cutmaster_list_fuse_templates())
-        assert out["count"] == 4
+        assert out["count"] >= 4
         assert "pass_through" in out["templates"]
         assert "single_input_image_op" in out["templates"]
         assert "dual_input_blend" in out["templates"]
@@ -210,15 +227,21 @@ class TestDCTLValidator:
 
 
 class TestDCTLTemplates:
-    def test_list_5_templates(self):
+    def test_list_11_templates(self):
         out = json.loads(dctl.cutmaster_list_dctl_templates())
-        assert out["count"] == 5
+        assert out["count"] == 11
         for tid in (
             "identity",
             "lift_gamma_gain",
             "single_axis_curve",
             "false_color",
             "gamut_clip",
+            "transform_alpha",
+            "transition",
+            "matrix",
+            "lut_apply",
+            "aces_idt",
+            "aces_odt",
         ):
             assert tid in out["templates"]
 

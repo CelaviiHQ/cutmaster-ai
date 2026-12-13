@@ -8,7 +8,27 @@ apply.  ``OldGraph`` models a build without ``GetNodeEnabled``, ``GetNodeColor``
 
 from __future__ import annotations
 
+import os
+
 TEMPLATE_LABELS = ["WB", "EXP", "SAT", "CURVES", "CST", "LUT"]
+NODE_COLORS = [
+    "Orange",
+    "Apricot",
+    "Yellow",
+    "Lime",
+    "Olive",
+    "Green",
+    "Teal",
+    "Navy",
+    "Blue",
+    "Purple",
+    "Violet",
+    "Pink",
+    "Tan",
+    "Beige",
+    "Brown",
+    "Chocolate",
+]
 
 
 class GState:
@@ -28,6 +48,10 @@ class GState:
         self.reset_ok = True
         self.set_lut_accepts = lambda node, path: True
         self.lut_calls: list[tuple] = []
+        self.tool_map: dict | None = None  # node index -> tool names; None: every node has one
+        self.arri_ok = True
+        self.arri_changes_luts = True
+        self.arri_calls = 0
 
     def resize(self, labels):
         n = len(labels)
@@ -91,8 +115,28 @@ class FakeGraph:
     def GetNodeColor(self, i):
         return self.s.colors[i - 1] if self.valid else None
 
+    def SetNodeColor(self, i, color):
+        if not self.valid:
+            return None
+        if color != "" and color not in NODE_COLORS:  # Resolve is case sensitive
+            return False
+        self.s.colors[i - 1] = color
+        return True
+
     def GetToolsInNode(self, i):
-        return ["tool"] if self.valid else None
+        if not self.valid:
+            return None
+        if self.s.tool_map is None:
+            return ["tool"]
+        return self.s.tool_map.get(i, [])
+
+    def ApplyArriCdlLut(self):
+        if not self.valid:
+            return None
+        self.s.arri_calls += 1
+        if self.s.arri_ok and self.s.arri_changes_luts:
+            self.s.luts = ["ARRI/arri.cube"] * len(self.s.labels)
+        return self.s.arri_ok
 
     def ResetAllGrades(self):
         if not self.valid:
@@ -127,6 +171,7 @@ class OldGraph(FakeGraph):
 
     GetNodeEnabled = None
     GetNodeColor = None
+    SetNodeColor = None
     SetNodeLabel = None
 
 
@@ -151,8 +196,88 @@ class FakeItem:
         self.add_version_works = True
         self.group = None
         self.layer_calls: list = []
+        self.color_cache = 0
+        self.fusion_cache = -1
+        self.auto = None  # GetAutoColorEnabled: None, True or False
+        self.auto_ok = True
+        self.export_calls: list[tuple] = []
+        self.export_ok = True
+        self.export_zeros = False  # a stale buffer: 17-point data in a 33-point file
+        self.start, self.end = 0, 100
         if not cdl_api:
             self.GetCDL = None
+
+    def GetStart(self):
+        return self.start
+
+    def GetEnd(self):
+        return self.end
+
+    # cache getters and setters: Resolve 21.2.1.7 uses ints, and refuses bools and strings
+    def GetIsColorOutputCacheEnabled(self):
+        return self.color_cache
+
+    def GetIsFusionOutputCacheEnabled(self):
+        return self.fusion_cache
+
+    def SetColorOutputCache(self, value):
+        if isinstance(value, bool) or value not in (0, 1):
+            return False
+        self.color_cache = int(value)
+        return True
+
+    def SetFusionOutputCache(self, value):
+        if isinstance(value, bool | str) or value not in (-1, 0, 1):
+            return False
+        self.fusion_cache = int(value)
+        return True
+
+    def ApplyAutoColor(self):
+        if self.auto_ok:
+            self.auto = True
+        return self.auto_ok
+
+    def GetAutoColorEnabled(self):
+        return self.auto
+
+    def SetAutoColorEnabled(self, enabled):
+        if self.auto is None:
+            return False
+        self.auto = bool(enabled)
+        return True
+
+    def ClearAutoColor(self):
+        self.auto = None
+        return True
+
+    def ResetAllNodeColors(self):
+        self.state.colors = [""] * len(self.state.colors)
+        return True
+
+    def ExportLUT(self, kind, path):
+        self.export_calls.append((kind, path))
+        if not self.export_ok:
+            return False
+        if kind == 4.0:  # Panasonic VLUT: Resolve writes <stem>.vlt
+            target, body = os.path.splitext(path)[0] + ".vlt", "vlut"
+        else:
+            size = {1.0: 17, 2.0: 33, 3.0: 65}[kind]
+            target = path if path.lower().endswith(".cube") else path + ".cube"
+            last = size - 1
+            rows = "\n".join(
+                "0 0 0"
+                if self.export_zeros
+                else f"{i % size / last:.6f} {i // size % size / last:.6f} {i // size**2 / last:.6f}"
+                for i in range(size**3)
+            )
+            body = f"LUT_3D_SIZE {size}\n{rows}\n"
+        with open(target, "w") as fh:
+            fh.write(body)
+        return True
+
+    def RemoveFromColorGroup(self):
+        self.group = None
+        return True
 
     def GetUniqueId(self):
         return self.uid
@@ -237,8 +362,13 @@ class FakeTimeline:
         if not self.grab_ok:
             return None
         if self.still_album is not None:
-            self.still_album.add("grabbed")
+            return self.still_album.add("", front=True)  # sorted in by clip, not appended
         return object()
+
+    def GrabAllStills(self, source):
+        if not self.grab_ok or self.still_album is None:
+            return False
+        return [self.still_album.add("", front=True) for _ in self.items]
 
 
 class FakeResolve:
@@ -248,6 +378,10 @@ class FakeResolve:
     KEYFRAME_MODE_ALL = 0
     KEYFRAME_MODE_COLOR = 1
     KEYFRAME_MODE_SIZING = 2
+    EXPORT_LUT_17PTCUBE = 1.0
+    EXPORT_LUT_33PTCUBE = 2.0
+    EXPORT_LUT_65PTCUBE = 3.0
+    EXPORT_LUT_PANASONICVLUT = 4.0
 
     def __init__(self, page="edit"):
         self.page = page
@@ -271,9 +405,16 @@ class FakeGroup:
         self.post = FakeGraph(GState(("Post 1",)))
         self.pre_state = self.pre.s
         self.post_state = self.post.s
+        self.taken: set[str] = set()  # names SetName refuses (Resolve refuses a duplicate)
 
     def GetName(self):
         return self.name
+
+    def SetName(self, name):
+        if name in self.taken:
+            return False
+        self.name = name
+        return True
 
     def GetClipsInTimeline(self, tl=None):
         self.last_timeline = tl
@@ -299,9 +440,12 @@ class FakeAlbum:
         self.export_result = True
         self.exports: list[tuple] = []
         self.import_ok_paths = None  # None: import every path
+        self.sidecar = False  # Resolve writes a .drx next to every image format
 
-    def add(self, label="s"):
-        self.stills.append(FakeStill(label))
+    def add(self, label="s", front=False):
+        still = FakeStill(label)
+        self.stills.insert(0, still) if front else self.stills.append(still)
+        return still
 
     def GetStills(self):
         return list(self.stills)
@@ -332,6 +476,9 @@ class FakeAlbum:
         for i, _ in enumerate(stills):
             with open(os.path.join(folder, f"{prefix}_{i}.{fmt}"), "wb") as fh:
                 fh.write(b"x")
+            if self.sidecar and fmt != "drx":
+                with open(os.path.join(folder, f"{prefix}_{i}.drx"), "wb") as fh:
+                    fh.write(b"x")
         return self.export_result
 
 
@@ -341,6 +488,9 @@ class FakeGallery:
         self.power = list(power)
         self.current = self.albums[0] if self.albums else None
         self.set_current_works = True
+        self.create_works = True
+        self.rename_works = True
+        self.page_owner = None  # a FakeResolve whose page SetCurrentStillAlbum moves
 
     def GetAlbumName(self, album):
         return album.name
@@ -355,8 +505,30 @@ class FakeGallery:
         return self.current
 
     def SetCurrentStillAlbum(self, album):
+        if self.page_owner is not None:  # measured 21.2.1.7: Resolve moves to the Color page
+            self.page_owner.page = "color"
         if self.set_current_works:
             self.current = album
+        return True
+
+    def CreateGalleryStillAlbum(self):
+        if not self.create_works:
+            return None
+        album = FakeAlbum(f"Stills {len(self.albums) + 1}")
+        self.albums.append(album)
+        self.current = album  # measured 21.2.1.7: the new album becomes current
+        return album
+
+    def CreateGalleryPowerGradeAlbum(self):
+        if not self.create_works:
+            return None
+        album = FakeAlbum(f"PowerGrade {len(self.power) + 1}")
+        self.power.append(album)
+        return album
+
+    def SetAlbumName(self, album, name):
+        if self.rename_works:
+            album.name = name
         return True
 
 

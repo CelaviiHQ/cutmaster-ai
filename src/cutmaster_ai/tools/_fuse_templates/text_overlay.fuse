@@ -1,0 +1,202 @@
+--[[
+Text overlay tool: styled text drawn into the input image with Fusion's font shape system.
+CutMaster AI template id: text_overlay. Behaviour ported from davinci-resolve-mcp v5.14.48 (MIT; Copyright (c) 2025-2026 DaVinci Resolve MCP Contributors and Bradford Operations LLC).
+]]
+
+FuRegisterClass("{{CLASS_ID}}", CT_Tool, {
+    REGS_Category = "{{CATEGORY}}",
+    REGS_OpIconString = "{{CLASS_ID}}",
+    REGS_OpDescription = "{{DESCRIPTION}}",
+    REGS_Name = "{{NAME}}",
+})
+
+function Create()
+    InText = self:AddInput("Styled Text", "StyledText", {
+        LINKID_DataType = "Text",
+        INPID_InputControl = "TextEditControl",
+        TEC_Lines = 3,
+        INPS_DefaultText = "{{DEFAULT_TEXT}}",
+    })
+
+    self:BeginControlNest("Font", "FontNest", true, {})
+    InFont = self:AddInput("Font", "Font", {
+        LINKID_DataType = "Text",
+        INPID_InputControl = "FontFileControl",
+        IC_ControlGroup = 1,
+        IC_ControlID = 0,
+        INP_DoNotifyChanged = true,
+    })
+
+    InStyle = self:AddInput("Style", "Style", {
+        LINKID_DataType = "Text",
+        INPID_InputControl = "FontFileControl",
+        IC_ControlGroup = 1,
+        IC_ControlID = 1,
+        INP_DoNotifyChanged = true,
+    })
+
+    InSize = self:AddInput("Size", "Size", {
+        LINKID_DataType = "Number",
+        INPID_InputControl = "SliderControl",
+        INP_Default = 0.08,
+        INP_MinScale = 0.0,
+        INP_MaxScale = 1.0,
+    })
+    self:EndControlNest()
+
+    self:BeginControlNest("Layout", "LayoutNest", true, {})
+    InPosition = self:AddInput("Position", "Position", {
+        LINKID_DataType = "Point",
+        INPID_InputControl = "OffsetControl",
+        INPID_PreviewControl = "CrosshairControl",
+        INP_DefaultX = 0.5,
+        INP_DefaultY = 0.5,
+    })
+
+    InJustify = self:AddInput("Justify", "Justify", {
+        LINKID_DataType = "Number",
+        INPID_InputControl = "ComboControl",
+        INP_Default = {{JUSTIFY_INDEX}},
+        INP_Integer = true,
+        { CCS_AddString = "Left", },
+        { CCS_AddString = "Center", },
+        { CCS_AddString = "Right", },
+    })
+    self:EndControlNest()
+
+    self:BeginControlNest("Color", "ColorNest", false, {})
+    InR = self:AddInput("Red", "Red", {
+        LINKID_DataType = "Number", INPID_InputControl = "ColorControl",
+        IC_ControlGroup = 2, IC_ControlID = 0, INP_Default = 1.0,
+    })
+    InG = self:AddInput("Green", "Green", {
+        LINKID_DataType = "Number", INPID_InputControl = "ColorControl",
+        IC_ControlGroup = 2, IC_ControlID = 1, INP_Default = 1.0,
+    })
+    InB = self:AddInput("Blue", "Blue", {
+        LINKID_DataType = "Number", INPID_InputControl = "ColorControl",
+        IC_ControlGroup = 2, IC_ControlID = 2, INP_Default = 1.0,
+    })
+    InA = self:AddInput("Alpha", "Alpha", {
+        LINKID_DataType = "Number", INPID_InputControl = "ColorControl",
+        IC_ControlGroup = 2, IC_ControlID = 3, INP_Default = 1.0,
+    })
+    self:EndControlNest()
+
+    InImage = self:AddInput("Input", "Input", {
+        LINKID_DataType = "Image",
+        LINK_Main = 1,
+    })
+
+    OutImage = self:AddOutput("Output", "Output", {
+        LINKID_DataType = "Image",
+        LINK_Main = 1,
+    })
+end
+
+-- drawstring renders one or more lines of text into ImageChannel `ic`.
+-- Adapted from the SDK's Example6_Text Fuse.
+local function drawstring(img, font_name, style, size, justify, quality,
+                          x, y, colour, text)
+    local ic = ImageChannel(img, quality)
+    local fs = FillStyle()
+    local cs = ChannelStyle()
+    cs.Color = colour
+    ic:SetStyleFill(fs)
+
+    local font = TextStyleFont(font_name, style)
+    local tfm = TextStyleFontMetrics(font)
+    local line_height = (tfm.TextAscent + tfm.TextDescent +
+                         tfm.TextExternalLeading) * 10 * size
+
+    local mat = Matrix4()
+    mat:Scale(1.0 / tfm.Scale, 1.0 / tfm.Scale, 1.0)
+    mat:Scale(size, size, 1)
+    mat:Move(x, y, 0)
+
+    local shape = Shape()
+
+    for line in string.gmatch(text, "%C+") do
+        local line_width = 0
+        for i = 1, #line do
+            local ch = line:sub(i, i):byte()
+            line_width = line_width + tfm:CharacterWidth(ch) * 10 * size
+        end
+
+        if justify == 1 then
+            mat:Move(-line_width / 2, 0, 0)
+        elseif justify == 2 then
+            mat:Move(-line_width, 0, 0)
+        end
+
+        local prevch
+        local x_move = 0
+        for i = 1, #line do
+            local ch = line:sub(i, i):byte()
+            local cw = tfm:CharacterWidth(ch) * 10 * size
+
+            if prevch then
+                local x_offset = tfm:CharacterKerning(prevch, ch) * 10 * size
+                x_move = x_move + x_offset
+                mat:Move(x_offset, 0, 0)
+            end
+
+            mat:Move(cw / 2, 0, 0)
+            local sh = tfm:GetCharacterShape(ch, false)
+            sh = sh:TransformOfShape(mat)
+            mat:Move(cw / 2, 0, 0)
+            x_move = x_move + cw
+
+            shape:AddShape(sh)
+            prevch = ch
+        end
+
+        if justify == 0 then
+            mat:Move(-x_move, -line_height, 0)
+        elseif justify == 1 then
+            mat:Move(-x_move / 2, -line_height, 0)
+        else
+            mat:Move(0, -line_height, 0)
+        end
+    end
+
+    ic:ShapeFill(shape)
+    ic:PutToImage("CM_Merge", cs)
+end
+
+function Process(req)
+    local img = InImage:GetValue(req)
+    local out = img:CopyOf()
+
+    local text = InText:GetValue(req).Value or ""
+    if text == "" then
+        OutImage:Set(req, out)
+        return
+    end
+
+    local font = InFont:GetValue(req).Value or "Open Sans"
+    local style = InStyle:GetValue(req).Value or "Regular"
+    local size = InSize:GetValue(req).Value
+    local pos = InPosition:GetValue(req)
+    local justify = InJustify:GetValue(req).Value
+    local r = InR:GetValue(req).Value
+    local g = InG:GetValue(req).Value
+    local b = InB:GetValue(req).Value
+    local a = InA:GetValue(req).Value
+
+    -- Squash-correction so the on-screen point lands where the user clicks.
+    local cx = pos.X
+    local cy = pos.Y * (out.Height * out.YScale) / (out.Width * out.XScale)
+
+    if FontManager and not next(FontManager:GetFontList()) then
+        FontManager:ScanDir()
+    end
+
+    local quality = 32
+    if req:IsQuick() then quality = 1 end
+
+    drawstring(out, font, style, size, justify, quality, cx, cy,
+               Pixel({R = r, G = g, B = b, A = a}), text)
+
+    OutImage:Set(req, out)
+end

@@ -627,7 +627,7 @@ def test_grab_still_reports_the_new_index(monkeypatch):
         "album": "Stills 1",
         "stills_before": 2,
         "stills_after": 3,
-        "new_still_index": 2,
+        "new_still_index": 1,  # a new still is sorted in at the front here, as in Resolve
         "verified": True,
     }
     tl.grab_ok = False

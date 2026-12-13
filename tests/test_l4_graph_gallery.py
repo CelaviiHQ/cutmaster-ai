@@ -135,31 +135,38 @@ def test_albums_use_get_album_name_and_flag_the_current_one(gal):
     g, stills, other, power = gal
     out = call(gallery.cutmaster_list_gallery_albums)
     assert out["albums"] == [
-        {"index": 0, "name": "Stills 1", "still_count": 3, "current": True},
-        {"index": 1, "name": "Stills 2", "still_count": 0, "current": False},
+        {"index": 1, "name": "Stills 1", "still_count": 3, "current": True},
+        {"index": 2, "name": "Stills 2", "still_count": 0, "current": False},
     ]
     assert call(gallery.cutmaster_get_current_album)["name"] == "Stills 1"
     assert call(gallery.cutmaster_list_power_grade_albums)["power_grade_albums"] == [
-        {"index": 0, "name": "PowerGrade 1", "still_count": 1}
+        {"index": 1, "name": "PowerGrade 1", "still_count": 1}
     ]
 
 
 def test_set_current_album_is_read_back_and_empty_gallery_message(gal, monkeypatch):
     g, *_ = gal
-    assert call(gallery.cutmaster_set_current_album, 1)["verified"]
+    assert call(gallery.cutmaster_set_current_album, 2)["verified"]
+    assert g.current is g.albums[1]
     g.set_current_works = False
     g.current = g.albums[0]
     with pytest.raises(WriteNotApplied):
-        gallery.cutmaster_set_current_album(1)
+        gallery.cutmaster_set_current_album(2)
+    for bad in (0, 3, -1):  # 0 was the first album before indexes were 1-based
+        with pytest.raises(InvalidAddress, match="outside 1..2"):
+            gallery.cutmaster_set_current_album(bad)
     g.albums = []
     with pytest.raises(InvalidAddress, match="no album"):
-        gallery.cutmaster_set_current_album(0)
+        gallery.cutmaster_set_current_album(1)
 
 
 def test_list_stills_by_album_without_changing_the_current_one(gal):
     g, stills, other, power = gal
-    assert call(gallery.cutmaster_list_stills, 1)["count"] == 0
-    assert call(gallery.cutmaster_list_stills, 0, True)["stills"] == [{"index": 0, "label": "p"}]
+    assert call(gallery.cutmaster_list_stills, 2)["count"] == 0
+    assert call(gallery.cutmaster_list_stills, 1, True)["stills"] == [{"index": 1, "label": "p"}]
+    assert [r["index"] for r in call(gallery.cutmaster_list_stills)["stills"]] == [1, 2, 3]
+    with pytest.raises(InvalidAddress):
+        gallery.cutmaster_list_stills(0)
     assert g.current is stills
     with pytest.raises(InvalidAddress):
         gallery.cutmaster_list_stills(None, True)
@@ -167,9 +174,9 @@ def test_list_stills_by_album_without_changing_the_current_one(gal):
 
 def test_set_label_validates_and_reads_back(gal):
     g, stills, *_ = gal
-    assert call(gallery.cutmaster_set_still_label, 1, "new")["verified"]
-    assert stills.stills[1].label == "new"
-    for bad in (3, -1):
+    assert call(gallery.cutmaster_set_still_label, 2, "new")["verified"]
+    assert stills.stills[1].label == "new"  # still 2 is the second one
+    for bad in (4, 0, -1):
         with pytest.raises(InvalidAddress):
             gallery.cutmaster_set_still_label(bad, "x")
 
@@ -177,21 +184,23 @@ def test_set_label_validates_and_reads_back(gal):
 def test_delete_needs_confirm_and_refuses_bad_indices_whole(gal):
     g, stills, *_ = gal
     with pytest.raises(ConfirmationRequired) as exc:
-        gallery.cutmaster_delete_stills([0, 1])
-    assert '"label": "a"' in str(exc.value) and len(stills.stills) == 3
-    for bad in ([0, 9], [-1], []):
+        gallery.cutmaster_delete_stills([1, 2])
+    assert '"label": "a"' in str(exc.value) and '"index": 1' in str(exc.value)
+    assert len(stills.stills) == 3
+    for bad in ([1, 9], [0], [-1], []):
         with pytest.raises(InvalidAddress):
             gallery.cutmaster_delete_stills(bad, confirm=True)
     assert len(stills.stills) == 3  # the mixed list changed nothing
-    out = call(gallery.cutmaster_delete_stills, [0, 2], confirm=True)
+    out = call(gallery.cutmaster_delete_stills, [1, 3], confirm=True)
     assert out["stills_after"] == 1 and [s.label for s in stills.stills] == ["b"]
+    assert [r["index"] for r in out["deleted"]] == [1, 3]
 
 
 def test_delete_that_does_not_apply_is_an_error(gal):
     g, stills, *_ = gal
     stills.DeleteStills = lambda s: True
     with pytest.raises(WriteNotApplied):
-        gallery.cutmaster_delete_stills([0], confirm=True)
+        gallery.cutmaster_delete_stills([1], confirm=True)
 
 
 def test_export_moves_only_this_calls_files_and_counts_them(gal, tmp_path):
@@ -200,7 +209,7 @@ def test_export_moves_only_this_calls_files_and_counts_them(gal, tmp_path):
     out_dir.mkdir()
     (out_dir / "keep.txt").write_text("not ours")
     (out_dir / "still_0.png").write_text("older file with a colliding name")
-    out = call(gallery.cutmaster_export_stills, str(out_dir), [0, 1], "still", "png")
+    out = call(gallery.cutmaster_export_stills, str(out_dir), [1, 2], "still", "png")
     names = sorted(os.path.basename(f) for f in out["files"])
     assert names == ["still_0-1.png", "still_1.png"]
     assert (out_dir / "keep.txt").read_text() == "not ours"
@@ -225,14 +234,16 @@ def test_export_checks_inputs_and_count(gal, tmp_path):
     with pytest.raises(InvalidAddress, match="format"):
         gallery.cutmaster_export_stills(str(tmp_path), None, "s", "gif")
     with pytest.raises(InvalidAddress):
-        gallery.cutmaster_export_stills(str(tmp_path), [0, 7], "s", "png")
+        gallery.cutmaster_export_stills(str(tmp_path), [1, 7], "s", "png")
+    with pytest.raises(InvalidAddress):
+        gallery.cutmaster_export_stills(str(tmp_path), [0], "s", "png")
     stills.ExportStills = lambda *a: True  # claims success, writes nothing... but Resolve said True
     with pytest.raises(WriteNotApplied, match="Exported 0"):
-        gallery.cutmaster_export_stills(str(tmp_path), [0], "s", "drx")
+        gallery.cutmaster_export_stills(str(tmp_path), [1], "s", "drx")
 
 
 def test_export_drx_is_an_accepted_format(gal, tmp_path):
-    out = call(gallery.cutmaster_export_stills, str(tmp_path), [0], "g", "drx")
+    out = call(gallery.cutmaster_export_stills, str(tmp_path), [1], "g", "drx")
     assert out["files"][0].endswith(".drx")
 
 
@@ -262,8 +273,8 @@ def test_export_stills_refuses_a_path_outside_the_allowed_roots(gal, monkeypatch
     # every path "inside" a root; pin the roots so the test says what it means.
     monkeypatch.setattr(paths, "default_output_roots", lambda: [str(tmp_path)])
     with pytest.raises((Refused, PathsRefused)):
-        gallery.cutmaster_export_stills("/etc/cutmaster-test", [0], "s", "png")
+        gallery.cutmaster_export_stills("/etc/cutmaster-test", [1], "s", "png")
     with pytest.raises((Refused, PathsRefused)):
-        gallery.cutmaster_export_stills(str(tmp_path / ".." / ".." / "etc"), [0], "s", "png")
-    ok = call(gallery.cutmaster_export_stills, str(tmp_path / "fine"), [0], "s", "png")
+        gallery.cutmaster_export_stills(str(tmp_path / ".." / ".." / "etc"), [1], "s", "png")
+    ok = call(gallery.cutmaster_export_stills, str(tmp_path / "fine"), [1], "s", "png")
     assert ok["files"]

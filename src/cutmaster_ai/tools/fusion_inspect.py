@@ -44,7 +44,7 @@ MODIFIER_IDS: frozenset[str] = frozenset(
         "StyledTextCLS", "KD_NumberColorSwitchboard", "CompName", "CoordTransform3D",
         "CubicSpline", "CustomPoly", "Expression", "FairlightAnimator", "StyledTextFollower",
         "KD_TextFormula", "KD_TextFromFile", "GradientFromImage", "GradientColorModifier",
-        "KD_TextJuggle", "KeyStretcherMod", "MIDI", "NaturalCubicSpline", "Offset", "PolyPath",
+        "KD_TextJuggle", "KeyStretcherMod", "LUTLookup", "MIDI", "NaturalCubicSpline", "Offset", "PolyPath",
         "Probe", "KD_NumberRandom", "ResolveParameter", "Shake", "TextScramble", "TextTimer",
         "TimeCode", "TrackerModifier", "Vector", "KD_TextWrite", "XYPath",
     }
@@ -83,6 +83,9 @@ def cutmaster_fusion_boundary_report(
     comp_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Summarise a Fusion comp before any mutation.
 
@@ -96,10 +99,21 @@ def cutmaster_fusion_boundary_report(
         track_index: 1-based track index.
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         comp_index: 1-based comp index (most items have 1).
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     item, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
 
     tools = list(tools_iter(comp))
@@ -135,6 +149,9 @@ def cutmaster_fusion_probe_comp(
     limit: int = 100,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Walk every tool in a Fusion comp; paginated for deep graphs.
 
@@ -148,6 +165,8 @@ def cutmaster_fusion_probe_comp(
         cursor: opaque cursor from a prior call. Empty for first page.
         limit: max tools per page (1..500, default 100). Use larger pages
             for fast surveys, smaller for memory-conscious clients.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     if not (1 <= limit <= 500):
         raise ValueError("limit must be 1..500.")
@@ -155,7 +174,16 @@ def cutmaster_fusion_probe_comp(
 
     _, project, _ = _boilerplate()
     _, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
 
     tools = list(tools_iter(comp))
@@ -189,6 +217,9 @@ def cutmaster_fusion_list_animated_inputs(
     comp_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """List inputs driven by a spline, modifier or expression.
 
@@ -200,10 +231,21 @@ def cutmaster_fusion_list_animated_inputs(
 
     Args:
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     _, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
 
     animated: list[dict] = []
@@ -253,6 +295,9 @@ def cutmaster_fusion_check_render_safe(
     comp_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Boolean check + reasons: is this comp safe to render right now?
 
@@ -271,9 +316,20 @@ def cutmaster_fusion_check_render_safe(
 
     Args:
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     item, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
     return json.dumps(render_safety(comp, item), indent=2)

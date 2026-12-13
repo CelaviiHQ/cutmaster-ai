@@ -36,6 +36,6 @@ Export stills from the current gallery album to image files.
 ## Selective Export
 
 If the user wants to export specific stills:
-1. Show the still list with indices via `cutmaster_list_stills`
+1. Show the still list with indices via `cutmaster_list_stills` (indices are 1-based: the first still is 1)
 2. Ask which indices to export
 3. Call `cutmaster_export_stills` with the still_indices parameter

@@ -134,6 +134,7 @@ _SEED: dict[str, DestructiveEntry] = {
     "delete_version": _e("high", "timeline"),
     "finalize_take": _e("high", "timeline"),
     "fusion_delete_tool": _e("high", "timeline"),
+    "fusion_delete_keyframe": _e("medium"),  # L5-P-005: one key, one undo step
     "import_project": _e("high"),
     "relink_clips": _e("high", "project"),
     "relink_offline_clips": _e("high", "project"),
@@ -152,23 +153,30 @@ _SEED: dict[str, DestructiveEntry] = {
     "load_version": _e("medium"),
     "remove_dctl": _e("medium"),
     "remove_fuse": _e("medium"),
+    "remove_script": _e("medium"),
     "stop_render": _e("medium"),
     "unlink_proxy_media": _e("medium"),
+    # L3 Phase 3
+    "delete_timeline_clips": _e("high", "timeline", True),
+    "delete_gaps": _e("high", "timeline", True),
+    "copy_item_attributes": _e("high", "timeline"),
+    "ripple_delete_silence": _e("high", "timeline"),
+    "decompose_compound_clip": _e("medium", "timeline"),
+    "flatten_multicam": _e("medium", "timeline"),
+    "delete_effects": _e("medium", "timeline"),
+    "delete_take": _e("medium"),
+    "delete_timeline_marker_by_custom_data": _e("medium"),
+    "delete_item_marker_by_custom_data": _e("medium"),
+    "delete_clip_marker_at_frame": _e("medium"),
+    "delete_clip_markers_by_color": _e("medium"),
+    "delete_clip_marker_by_custom_data": _e("medium"),
 }
 
 # Registry names whose tools are not registered yet (other lanes add them in
 # Phase 2).  The test fails when a name is both planned and registered, so this
 # set only shrinks.
-PLANNED = frozenset(
-    {
-        "cutmaster_delete_timeline_clips",  # L3, H-035
-        "cutmaster_delete_gaps",  # L3, H-035
-    }
-)
-_SEED_PLANNED: dict[str, DestructiveEntry] = {
-    "delete_timeline_clips": _e("high", "timeline", True),
-    "delete_gaps": _e("high", "timeline", True),
-}
+PLANNED: frozenset[str] = frozenset()  # L3's two (delete_timeline_clips, delete_gaps) landed
+_SEED_PLANNED: dict[str, DestructiveEntry] = {}
 
 REGISTRY: dict[str, DestructiveEntry] = {_full(k): v for k, v in {**_SEED, **_SEED_PLANNED}.items()}
 

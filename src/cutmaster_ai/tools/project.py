@@ -20,18 +20,21 @@ import re
 import time
 from typing import Any
 
-from .. import compat, readback
+from .. import addressing, compat, readback
 from ..config import mcp
 from ..context import playback_guard
 from ..errors import (
     AddressNotFound,
+    ConfirmationRequired,
     InvalidAddress,
     ResolveError,
     ResolveNotRunning,
     ResolveVersionTooOld,
     ScriptingUnavailable,
+    TimelineNotFound,
     TrapRefused,
     WriteNotApplied,
+    _requires_method,
     api_has,
     safe_resolve_call,
 )
@@ -46,12 +49,15 @@ from ..resolve import (
     resolve_safe_dir_ex,
 )
 from ..safety.destructive import register_destructive
+from ..utils import media as _media
 from ..utils import paths as _paths
 from .render import _stop_render_and_wait
 
 register_destructive(
     "cutmaster_delete_project", rating="critical", snapshot="project", confirm=True
 )
+register_destructive("cutmaster_reset_intellisearch_analysis", rating="medium")
+register_destructive("cutmaster_uninstall_extras_package", rating="high")
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -1401,3 +1407,410 @@ def cutmaster_set_superscale_settings(
     if res["verified"] is False:
         raise WriteNotApplied(f"superScale Enhanced not applied: {json.dumps(out)}")
     return json.dumps(out, indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 (parity): frame export, folders, presets, diagnostics, Extras packages
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool
+@safe_resolve_call(gate=True)
+def cutmaster_export_current_frame(
+    output_dir: str = "", format: str = "jpg", timecode: str = ""
+) -> str:
+    """Export the frame under the playhead (or at ``timecode``) to an image file.
+
+    No Gallery panel is needed and no still is left behind. The Fairlight, Deliver, Media
+    and Fusion pages cannot export a frame: the call uses the Edit page and puts the page
+    back. Refuses while the playhead is moving. The frame is stale after UI-only Color-page
+    grade edits. The image is not returned inline; read ``path`` (or use the vision tools).
+
+    Args:
+        output_dir: Directory to export into (empty: a safe temp location). The file is
+            ``<output_dir>/cutmaster-frames/<unique>/frame.<ext>``.
+        format: ``jpg``, ``png`` or ``tif``.
+        timecode: Export this frame instead of the playhead; the playhead is restored.
+
+    Returns ``{path, format, size_bytes, width, height, timecode, page, route}``.
+    """
+    resolve, project, _ = _boilerplate()
+    frame = None
+    if timecode:
+        tl = project.GetCurrentTimeline()
+        if tl is None:
+            raise TimelineNotFound("No current timeline.")
+        fps = addressing.timeline_frame_rate(tl)
+        if fps is None:
+            raise WriteNotApplied("cannot place a timecode: the timeline frame rate is unreadable")
+        frame = addressing.timecode_to_frames(
+            timecode, fps, drop=addressing.timeline_drop_frame(tl)
+        )
+    result = _media.export_current_frame(output_dir, format, frame=frame)
+    path = result["path"]
+    return json.dumps(
+        {
+            "path": path,
+            "format": result["format"],
+            "size_bytes": os.path.getsize(path),
+            "width": result.get("width"),
+            "height": result.get("height"),
+            "timecode": result.get("timecode"),
+            "page": resolve.GetCurrentPage(),
+            "route": result.get("route"),
+        },
+        indent=2,
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_current_project_folder() -> str:
+    """Get the Project Manager folder the user is in: ``{name, is_root}``.
+
+    ``GetCurrentFolder`` returns a string (``""`` at the root, measured on 21.2.1.7); some
+    builds return a folder object, which is normalised.
+    """
+    _, pm = _connect()
+    raw = pm.GetCurrentFolder()
+    name = raw.GetName() if api_has(raw, "GetName") else raw
+    name = "" if name is None else str(name)
+    return json.dumps(
+        {"name": name, "is_root": name.strip().lower() in ("", "root", "root folder")}
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_list_project_attributes() -> str:
+    """List the projects in the current folder with their dates, notes and collaboration mode.
+
+    Needs Resolve 21.0.4. Reads ``{name: {lastModifiedDate, creationDate, notes,
+    liveCollaborationMode}}`` without opening any project.
+    """
+    _, pm = _connect()
+    _requires_method(pm, "GetProjectAttributesInCurrentFolder", "21.0.4")
+    return json.dumps(_ser(pm.GetProjectAttributesInCurrentFolder() or {}), indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_rename_project(new_name: str) -> str:
+    """Rename the open project and read the name back.
+
+    Resolve has refused ``Project.SetName`` on an open project in upstream measurements;
+    when it does, this raises "not supported on an open project" and changes nothing.
+
+    Args:
+        new_name: The new, unused project name.
+    """
+    _, pm = _connect()
+    project = pm.GetCurrentProject()
+    if not project:
+        raise ResolveError("No project is open.", code="PROJECT_NOT_OPEN", category="refused")
+    new = new_name.strip() if isinstance(new_name, str) else ""
+    if not new:
+        raise InvalidAddress("new_name must be a non-empty string.")
+    old = project.GetName()
+    if new == old:
+        raise InvalidAddress(f"the open project is already named {new!r}.")
+    if new in _project_names(pm):
+        raise ResolveError(
+            f"a project named {new!r} already exists in this folder.",
+            code="PROJECT_EXISTS",
+            category="refused",
+        )
+    returned = project.SetName(new)
+    got = project.GetName()
+    if got != new:
+        raise WriteNotApplied(
+            f"Project.SetName({new!r}) returned {returned!r} and the project is still named "
+            f"{got!r}: renaming is not supported on an open project on this build."
+        )
+    return json.dumps(
+        {
+            "renamed": True,
+            "old": old,
+            "new": got,
+            "in_folder_list": got in _project_names(pm),
+        },
+        indent=2,
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_list_project_presets() -> str:
+    """List the project settings presets (``{Name, Width, Height}``).
+
+    ``GetProjectSettingsPresetList`` on 21.1+; the older ``GetPresetList`` (deprecated in
+    21.2.1) before that. Applying a preset is not offered: preset changes before a
+    project's first save have been reported to destroy the project.
+    """
+    _, project, _ = _boilerplate()
+    for method in ("GetProjectSettingsPresetList", "GetPresetList"):
+        if api_has(project, method):
+            rows = getattr(project, method)() or []
+            presets = [_ser(r) if isinstance(r, dict) else {"Name": str(r)} for r in rows]
+            return json.dumps({"source": method, "presets": presets}, indent=2)
+    raise ResolveVersionTooOld(
+        "this Resolve build has neither GetProjectSettingsPresetList nor GetPresetList."
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_reset_intellisearch_analysis() -> str:
+    """Clear the project's IntelliSearch analysis data (needs Resolve 21.0.2).
+
+    Destructive: the analysis has to be run again. When an AI Extras package is missing
+    Resolve answers with a string instead of True; that is reported as a failure with the
+    reason (see ``cutmaster_list_extras_packages``).
+    """
+    _, project, _ = _boilerplate()
+    _requires_method(project, "ResetIntellisearchAnalysis", "21.0.2")
+    result = readback.ai_result(project.ResetIntellisearchAnalysis())
+    if not result.ok:
+        raise WriteNotApplied(
+            "ResetIntellisearchAnalysis did not run: "
+            f"{result.reason or 'Resolve returned ' + repr(result.value)}."
+        )
+    return json.dumps({"reset": True})
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_check_version_support(symbol: str = "", resolve_version: str = "") -> str:
+    """Will a Resolve method or tool work on this build? Answers from the ledger, never guesses.
+
+    Args:
+        symbol: ``Class.method`` (``Project.ExportCurrentFrameAsStill``), a bare method name,
+            or a tool name (``cutmaster_export_current_frame``). Empty lists everything
+            unavailable on the build.
+        resolve_version: Ask about another build (``21.0.4``); default is the connected one.
+
+    Each answer is ``available``, ``unavailable`` or ``unknown`` with its floor, evidence
+    source and note; ``unknown`` means the ledger has no row, not that the call fails.
+    """
+    from ..ledger import floors, tool_map
+
+    build = resolve_version.strip() or resolve_build().version
+    known = sorted(set(floors.FLOORS) | set(floors.UNDATED))
+
+    def row(sym: str) -> dict:
+        v = floors.availability(sym, build)
+        return {
+            "symbol": sym,
+            "verdict": str(v),
+            "floor": v.floor,
+            "evidence": v.evidence,
+            "note": v.note,
+        }
+
+    query = symbol.strip()
+    if not query:
+        rows = [row(s) for s in known]
+        return json.dumps(
+            {
+                "build": build,
+                "unavailable": [r for r in rows if r["verdict"] == "unavailable"],
+                "unknown_count": sum(r["verdict"] == "unknown" for r in rows),
+                "checked": len(rows),
+            },
+            indent=2,
+        )
+    if query.startswith("cutmaster_"):
+        symbols = list(tool_map.symbols_for(query))
+        if not symbols:
+            return json.dumps(
+                {
+                    "build": build,
+                    "tool": query,
+                    "results": [],
+                    "note": "the ledger lists no Resolve symbols for this tool",
+                },
+                indent=2,
+            )
+    elif "." in query:
+        symbols = [query]
+    else:
+        symbols = [s for s in known if s.partition("(")[0].partition(".")[2] == query] or [query]
+    return json.dumps({"build": build, "results": [row(s) for s in symbols]}, indent=2)
+
+
+@mcp.tool
+@safe_resolve_call(gate=False)
+def cutmaster_runtime_status() -> str:
+    """One diagnostic read: connection, edition, version, project library, project, page, render.
+
+    Every field is read on its own, so one failing call does not hide the others (a failure
+    is listed under ``errors``). ``library`` None means Resolve is attached to no project
+    library: calls then hang or return False forever, and ``wedged`` is true with the remedy.
+    """
+    resolve = get_resolve()
+    if not resolve:
+        failure = last_failure()
+        return json.dumps(
+            {"connected": False, "reason": str(failure) if failure else "Resolve is not reachable."}
+        )
+    out: dict[str, Any] = {"connected": True}
+    errors: dict[str, str] = {}
+
+    def field(key: str, read) -> Any:
+        try:
+            out[key] = value = read()
+        except Exception as exc:  # noqa: BLE001 - a diagnostic reports each failure and goes on
+            out[key] = value = None
+            errors[key] = f"{type(exc).__name__}: {exc}"
+        return value
+
+    build = resolve_build()
+    out["edition"] = None if build.studio is None else ("Studio" if build.studio else "Free")
+    field("version", resolve.GetVersionString)
+    field("version_fields", lambda: _ser(resolve.GetVersion()))
+    pm = field("_pm", resolve.GetProjectManager)
+    out.pop("_pm", None)
+    project = None
+    if pm:
+        library = field("library", lambda: _ser(compat.current_project_library(pm)))
+        project = field("_project", pm.GetCurrentProject)
+        out.pop("_project", None)
+        out["wedged"] = library is None and "library" not in errors
+        if out["wedged"]:
+            out["remedy"] = (
+                "Resolve is attached to no project library; open the Project Manager in "
+                "Resolve and select one (cutmaster_switch_database)."
+            )
+    field("project", lambda: project.GetName() if project else None)
+    field("page", resolve.GetCurrentPage)
+    field("rendering", lambda: bool(project.IsRenderingInProgress()) if project else None)
+    if errors:
+        out["errors"] = errors
+    return json.dumps(out, indent=2)
+
+
+# --- Extras packages (21.2) ------------------------------------------------
+
+_EXTRAS_KEYS = ("name", "description", "status", "progress", "downloadSize", "installedSize")
+
+
+def _extras_list(resolve) -> list[dict]:
+    _requires_method(resolve, "GetExtrasPackages", "21.2")
+    return [
+        {k: row.get(k) for k in _EXTRAS_KEYS}
+        for row in (resolve.GetExtrasPackages() or [])
+        if isinstance(row, dict)
+    ]
+
+
+def _extras_entry(rows: list[dict], name: str) -> dict:
+    wanted = name.strip().lower() if isinstance(name, str) else ""
+    for row in rows:
+        if str(row.get("name", "")).lower() == wanted and wanted:
+            return row
+    raise AddressNotFound(
+        f"no Extras package named {name!r}. Available: "
+        f"{', '.join(str(r.get('name')) for r in rows) or 'none'}.",
+        unresolved=[name],
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_list_extras_packages() -> str:
+    """List the Extras Download Manager packages (optional AI models and tools; needs 21.2).
+
+    Each entry is ``{name, description, status, progress, downloadSize, installedSize}``;
+    ``status`` is ``installed``, ``downloading``, ``installing`` or ``notInstalled`` and
+    ``progress`` runs 0.0-1.0 for that phase. AI calls (extended transcription models,
+    slate analysis, IntelliSearch, speech generation) fail or answer with an error string
+    when their package is missing; this says which are installed.
+    """
+    resolve = get_resolve()
+    if not resolve:
+        raise ResolveNotRunning("DaVinci Resolve is not running.")
+    return json.dumps(_extras_list(resolve), indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_install_extras_package(name: str, confirm: bool = False) -> str:
+    """Queue the download and install of an Extras package and its dependencies (needs 21.2).
+
+    Downloads gigabytes and uses disk, so it needs ``confirm=True``; the refusal states the
+    size. The call only queues: it returns the status at once and never waits. Poll
+    ``cutmaster_list_extras_packages``.
+
+    Args:
+        name: Package name from the list; it must be ``notInstalled``.
+        confirm: Accept the download.
+    """
+    resolve = get_resolve()
+    if not resolve:
+        raise ResolveNotRunning("DaVinci Resolve is not running.")
+    entry = _extras_entry(_extras_list(resolve), name)
+    if entry["status"] != "notInstalled":
+        raise ResolveError(
+            f"Extras package {entry['name']!r} is {entry['status']!r}, not notInstalled.",
+            code="PACKAGE_NOT_INSTALLABLE",
+            category="refused",
+        )
+    if not confirm:
+        size = entry.get("downloadSize") or 0
+        raise ConfirmationRequired(
+            f"Installing {entry['name']!r} downloads {size / 1e9:.1f} GB "
+            f"({size} bytes) and installs {(entry.get('installedSize') or 0) / 1e9:.1f} GB. "
+            "Call again with confirm=True."
+        )
+    returned = resolve.InstallExtrasPackage(entry["name"])
+    now = _extras_entry(_extras_list(resolve), entry["name"])
+    return json.dumps(
+        {
+            "queued": now["status"] != "notInstalled",
+            "returned": returned,
+            "status": now["status"],
+            "progress": now["progress"],
+            "next": "cutmaster_list_extras_packages",
+        },
+        indent=2,
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_uninstall_extras_package(name: str, confirm: bool = False) -> str:
+    """Queue the removal of an Extras package, or cancel its download (needs 21.2).
+
+    Removing a package makes the AI calls that depend on it fail. Needs ``confirm=True``.
+
+    Args:
+        name: Package name from the list; it must not be ``notInstalled``.
+        confirm: Accept the removal.
+    """
+    resolve = get_resolve()
+    if not resolve:
+        raise ResolveNotRunning("DaVinci Resolve is not running.")
+    entry = _extras_entry(_extras_list(resolve), name)
+    if entry["status"] == "notInstalled":
+        raise ResolveError(
+            f"Extras package {entry['name']!r} is already notInstalled.",
+            code="PACKAGE_NOT_INSTALLED",
+            category="refused",
+        )
+    if not confirm:
+        raise ConfirmationRequired(
+            f"Removing {entry['name']!r} (status {entry['status']!r}) makes the AI calls that "
+            "need it fail. Call again with confirm=True."
+        )
+    returned = resolve.UninstallExtrasPackage(entry["name"])
+    now = _extras_entry(_extras_list(resolve), entry["name"])
+    return json.dumps(
+        {
+            "queued": True,
+            "returned": returned,
+            "status": now["status"],
+            "progress": now["progress"],
+            "next": "cutmaster_list_extras_packages",
+        },
+        indent=2,
+    )

@@ -35,10 +35,11 @@ from ..errors import (
     ResolveError,
     TimelineNotFound,
     WriteNotApplied,
+    _requires_method,
     safe_resolve_call,
 )
 from ..readback import verify_by_readback
-from ..resolve import _boilerplate, _ser
+from ..resolve import _boilerplate, _ser, get_resolve
 from ..utils.paths import confine_output_path
 from .scripting import CodeExecutionDisabled, code_execution_enabled
 
@@ -194,6 +195,62 @@ def locate_item(
     return resolve_item(tl, (track_type, track_index, item_index))
 
 
+def _page_comp():
+    """The comp open on the Fusion page, ``Fusion.GetCurrentComp()``."""
+    resolve = get_resolve()
+    fu = resolve.Fusion() if resolve else None
+    comp = fu.GetCurrentComp() if fu else None
+    if not comp:
+        raise AddressNotFound(
+            "No composition is open on the Fusion page: open the Fusion page on a clip first "
+            "(or address the comp through its timeline item)."
+        )
+    return comp
+
+
+def _effect_comp(item, effect_index: int, effect_id: str):
+    """The comp of one Fusion effect on ``item`` (``GetEffects("fusion")``, 1-based)."""
+    _requires_method(item, "GetEffects", "21.1.2")
+    effects = list(item.GetEffects("fusion") or [])
+    listing = []
+    for i, eff in enumerate(effects, start=1):
+        info = (eff.GetInfo() or {}) if callable(getattr(eff, "GetInfo", None)) else {}
+        listing.append({"index": i, "name": info.get("name"), "id": info.get("id")})
+    label = item.GetName()
+    if not effects:
+        raise AddressNotFound(
+            f"Item '{label}' has no Fusion effects (GetEffects('fusion') is empty)."
+        )
+    if effect_id:
+        picked = [i for i, row in enumerate(listing) if row["id"] == effect_id]
+        if not picked:
+            raise AddressNotFound(
+                f"No Fusion effect with id '{effect_id}' on '{label}'. Effects: {listing}",
+                unresolved=[effect_id],
+            )
+        pos = picked[0]
+    elif effect_index:
+        if not 1 <= effect_index <= len(effects):
+            raise AddressNotFound(
+                f"effect_index {effect_index} out of range (1..{len(effects)}) on '{label}'. "
+                f"Effects: {listing}"
+            )
+        pos = effect_index - 1
+    elif len(effects) == 1:
+        pos = 0
+    else:
+        raise AddressNotFound(
+            f"'{label}' has {len(effects)} Fusion effects: pass effect_index. Effects: {listing}"
+        )
+    comp = effects[pos].GetFusionComp()
+    if comp is None:
+        raise AddressNotFound(
+            f"Effect {listing[pos]} on '{label}' has no Fusion comp (GetFusionComp() is None: "
+            "not a Fusion effect)."
+        )
+    return comp
+
+
 def resolve_comp(
     project,
     track_type: str = "video",
@@ -203,8 +260,23 @@ def resolve_comp(
     *,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
+    effect_id: str = "",
 ):
-    """``(item, comp)``; raises when the item has no comps or the index is out of range."""
+    """``(item, comp)``; raises when the item has no comps or the index is out of range.
+
+    ``scope`` is ``"item"`` (a comp of the timeline item, by ``comp_index`` or
+    ``comp_name``), ``"page"`` (the comp open on the Fusion page; ``item`` is None)
+    or ``"effect"`` (the comp of the item's Fusion effect ``effect_index`` /
+    ``effect_id``, 21.1.2+).
+    """
+    scope = (scope or "item").strip().lower()
+    if scope not in ("item", "page", "effect"):
+        raise InvalidAddress(f"scope '{scope}' is not one of 'item', 'page', 'effect'.")
+    if scope == "page":
+        return None, _page_comp()
     item = locate_item(
         project,
         track_type,
@@ -213,9 +285,22 @@ def resolve_comp(
         timeline_item_id=timeline_item_id,
         timeline=timeline,
     )
+    if scope == "effect":
+        return item, _effect_comp(item, effect_index, effect_id)
     count = int(item.GetFusionCompCount() or 0)
     if count <= 0:
         raise AddressNotFound(f"Item '{item.GetName()}' has no Fusion comps.")
+    if comp_name:
+        names = list(item.GetFusionCompNameList() or [])
+        if comp_name not in names:
+            raise AddressNotFound(
+                f"No Fusion comp named '{comp_name}' on '{item.GetName()}' (has: {names}).",
+                unresolved=[comp_name],
+            )
+        comp = item.GetFusionCompByName(comp_name)
+        if comp is None:
+            raise AddressNotFound(f"Comp '{comp_name}' on '{item.GetName()}' could not be loaded.")
+        return item, comp
     if comp_index < 1 or comp_index > count:
         raise AddressNotFound(
             f"comp_index {comp_index} out of range (1..{count}) on '{item.GetName()}'."
@@ -897,7 +982,18 @@ def connect_tools(
 
 
 def comp_target(
-    project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+    project,
+    track_type,
+    track_index,
+    item_index,
+    comp_index,
+    timeline_item_id,
+    timeline,
+    *,
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
+    effect_id: str = "",
 ):
     return resolve_comp(
         project,
@@ -907,6 +1003,10 @@ def comp_target(
         comp_index,
         timeline_item_id=timeline_item_id,
         timeline=timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
+        effect_id=effect_id,
     )
 
 
@@ -921,6 +1021,9 @@ def cutmaster_fusion_add_tool(
     name: str = "",
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Add a tool/node to a Fusion composition, unconnected.
 
@@ -937,10 +1040,21 @@ def cutmaster_fusion_add_tool(
                    'Background', 'TextPlus', 'Merge', 'MediaIn', 'MediaOut').
         comp_index: 1-based composition index.
         name: Optional name for the tool.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     _, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
     with undo_group(comp, "CutMaster add tool"):
         result = add_tool_to_comp(comp, tool_type, name)
@@ -957,16 +1071,30 @@ def cutmaster_fusion_find_tool(
     item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Find a tool in a Fusion composition by name.
 
     Args:
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         tool_name: Name of the tool to find.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     _, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
     tool = find_tool(comp, tool_name)
     return json.dumps({"name": tool_name, "found": True, "attrs": _ser(attrs_of(tool))}, indent=2)
@@ -982,16 +1110,30 @@ def cutmaster_fusion_delete_tool(
     item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Delete a tool from a Fusion composition. Destructive; one undo step.
 
     Args:
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         tool_name: Name of the tool to delete.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     _, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
     tool = find_tool(comp, tool_name)
     with undo_group(comp, "CutMaster delete tool"):
@@ -1014,6 +1156,9 @@ def cutmaster_fusion_connect(
     output_name: str = "",
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Connect two tools in a Fusion composition and read the connection back.
 
@@ -1029,10 +1174,21 @@ def cutmaster_fusion_connect(
         input_name: Input id on the receiving tool (default 'Input').
         output_name: Optional output id on the providing tool (e.g. 'Mask',
             'Image2'); empty uses the tool's main output.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     _, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
     with undo_group(comp, "CutMaster connect"):
         result = connect_tools(comp, output_tool, input_tool, input_name, output_name)
@@ -1051,6 +1207,9 @@ def cutmaster_fusion_set_input(
     item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Set a static value on a Fusion tool input and read it back.
 
@@ -1077,10 +1236,21 @@ def cutmaster_fusion_set_input(
         tool_name: Tool name.
         input_name: Input id (the ``ID`` column of the tool reference).
         value: Value as a string.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     _, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
     tool = find_tool(comp, tool_name)
     with undo_group(comp, "CutMaster set input"):
@@ -1099,6 +1269,9 @@ def cutmaster_fusion_get_input(
     item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Get the current value of an input on a Fusion tool.
 
@@ -1109,10 +1282,21 @@ def cutmaster_fusion_get_input(
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         tool_name: Tool name.
         input_name: Input id.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     _, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
     tool = find_tool(comp, tool_name)
     ids = require_input(tool, input_name)
@@ -1140,6 +1324,9 @@ def cutmaster_fusion_get_tool_list(
     item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """List all tools in a Fusion composition as ``{index, name, id}``.
 
@@ -1147,10 +1334,21 @@ def cutmaster_fusion_get_tool_list(
 
     Args:
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     _, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
     tool_list = []
     for i, tool in enumerate(tools_iter(comp), start=1):
@@ -1170,15 +1368,29 @@ def cutmaster_fusion_get_comp_info(
     item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Get information about a Fusion composition (frame range, current time).
 
     Args:
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     _, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
     attrs = attrs_of(comp)
     info = {
@@ -1201,6 +1413,9 @@ def cutmaster_fusion_render(
     wait: bool = True,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Render a Fusion composition.
 
@@ -1215,10 +1430,21 @@ def cutmaster_fusion_render(
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         comp_index: 1-based composition index.
         wait: If True, wait for render to complete.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     item, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
     safety = render_safety(comp, item)
     if not safety["safe"]:
@@ -1238,12 +1464,151 @@ def cutmaster_fusion_render(
     )
 
 
+# ---------------------------------------------------------------------------
+# Title text (Text+ and Fusion titles)
+# ---------------------------------------------------------------------------
+
+
+def find_title_tool(comp, tool_name: str = ""):
+    """The Text+ tool of a title comp: ``tool_name``, else ``Template`` (inserted titles), else the first ``TextPlus``."""
+    if tool_name:
+        return find_tool(comp, tool_name)
+    tool = comp.FindTool("Template")
+    if tool is not None and tool_id(tool) == "TextPlus":
+        return tool
+    for t in tools_iter(comp):
+        if tool_id(t) == "TextPlus":
+            return t
+    raise AddressNotFound(
+        "No Text+ tool in this composition (looked for 'Template' and any TextPlus). "
+        "Name the tool with tool_name."
+    )
+
+
+def _title_state(tool) -> dict:
+    inp = inputs_of(tool).get("StyledText")
+    if inp is None:
+        raise AddressNotFound(
+            f"Tool '{tool_name(tool)}' has no StyledText input: it is not a Text+ tool.",
+            unresolved=["StyledText"],
+        )
+    owner = connected_tool(inp)
+    return {
+        "tool": tool_name(tool),
+        "text": input_value(tool, "StyledText"),
+        "animated": owner is not None,
+        "modifier": tool_id(owner) if owner is not None else None,
+    }
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_set_title_text(
+    text: str,
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    tool_name: str = "",
+    comp_index: int = 1,
+    timeline_item_id: str = "",
+    timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
+) -> str:
+    """Set the text of a title or Text+ clip through its Fusion comp, and read it back.
+
+    Finds the Text+ tool (``Template`` on inserted titles, else the first
+    ``TextPlus``) and writes ``StyledText`` (``\\n`` is a new line). ``SetProperty``
+    cannot do this: Text+ rejects every key. Refused when the text is animated
+    (Follower or keyed): it is not disconnected. Never under a lock; one undo
+    step. Built-in generators have no comp and cannot be set this way.
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+        text: The new text.
+        tool_name: Text+ tool name; empty finds it.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
+    """
+    _, project, _ = _boilerplate()
+    _, comp = comp_target(
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
+    )
+    tool = find_title_tool(comp, tool_name)
+    state = _title_state(tool)
+    if state["animated"]:
+        raise ResolveError(
+            f"The text of '{state['tool']}' is animated ({state['modifier']}); it was not changed. "
+            "Remove the modifier first (cutmaster_fusion_disconnect).",
+            code="INPUT_ANIMATED",
+            category="refused",
+        )
+    with undo_group(comp, "CutMaster set title text"):
+        result = write_input(tool, "StyledText", text)
+    return json.dumps(_ser({**result, "previous": state["text"]}), indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_title_text(
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    tool_name: str = "",
+    comp_index: int = 1,
+    timeline_item_id: str = "",
+    timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
+) -> str:
+    """Read the text of a title or Text+ clip: ``{tool, text, animated, modifier}``.
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+        tool_name: Text+ tool name; empty finds it.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
+    """
+    _, project, _ = _boilerplate()
+    _, comp = comp_target(
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
+    )
+    return json.dumps(_ser(_title_state(find_title_tool(comp, tool_name))), indent=2)
+
+
 # One entry per comp for which cutmaster_fusion_undo opened a group.
 _OPEN_UNDO: dict[tuple, int] = {}
 
 
-def _undo_key(item, comp_index: int) -> tuple:
-    return (item.GetUniqueId(), comp_index)
+def _undo_key(
+    item, comp_index: int, comp_name: str = "", scope: str = "item", effect_index: int = 0
+):
+    return (
+        item.GetUniqueId() if item is not None else "page",
+        scope,
+        comp_name or comp_index,
+        effect_index,
+    )
 
 
 @mcp.tool
@@ -1255,6 +1620,9 @@ def cutmaster_fusion_undo(
     item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Start an undo group in a Fusion composition (the name is historical).
 
@@ -1263,13 +1631,24 @@ def cutmaster_fusion_undo(
 
     Args:
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     item, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
     comp.StartUndo("CutMaster Edit")
-    key = _undo_key(item, comp_index)
+    key = _undo_key(item, comp_index, comp_name, scope, effect_index)
     _OPEN_UNDO[key] = _OPEN_UNDO.get(key, 0) + 1
     return json.dumps({"undo_group": "started", "open_groups": _OPEN_UNDO[key]}, indent=2)
 
@@ -1283,17 +1662,31 @@ def cutmaster_fusion_end_undo(
     item_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """End an undo group started by ``cutmaster_fusion_undo``; safe with none open.
 
     Args:
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
     item, comp = comp_target(
-        project, track_type, track_index, item_index, comp_index, timeline_item_id, timeline
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
     )
-    key = _undo_key(item, comp_index)
+    key = _undo_key(item, comp_index, comp_name, scope, effect_index)
     if not _OPEN_UNDO.get(key):
         return json.dumps(
             {"undo_group": "none open", "note": "No group was started by cutmaster_fusion_undo."},

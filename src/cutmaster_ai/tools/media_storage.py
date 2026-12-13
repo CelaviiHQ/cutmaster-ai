@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
-from .. import compat
+from .. import addressing, compat
 from ..config import mcp
 from ..errors import (
+    AddressNotFound,
     InvalidAddress,
     ResolveNotRunning,
     ScriptingUnavailable,
     WriteNotApplied,
+    api_has,
     safe_resolve_call,
 )
 from ..resolve import _boilerplate, get_resolve
@@ -163,3 +166,72 @@ def cutmaster_reveal_in_storage(path: str) -> str:
     if not _storage().RevealInStorage(path):
         raise WriteNotApplied(f"Failed to reveal {path}.")
     return f"Revealed {path} in Media Storage."
+
+
+def _matte_paths(paths: Any) -> list[str]:
+    """Existing absolute file paths, or a typed error naming the missing ones."""
+    if isinstance(paths, str) or not isinstance(paths, list | tuple) or not paths:
+        raise InvalidAddress("paths must be a non-empty list of file paths.")
+    full = [os.path.abspath(os.path.expanduser(str(p))) for p in paths]
+    missing = [p for p in full if not os.path.isfile(p)]
+    if missing:
+        raise AddressNotFound(f"matte file(s) not found: {', '.join(missing)}.", unresolved=missing)
+    return full
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_add_clip_mattes(clip: str, paths: list[str], stereo_eye: str = "") -> str:
+    """Attach matte files to a media pool clip (``MediaStorage.AddClipMattesToMediaPool``).
+
+    The matte list is read back (``MediaPool.GetClipMatteList``) and returned.
+
+    Args:
+        clip: Media pool clip unique id, file path or name.
+        paths: Existing matte file paths.
+        stereo_eye: ``left`` or ``right`` for a stereo clip (optional).
+    """
+    _, _, media_pool = _boilerplate()
+    ms = _storage()
+    item = addressing.resolve_clip(media_pool, clip)
+    full = _matte_paths(paths)
+    eye = stereo_eye.strip().lower() if isinstance(stereo_eye, str) else ""
+    if eye and eye not in ("left", "right"):
+        raise InvalidAddress("stereo_eye must be 'left' or 'right'.")
+    returned = (
+        ms.AddClipMattesToMediaPool(item, full, eye)
+        if eye
+        else (ms.AddClipMattesToMediaPool(item, full))
+    )
+    mattes = (
+        [str(m) for m in (media_pool.GetClipMatteList(item) or [])]
+        if api_has(media_pool, "GetClipMatteList")
+        else None
+    )
+    attached = (
+        None if mattes is None else all(any(os.path.basename(p) in m for m in mattes) for p in full)
+    )
+    if returned is False and not attached:
+        raise WriteNotApplied(f"AddClipMattesToMediaPool returned {returned!r} and added nothing.")
+    return json.dumps(
+        {"clip": item.GetName(), "returned": returned, "attached": attached, "mattes": mattes},
+        indent=2,
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_add_timeline_mattes(paths: list[str]) -> str:
+    """Add matte files to the media pool for timeline use (``AddTimelineMattesToMediaPool``).
+
+    Returns the names of the created items.
+
+    Args:
+        paths: Existing matte file paths.
+    """
+    _, _, _ = _boilerplate()
+    full = _matte_paths(paths)
+    items = [i for i in (_storage().AddTimelineMattesToMediaPool(full) or []) if i is not None]
+    if not items:
+        raise WriteNotApplied("AddTimelineMattesToMediaPool created no items.")
+    return json.dumps({"created": [i.GetName() for i in items], "requested": len(full)}, indent=2)

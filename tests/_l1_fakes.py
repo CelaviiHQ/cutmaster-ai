@@ -16,6 +16,7 @@ class FakeTimeline:
     def __init__(self, name="T1", uid="tl-1", start=86400):
         self.name, self.uid, self.start = name, uid, start
         self.tc = "01:00:00:00"
+        self.items = {"video": [], "audio": []}  # per type: list of (start, end) on track 1
 
     def GetName(self):
         return self.name
@@ -30,6 +31,43 @@ class FakeTimeline:
         if callable(self.tc):
             return self.tc()
         return self.tc
+
+    def GetSettings(self):
+        return {"timelineFrameRate": "24", "timelineDropFrameTimecode": "0"}
+
+    def GetTrackCount(self, track_type):
+        return 1 if self.items.get(track_type) else 0
+
+    def GetItemListInTrack(self, track_type, index):
+        return [_RangeItem(a, b) for a, b in self.items.get(track_type, [])] if index == 1 else []
+
+
+class _RangeItem:
+    def __init__(self, start, end):
+        self._s, self._e = start, end
+
+    def GetStart(self):
+        return self._s
+
+    def GetEnd(self):
+        return self._e
+
+
+class _MatteMediaPool:
+    """``FakeMediaPool`` that also answers ``GetClipMatteList`` (mattes added through storage)."""
+
+    def __new__(cls, root):
+        from tests.resolve_fakes import FakeMediaPool
+
+        class Pool(FakeMediaPool):
+            mattes: dict = {}
+
+            def GetClipMatteList(self, clip):
+                return list(self.mattes.get(clip.GetUniqueId(), []))
+
+        pool = Pool(root)
+        pool.mattes = {}
+        return pool
 
 
 class FakeProject:
@@ -67,9 +105,9 @@ class FakeProject:
         }
         self.frozen: set[str] = set()  # SetSettings refuses these keys
         self.settings_log: list[dict] = []
-        from tests.resolve_fakes import FakeFolder, FakeMediaPool
+        from tests.resolve_fakes import FakeFolder
 
-        self.media_pool = FakeMediaPool(FakeFolder("Master"))
+        self.media_pool = _MatteMediaPool(FakeFolder("Master"))
         self.timelines = timelines or [FakeTimeline()]
         self.current_timeline = self.timelines[0]
         # render
@@ -94,6 +132,17 @@ class FakeProject:
         self.start_returns = True
         self.no_target_dir_returns_empty = True
         self.deleted_ids: list[str] = []
+        # Phase 3
+        self.quick_export = ["Preset A"]
+        self.updated: list[str] = []
+        self.intellisearch_returns: object = True
+        self.set_name_works = True
+        self.workstations: list[str] = []
+        self.job_workstations: dict[str, str] = {}
+        self.loaded_burn_in: str | None = None
+        self.audio_formats = {"Wave": "wav", "MP3": "mp3"}
+        self.audio_codecs = {"wav": {"Linear PCM": "lpcm"}, "mp3": {}}
+        self.quick_export_works = True
 
     # --- identity / settings -------------------------------------------------
     def GetName(self):
@@ -272,6 +321,73 @@ class FakeProject:
         self.presets.append(name)
         return True
 
+    # --- Phase 3 ---------------------------------------------------------------
+    def GetProjectSettingsPresetList(self):
+        return [{"Name": "Current Project", "Width": 1920, "Height": 1080}]
+
+    def GetPresetList(self):  # legacy form
+        return [{"Name": "Legacy", "Width": 1280, "Height": 720}]
+
+    def ResetIntellisearchAnalysis(self):
+        return self.intellisearch_returns
+
+    def SetName(self, name):
+        if not self.set_name_works:
+            return False
+        names = self.resolve.pm.names
+        if self.name in names:
+            names[names.index(self.name)] = name
+        self.name = name
+        return True
+
+    def DeleteRenderPreset(self, name):
+        self._deliver()
+        if name not in self.presets:
+            return False
+        self.presets.remove(name)
+        if name in self.quick_export:
+            self.quick_export.remove(name)
+        return True
+
+    def UpdateRenderPreset(self, name):
+        self.updated.append(name)
+        return name in self.presets
+
+    def SetQuickExportEnabledForRenderPreset(self, name, enabled):
+        if not self.quick_export_works:
+            return True
+        if enabled and name not in self.quick_export:
+            self.quick_export.append(name)
+        if not enabled and name in self.quick_export:
+            self.quick_export.remove(name)
+        return True
+
+    def GetQuickExportRenderPresets(self):
+        return list(self.quick_export)
+
+    def GetAudioRenderFormats(self):
+        return dict(self.audio_formats)
+
+    def GetAudioRenderCodecs(self, fmt):
+        return dict(self.audio_codecs.get(fmt, {}))
+
+    def LoadBurnInPreset(self, name):
+        self.loaded_burn_in = name
+        return True
+
+    def GetRemoteRenderingWorkstations(self):
+        self._deliver()
+        return list(self.workstations)
+
+    def GetRenderJobRemoteWorkstation(self, job_id):
+        self._deliver()
+        return self.job_workstations.get(job_id, "")
+
+    def SetRenderJobRemoteWorkstation(self, job_id, workstation):
+        self._deliver()
+        self.job_workstations[job_id] = workstation
+        return True
+
 
 class FakeProjectManager:
     def __init__(self, resolve):
@@ -352,6 +468,22 @@ class FakeProjectManager:
     def GetFolderListInCurrentFolder(self):
         return ["F1"]
 
+    folder = ""  # the Project Manager folder; "" is the root (measured on 21.2.1.7)
+
+    def GetCurrentFolder(self):
+        return self.folder
+
+    def GetProjectAttributesInCurrentFolder(self):
+        return {
+            n: {
+                "lastModifiedDate": "2026-12-12T18:32:44-05:00",
+                "creationDate": "2026-12-12T17:28:49-05:00",
+                "notes": "",
+                "liveCollaborationMode": "single_user",
+            }
+            for n in self.names
+        }
+
     # project library (21.2.1)
     def GetCurrentProjectLibrary(self):
         return dict(self.library)
@@ -381,6 +513,8 @@ class FakeStorage:
         self.files = [f"/media/clip{i:03d}.mov" for i in range(5)]
         self.calls: list = []
         self.revealed = True
+        self.matte_returns: object = True
+        self.pool = None  # set by FakeResolve to the project's media pool
 
     def GetMountedVolumeList(self):
         return ["/Volumes/A"]
@@ -400,6 +534,17 @@ class FakeStorage:
     def RevealInStorage(self, path):
         return self.revealed
 
+    def AddClipMattesToMediaPool(self, item, paths, eye=None):
+        self.calls.append(("clip_mattes", item.GetUniqueId(), list(paths), eye))
+        if self.matte_returns is False:
+            return False
+        self.pool.mattes.setdefault(item.GetUniqueId(), []).extend(paths)
+        return True
+
+    def AddTimelineMattesToMediaPool(self, paths):
+        self.calls.append(("timeline_mattes", list(paths)))
+        return [FakeItem(p.rsplit("/", 1)[-1]) for p in paths]
+
 
 class FakeResolve:
     def __init__(self, version="21.2.1.7"):
@@ -411,6 +556,26 @@ class FakeResolve:
         self.keyframe_mode = 0
         self.keyframe_none_off_color = False
         self.storage = FakeStorage()
+        self.storage.pool = self.pm.current.media_pool
+        self.burn_in_presets = ["Burn A"]
+        self.extras = [
+            {
+                "name": "AI Slate ID",
+                "description": "AI Slate ID",
+                "status": "notInstalled",
+                "progress": 0.0,
+                "downloadSize": 5_643_811_969,
+                "installedSize": 5_643_683_348,
+            },
+            {
+                "name": "AI Speech Generator",
+                "description": "AI Speech Generator",
+                "status": "installed",
+                "progress": 1.0,
+                "downloadSize": 1_000,
+                "installedSize": 2_000,
+            },
+        ]
 
     def GetCurrentPage(self):
         return self.page
@@ -468,6 +633,30 @@ class FakeResolve:
     def ExportLayoutPreset(self, name, path):
         with open(path, "w") as fh:
             fh.write("<layout/>")
+        return True
+
+    def GetBurnInPresetList(self):
+        return list(self.burn_in_presets)
+
+    def DeleteBurnInPreset(self, name):
+        if name in self.burn_in_presets:
+            self.burn_in_presets.remove(name)
+            return True
+        return False
+
+    def GetExtrasPackages(self):
+        return [dict(e) for e in self.extras]
+
+    def InstallExtrasPackage(self, name):
+        for e in self.extras:
+            if e["name"] == name:
+                e["status"], e["progress"] = "downloading", 0.01
+        return True
+
+    def UninstallExtrasPackage(self, name):
+        for e in self.extras:
+            if e["name"] == name:
+                e["status"], e["progress"] = "notInstalled", 0.0
         return True
 
     def GetKeyframeMode(self):

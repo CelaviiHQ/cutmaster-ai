@@ -194,6 +194,15 @@ for _group in (
         "TimelineItem.GetCDL",
         "Graph.GetNodeEnabled",
     ),
+    _rows("21.0.2", "UP-M 21.0.2.4", "Project.ResetIntellisearchAnalysis"),
+    _rows(
+        "21.0.4",
+        "UP-M free 21.0.4.5",
+        "ProjectManager.GetProjectAttributesInCurrentFolder",
+        "Resolve.GetBurnInPresetList",
+        "Resolve.DeleteBurnInPreset",
+        "Resolve.GetLayoutPresetList",
+    ),
     _rows(
         "21.2.1",
         "changelog 21.2.1",
@@ -224,6 +233,15 @@ FLOORS["TimelineItem.SetVoiceIsolationState"] = Floor(
 )
 FLOORS["MediaPoolItem.GetAudioMapping"] = Floor(None, _DOC, "stub only")
 FLOORS["TimelineItem.GetSourceAudioChannelMapping"] = Floor(None, _DOC, "stub only")
+# L3 Phase 3: the inherit-timeline flag came with the 21.1 output blanking; ImportIntoTimeline is
+# in the stub with no changelog date.
+FLOORS["TimelineItem.GetUseTimelineForOutputBlanking"] = Floor(
+    "21.1", _DOC, "changelog 21.1 (output blanking)"
+)
+FLOORS["TimelineItem.SetUseTimelineForOutputBlanking"] = Floor(
+    "21.1", _DOC, "changelog 21.1 (output blanking)"
+)
+FLOORS["Timeline.ImportIntoTimeline"] = Floor(None, _DOC, "stub only")
 
 # Names absent on every known build (never dated). ``traps`` carries the matching rows.
 UNDATED: dict[str, str] = {

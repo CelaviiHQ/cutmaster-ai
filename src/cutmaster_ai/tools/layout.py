@@ -13,11 +13,15 @@ from ..errors import (
     ResolveError,
     ResolveNotRunning,
     WriteNotApplied,
+    _requires_method,
     api_has,
     safe_resolve_call,
 )
 from ..resolve import _boilerplate, build_at_least, get_resolve, resolve_safe_dir_ex
+from ..safety.destructive import register_destructive
 from .render import _confined, _export_to_folder
+
+register_destructive("cutmaster_delete_burn_in_preset", rating="medium")
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -199,6 +203,19 @@ def cutmaster_import_layout_preset(path: str, name: str = "") -> str:
     return f"Layout preset imported from {full}."
 
 
+@mcp.tool
+@safe_resolve_call
+def cutmaster_list_layout_presets() -> str:
+    """List the UI layout preset names (needs Resolve 21.0.4).
+
+    Use these names with ``cutmaster_load_layout_preset``, ``cutmaster_update_layout_preset``,
+    ``cutmaster_delete_layout_preset`` and ``cutmaster_export_layout_preset``.
+    """
+    resolve = _resolve()
+    _requires_method(resolve, "GetLayoutPresetList", "21.0.4")
+    return json.dumps(_layout_names(resolve) or [], indent=2)
+
+
 # ---------------------------------------------------------------------------
 # Burn-in presets
 # ---------------------------------------------------------------------------
@@ -236,6 +253,84 @@ def cutmaster_export_burn_in_preset(name: str, path: str) -> str:
     """
     resolve = _resolve()
     return json.dumps(_export_to_folder(resolve.ExportBurnInPreset, name, path), indent=2)
+
+
+def _burn_in_names(resolve) -> list[str] | None:
+    """``GetBurnInPresetList()`` (21.0.4+), or ``None`` on a build without it."""
+    if not api_has(resolve, "GetBurnInPresetList"):
+        return None
+    return [str(n) for n in (resolve.GetBurnInPresetList() or [])]
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_list_burn_in_presets() -> str:
+    """List the burn-in preset names (needs Resolve 21.0.4)."""
+    resolve = _resolve()
+    _requires_method(resolve, "GetBurnInPresetList", "21.0.4")
+    return json.dumps(_burn_in_names(resolve) or [], indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_load_burn_in_preset(name: str) -> str:
+    """Make a burn-in preset the project's active one.
+
+    Resolve accepts a missing name, so a True return is not proof: the name is checked
+    against the preset list first (Resolve 21.0.4+), and there is no call that reads the
+    active preset back, so the result says it is not verified. The per-clip variant is
+    ``TimelineItem.LoadBurnInPreset``.
+
+    Args:
+        name: A preset from ``cutmaster_list_burn_in_presets`` (import one with
+            ``cutmaster_import_burn_in_preset``).
+    """
+    resolve, project, _ = _boilerplate()
+    names = _burn_in_names(resolve)
+    if names is not None and name not in names:
+        raise AddressNotFound(
+            f"burn-in preset {name!r} not found. Available: {', '.join(names) or 'none'}.",
+            unresolved=[name],
+        )
+    with restoring_page(resolve):
+        returned = project.LoadBurnInPreset(name)
+    if not returned:
+        raise WriteNotApplied(f"LoadBurnInPreset({name!r}) returned {returned!r}.")
+    return json.dumps(
+        {
+            "loaded": True,
+            "name": name,
+            "validated_against_list": names is not None,
+            "verified": False,
+            "note": "Resolve has no call that reads the active burn-in preset back.",
+        }
+    )
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_delete_burn_in_preset(name: str) -> str:
+    """Delete a burn-in preset and confirm it is gone (needs Resolve 21.0.4).
+
+    No scripting call creates a burn-in preset; only imported ones can be removed again.
+
+    Args:
+        name: A preset from ``cutmaster_list_burn_in_presets``.
+    """
+    resolve = _resolve()
+    _requires_method(resolve, "DeleteBurnInPreset", "21.0.4")
+    names = _burn_in_names(resolve) or []
+    if name not in names:
+        raise AddressNotFound(
+            f"burn-in preset {name!r} not found. Available: {', '.join(names) or 'none'}.",
+            unresolved=[name],
+        )
+    returned = resolve.DeleteBurnInPreset(name)
+    if name in (_burn_in_names(resolve) or []):
+        raise WriteNotApplied(
+            f"DeleteBurnInPreset({name!r}) returned {returned!r} but the preset is still listed."
+        )
+    return json.dumps({"deleted": True, "name": name})
 
 
 # ---------------------------------------------------------------------------

@@ -30,10 +30,12 @@ Extras download; Resolve falls back to its built-in models when it is missing.
 """
 
 import json
+import re
 
 from .. import addressing, compat
 from ..config import mcp
 from ..errors import (
+    ConfirmationRequired,
     InvalidAddress,
     ResolveVersionTooOld,
     WriteNotApplied,
@@ -41,8 +43,11 @@ from ..errors import (
     safe_resolve_call,
 )
 from ..readback import ai_result
-from ..resolve import _boilerplate, _require_studio, build_at_least, resolve_build
+from ..resolve import _boilerplate, _require_studio, build_at_least, is_studio, resolve_build
+from ..safety.destructive import register_destructive
 from .media_pool import _resolve_bin, _resolve_clip, run_status_job
+
+register_destructive("clear_folder_transcription", rating="medium")
 
 #: Lowest build that takes each ``TranscribeAudio`` / ``ClearTranscription`` argument.
 _SPEAKER_DETECTION_FLOOR = "21.0"
@@ -279,4 +284,357 @@ def cutmaster_transcribe_folder(
         clips,
         wait_seconds,
         f"folder {folder.GetName()!r}",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 (L2-P-014, P-015, P-023, P-027): read, clear a folder, probe, write
+# ---------------------------------------------------------------------------
+
+_ELLIPSES = ("\u2026", "...")
+
+
+def _frames_between(tc: str | None, start_tc: str | None, fps) -> int | None:
+    """Frames of ``tc`` after ``start_tc`` (the file-relative frame), or None when unreadable."""
+    try:
+        return addressing.timecode_to_frames(tc, fps) - addressing.timecode_to_frames(start_tc, fps)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _shape_transcription(raw: dict, include_words: bool, start_tc, fps, as_frames: bool) -> dict:
+    segments = []
+    for seg in raw.get("segments") or []:
+        row = {k: seg.get(k) for k in ("start", "end", "text", "speaker")}
+        if as_frames:
+            row["start_frame"] = _frames_between(seg.get("start"), start_tc, fps)
+            row["end_frame"] = _frames_between(seg.get("end"), start_tc, fps)
+        if include_words:
+            row["words"] = [
+                {k: w.get(k) for k in ("start", "end", "text")} for w in seg.get("words") or []
+            ]
+        segments.append(row)
+    return {"language": raw.get("language"), "segments": segments}
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_clip_transcription(
+    clip_name: str = "",
+    clip_id: str = "",
+    include_words: bool = False,
+    use_nested_clip_transcription: bool = False,
+    frames: bool = False,
+) -> str:
+    """Read the transcript Resolve holds for a pool clip (``GetTranscription``, Resolve 21.1+).
+
+    Returns ``{language, segments: [{start, end, text, speaker, words?}], status}``.  Times are the
+    clip's SOURCE timecode strings (``'(...)'`` text is silence), so a clip that starts at
+    ``Start TC`` 01:00:00:00 reports times from 01:00:00:00; ``frames=true`` adds file-relative
+    ``start_frame``/``end_frame`` (timecode minus ``Start TC``, at the clip ``FPS``).  A timeline's
+    pool item needs ``use_nested_clip_transcription``.  Below 21.1 only the ``Transcription``
+    property exists: a preview, flagged ``truncated`` when it ends in an ellipsis.
+
+    Args:
+        clip_name: Clip name (ambiguous names are an error).
+        clip_id: Clip unique id (preferred).
+        include_words: Add each segment's word list with times.
+        use_nested_clip_transcription: Read a nested timeline clip's transcript.
+        frames: Add file-relative frame numbers next to the timecodes.
+    """
+    if not (clip_id or clip_name).strip():
+        raise InvalidAddress("clip_id or clip_name is required.")
+    _, _, media_pool = _boilerplate()
+    clip = _resolve_clip(media_pool, clip_id, clip_name)
+    props = compat.get_clip_property(clip)
+    out = {
+        "unique_id": clip.GetUniqueId(),
+        "name": clip.GetName(),
+        "status": props.get("Transcription Status") or "",
+    }
+    if not api_has(clip, "GetTranscription"):
+        preview = (clip.GetMetadata() or {}).get("Transcription") or ""
+        out.update(
+            language=None,
+            segments=[],
+            preview=preview,
+            truncated=preview.rstrip().endswith(_ELLIPSES),
+            note="GetTranscription needs Resolve >= 21.1; this is the Transcription property preview",
+        )
+        return json.dumps(out)
+    raw = clip.GetTranscription(True) if use_nested_clip_transcription else clip.GetTranscription()
+    if not isinstance(raw, dict) or not raw.get("segments"):
+        out.update(language=None, segments=[], note="the clip has no transcript")
+        return json.dumps(out)
+    fps = props.get("FPS")
+    out.update(_shape_transcription(raw, include_words, props.get("Start TC"), fps, frames))
+    out["start_tc"] = props.get("Start TC")
+    return json.dumps(out)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_clear_folder_transcription(folder_name: str = "", folder_id: str = "") -> str:
+    """Clear Resolve's transcripts from every clip in a bin and its sub-bins (Studio).
+
+    ``Folder.ClearTranscription`` takes no arguments, so nested-clip transcripts cannot be cleared
+    here (``cutmaster_clear_clip_transcription`` can).  Returns ``{clips_in_scope, cleared,
+    still_transcribed}`` from a read of each clip's ``Transcription Status``.
+
+    Args:
+        folder_name: Bin name or path ('' = the root bin, the whole pool).
+        folder_id: Bin unique id (preferred).
+    """
+    _require_studio("ClearTranscription")
+    _, _, media_pool = _boilerplate()
+    folder = (
+        _resolve_bin(media_pool, folder_name, folder_id, allow_root=True)
+        if (folder_name or folder_id)
+        else media_pool.GetRootFolder()
+    )
+    clips = [clip for _, clip in addressing.walk_clips(folder)]
+    had = [c for c in clips if compat.get_clip_property(c).get("Transcription Status")]
+    result = ai_result(folder.ClearTranscription())
+    if not result:
+        raise WriteNotApplied(
+            f"Resolve did not clear transcriptions in {folder.GetName()!r}: "
+            f"{result.reason or 'returned False'}"
+        )
+    left = [c.GetName() for c in had if compat.get_clip_property(c).get("Transcription Status")]
+    if left:
+        raise WriteNotApplied(
+            f"ClearTranscription returned True but these clips still have one: {left}"
+        )
+    return json.dumps(
+        {
+            "folder_id": folder.GetUniqueId(),
+            "clips_in_scope": len(clips),
+            "cleared": len(had),
+            "still_transcribed": 0,
+        }
+    )
+
+
+#: ``(object, method, floor)`` rows for the capability probe; floors from Blackmagic's changelog.
+_CAPABILITY_ROWS = (
+    ("MediaPoolItem", "TranscribeAudio", "21.0"),
+    ("MediaPoolItem", "ClearTranscription", "21.0"),
+    ("MediaPoolItem", "GetTranscription", "21.1"),
+    ("MediaPoolItem", "SetTranscription", "21.1.2"),
+    ("Folder", "TranscribeAudio", "21.0"),
+    ("Folder", "ClearTranscription", "21.0"),
+    ("Project", "GetTranscribeAudioStatus", "21.1.1"),
+    ("Project", "GetAnalyzeForSlateStatus", "21.1.1"),
+    ("Project", "GetSmartReframeStatus", "21.1.1"),
+    ("MediaPool", "CreateMulticamClip", "21.1"),
+    ("MediaPoolItem", "GetParentFolder", "21.1.2"),
+    ("MediaPoolItem", "ExportThumbnails", "21.2"),
+    ("Resolve", "GetExtrasPackages", "21.2"),
+    ("Folder", "SetName", "21.2.1"),
+)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_transcription_capabilities() -> str:
+    """What transcription and related AI calls this Resolve can do, before a long call is made.
+
+    Read-only, runs nothing.  Returns the edition (Studio or not), the build, one row per method
+    ``{object, method, present, floor, meets_floor}`` (``present`` is a real callable check),
+    the Extras packages when Resolve 21.2+ lists them, and the ``Transcription Status`` of the
+    first clip in the current bin.  Call it before ``cutmaster_transcribe_folder``.
+    """
+    resolve, project, media_pool = _boilerplate()
+    build = resolve_build()
+    folder = media_pool.GetCurrentFolder() or media_pool.GetRootFolder()
+    clip = next(iter(folder.GetClipList() or []), None) or next(
+        (c for _, c in addressing.walk_clips(media_pool.GetRootFolder())), None
+    )
+    objects = {
+        "MediaPoolItem": clip,
+        "Folder": folder,
+        "Project": project,
+        "MediaPool": media_pool,
+        "Resolve": resolve,
+    }
+    rows = []
+    for obj_name, method, floor in _CAPABILITY_ROWS:
+        target = objects[obj_name]
+        rows.append(
+            {
+                "object": obj_name,
+                "method": method,
+                "present": api_has(target, method) if target is not None else None,
+                "floor": floor,
+                "meets_floor": build_at_least(floor),
+            }
+        )
+    out: dict = {
+        "studio": bool(is_studio()),
+        "build": build.version,
+        "methods": rows,
+        "first_clip_transcription_status": (
+            compat.get_clip_property(clip).get("Transcription Status") or "" if clip else None
+        ),
+    }
+    if api_has(resolve, "GetExtrasPackages"):
+        out["extras_packages"] = [
+            {"name": p.get("name"), "status": p.get("status")}
+            for p in resolve.GetExtrasPackages() or []
+        ]
+    else:
+        out["extras_packages"] = None
+        out["extras_note"] = (
+            "Resolve.GetExtrasPackages needs 21.2; installed packs cannot be listed"
+        )
+    return json.dumps(out, indent=2)
+
+
+_TC_RE = re.compile(r"^(\d+):(\d\d):(\d\d)[:;](\d\d+)$")
+
+
+def _tc_key(value, where: str) -> tuple[int, int, int, int]:
+    m = _TC_RE.match(value) if isinstance(value, str) else None
+    if not m:
+        raise InvalidAddress(f"{where} must be a timecode string like 00:00:01:00, got {value!r}")
+    return tuple(int(g) for g in m.groups())  # type: ignore[return-value]
+
+
+def validate_transcription(data) -> dict:
+    """Check a transcript against the rules ``SetTranscription`` documents (README 21.1.2).
+
+    ``segments`` non-empty; every segment a non-empty ``words`` list and every word a ``text``;
+    a segment has ``start`` and ``end`` unless its first and last words carry them; times are
+    timecode strings in ascending order, segments not overlapping; ``language`` and ``speaker``
+    optional.  Returns the dict unchanged; raises ``InvalidAddress`` naming the first problem.
+    """
+    if not isinstance(data, dict):
+        raise InvalidAddress("transcription must be an object {language?, segments: [...]}")
+    segments = data.get("segments")
+    if not isinstance(segments, list) or not segments:
+        raise InvalidAddress("segments must be a non-empty list (use ClearTranscription to remove)")
+    if "language" in data and not isinstance(data["language"], str):
+        raise InvalidAddress("language must be a string")
+    previous_end = None
+    for i, seg in enumerate(segments):
+        where = f"segments[{i}]"
+        if not isinstance(seg, dict):
+            raise InvalidAddress(f"{where} must be an object")
+        words = seg.get("words")
+        if not isinstance(words, list) or not words:
+            raise InvalidAddress(f"{where}.words must be a non-empty list")
+        for j, word in enumerate(words):
+            if (
+                not isinstance(word, dict)
+                or not isinstance(word.get("text"), str)
+                or not word["text"]
+            ):
+                raise InvalidAddress(f"{where}.words[{j}] needs a non-empty text")
+        start = seg.get("start", words[0].get("start"))
+        end = seg.get("end", words[-1].get("end"))
+        if start is None or end is None:
+            raise InvalidAddress(
+                f"{where} needs start and end, or first/last words that carry them"
+            )
+        start_k, end_k = _tc_key(start, f"{where}.start"), _tc_key(end, f"{where}.end")
+        if end_k < start_k:
+            raise InvalidAddress(f"{where} ends ({end}) before it starts ({start})")
+        if previous_end is not None and start_k < previous_end:
+            raise InvalidAddress(f"{where} starts ({start}) before the previous segment ends")
+        previous_end = end_k
+        last = start_k
+        for j, word in enumerate(words):
+            for edge in ("start", "end"):
+                if word.get(edge) is None:
+                    continue
+                key = _tc_key(word[edge], f"{where}.words[{j}].{edge}")
+                if key < last:
+                    raise InvalidAddress(f"{where}.words[{j}].{edge} is out of order")
+                last = key
+    return data
+
+
+def _spoken_words(transcription: dict) -> list[str]:
+    return [
+        w.get("text")
+        for seg in transcription.get("segments") or []
+        for w in seg.get("words") or []
+        if w.get("text") != "(...)"
+    ]
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_set_clip_transcription(
+    transcription: dict,
+    clip_name: str = "",
+    clip_id: str = "",
+    confirm: bool = False,
+) -> str:
+    """Store a transcript made elsewhere (e.g. Deepgram) on a pool clip (``SetTranscription``, 21.1.2+).
+
+    ``transcription`` is the shape ``cutmaster_get_clip_transcription`` returns, with ``words`` on
+    every segment (see ``validate_transcription`` for the rules; times are the clip's source
+    timecodes).  Resolve rebuilds each segment's ``text`` by joining its word texts with nothing
+    between them, so the words carry their own space the way its own transcripts do (``" Hello,"``,
+    ``" world"``).  It REPLACES an existing transcript:
+    pass ``confirm=true`` when the clip has one; the old one comes back as ``previous``.  Unknown
+    speaker names are enrolled in the project (listed as ``new_speakers``).  Read back and compared;
+    a timeline's own transcript cannot be set.
+
+    Args:
+        transcription: ``{language?, segments: [{start?, end?, speaker?, words: [{text, start?, end?}]}]}``.
+        clip_name: Clip name (ambiguous names are an error).
+        clip_id: Clip unique id (preferred).
+        confirm: Allow replacing an existing transcript.
+    """
+    validate_transcription(transcription)
+    _require_studio("SetTranscription")
+    _, _, media_pool = _boilerplate()
+    clip = _resolve_clip(media_pool, clip_id, clip_name)
+    if build_at_least("21.1.2") is False or not api_has(clip, "SetTranscription"):
+        raise ResolveVersionTooOld(
+            f"SetTranscription needs Resolve >= 21.1.2; this build is {resolve_build().version}",
+            build=resolve_build().version,
+            floor="21.1.2",
+        )
+    kind = str(compat.get_clip_property(clip, "Type") or "")
+    if kind.lower() in ("timeline", "compound"):
+        raise InvalidAddress(
+            f"{clip.GetName()!r} is a {kind}: a timeline's transcript is generated from its clips"
+        )
+    previous = clip.GetTranscription() if api_has(clip, "GetTranscription") else None
+    has_previous = isinstance(previous, dict) and bool(previous.get("segments"))
+    if has_previous and not confirm:
+        raise ConfirmationRequired(
+            f"{clip.GetName()!r} already has a transcript with {len(previous['segments'])} segment(s); "
+            "SetTranscription replaces it",
+            remediation="Pass confirm=true; the old transcript is returned as 'previous'.",
+        )
+    old_speakers = {s.get("speaker") for s in (previous or {}).get("segments", [])} - {None}
+    result = clip.SetTranscription(transcription)
+    got = clip.GetTranscription()
+    sent_words, got_words = _spoken_words(transcription), _spoken_words(got or {})
+    if not (
+        isinstance(got, dict)
+        and len(got.get("segments") or []) == len(transcription["segments"])
+        and sent_words == got_words
+    ):
+        raise WriteNotApplied(
+            f"SetTranscription returned {result!r} but the clip reads back "
+            f"{len((got or {}).get('segments') or [])} segment(s) / {len(got_words)} word(s) "
+            f"instead of {len(transcription['segments'])} / {len(sent_words)}"
+        )
+    new_speakers = sorted(
+        {s.get("speaker") for s in transcription["segments"]} - {None} - old_speakers
+    )
+    return json.dumps(
+        {
+            "unique_id": clip.GetUniqueId(),
+            "segments": len(got["segments"]),
+            "status": compat.get_clip_property(clip).get("Transcription Status") or "",
+            "new_speakers": new_speakers,
+            "previous": previous if has_previous else None,
+            "verified": True,
+        }
     )

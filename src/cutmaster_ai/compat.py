@@ -112,7 +112,11 @@ def get_setting(obj, name: str):
     """One setting: ``GetSettings()[name]``, else ``GetSetting(name)``.  Missing key -> None."""
     called, res = _try(obj, "GetSettings")
     if called and isinstance(res, dict):
-        return res.get(name)
+        if name in res:
+            return res[name]
+        # Timeline ``useCustomSettings`` is missing from GetSettings() but readable singly (21.2.1.7)
+        _, one = _try(obj, "GetSetting", name)
+        return None if one in ("", None) else one
     _note_fallback("GetSetting(name)")
     called, res = _try(obj, "GetSetting", name)
     return res if called else None

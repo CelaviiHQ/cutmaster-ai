@@ -26,6 +26,8 @@ from ..errors import (
     ResolveVersionTooOld,
     TimelineNotFound,
     WriteNotApplied,
+    _requires_method,
+    api_has,
     safe_resolve_call,
 )
 from ..resolve import _boilerplate, resolve_safe_dir_ex
@@ -78,17 +80,24 @@ def _next_version_name(name: str, names: list[str]) -> str:
 
 
 def _find_folder_for(mp, clips):
-    """The one media pool bin that holds every clip in ``clips``."""
+    """``(folder, in_one_bin)``: the bin that holds every clip, else the first clip's bin.
+
+    Resolve builds a timeline from clips that sit in several bins (measured on 21.2.1.7,
+    api_verification F-049), so a spread is a note for the caller, not an error.
+    """
     wanted = {c.GetUniqueId() for c in clips}
+    first = None
     for _path, folder in addressing.enumerate_bins(mp):
         ids = {c.GetUniqueId() for c in folder.GetClipList() or []}
         if wanted <= ids:
-            return folder
-    raise InvalidClipInfo(
-        "the clips are not all in one media pool bin; CreateTimelineFromClips reads the "
-        "current bin, so create the timeline from one bin's clips",
-        code="CLIP_NOT_IN_CURRENT_FOLDER",
-    )
+            return folder, True
+        if first is None and clips[0].GetUniqueId() in ids:
+            first = folder
+    if first is None:
+        raise InvalidClipInfo(
+            "the first clip was not found in any media pool bin", code="CLIP_NOT_IN_ANY_BIN"
+        )
+    return first, False
 
 
 def _set_folder_checked(mp, folder) -> None:
@@ -100,6 +109,30 @@ def _set_folder_checked(mp, folder) -> None:
     )
     if res["verified"] is not True:
         raise WriteNotApplied("SetCurrentFolder did not make the clips' bin current")
+
+
+def _floor_notes(clips, tl_fps) -> list[dict]:
+    """Expected placed length of each clip whose rate differs from the timeline's."""
+    notes = []
+    if not tl_fps:
+        return notes
+    for c in clips:
+        try:
+            fps = float(compat.get_clip_property(c, "FPS"))
+            frames = int(float(compat.get_clip_property(c, "Frames")))
+        except (TypeError, ValueError):
+            continue
+        if abs(fps - tl_fps) <= 0.01:
+            continue
+        notes.append(
+            {
+                "clip": c.GetName(),
+                "source_frames": frames,
+                "clip_fps": fps,
+                "placed_frames": addressing.source_frames_to_timeline(fps, tl_fps, frames),
+            }
+        )
+    return notes
 
 
 def _append_and_verify(resolve, project, mp, tl, rows: list[dict], warnings: list[str]) -> dict:
@@ -165,9 +198,10 @@ def cutmaster_list_timelines() -> str:
         tl = project.GetTimelineByIndex(i)
         if tl:
             uid = tl.GetUniqueId()
-            rows.append(
-                {"index": i, "name": tl.GetName(), "unique_id": uid, "is_current": uid == current}
-            )
+            row = {"index": i, "name": tl.GetName(), "unique_id": uid, "is_current": uid == current}
+            if api_has(tl, "GetIsEnabled"):  # 21.1.2
+                row["enabled"] = tl.GetIsEnabled()
+            rows.append(row)
     return json.dumps({"timelines": rows, "count": len(rows)}, indent=2)
 
 
@@ -305,15 +339,20 @@ def cutmaster_create_timeline_from_clips(
 
     Args:
         name: Timeline name.
-        clip_names: Clip names, ids or file paths from the media pool (one bin).
+        clip_names: Clip names, ids or file paths from the media pool (bins may differ).
         if_exists: 'fail' or 'version' (the next free ``<name>_vNN``).
         make_current: Leave the new timeline current.
     """
     resolve, project, mp = _boilerplate()
     final, _ = _unused_name(project, name, if_exists, allow_reuse=False)
     clips = addressing.resolve_clips(mp, clip_names)
-    folder = _find_folder_for(mp, clips)
+    folder, in_one_bin = _find_folder_for(mp, clips)
     warnings: list[str] = []
+    if not in_one_bin:
+        warnings.append(
+            "the clips sit in different bins; Resolve accepts that (measured), and the new "
+            "timeline's pool item lands in the first clip's bin"
+        )
     rows = clipinfo.validate_clip_infos(
         None,
         [{"mediaPoolItem": c} for c in clips],
@@ -826,6 +865,241 @@ def cutmaster_set_track_lock(
 
 
 # ---------------------------------------------------------------------------
+# Track info, start timecode, per-timeline settings, enabled flag (Phase 3)
+# ---------------------------------------------------------------------------
+
+_TC = re.compile(r"^\d{2}:\d{2}:\d{2}[:;]\d{2}$")
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_track_info(track_type: str, track_index: int, timeline: str = "") -> str:
+    """Get a track's name, sub type, enabled and locked state, and item count.
+
+    ``item_count`` counts what ``GetItemListInTrack`` returns, which on Resolve 21.1+
+    includes transitions.  ``sub_type`` is '' for video tracks and e.g. 'stereo' for audio.
+
+    Args:
+        track_type: 'video', 'audio', or 'subtitle'.
+        track_index: 1-based track index.
+        timeline: Timeline name or unique id; empty = the current timeline.
+    """
+    reads = (
+        "GetTrackCount",
+        "GetTrackName",
+        "GetTrackSubType",
+        "GetIsTrackEnabled",
+        "GetIsTrackLocked",
+        "GetItemListInTrack",
+    )
+    _, project, _ = _boilerplate()
+    with _timeline_scope(project, timeline, reads) as tl:
+        _require_track(tl, track_type, track_index)
+        info = {
+            "track": f"{track_type} {track_index}",
+            "name": tl.GetTrackName(track_type, track_index),
+            "sub_type": tl.GetTrackSubType(track_type, track_index),
+            "enabled": tl.GetIsTrackEnabled(track_type, track_index),
+            "locked": tl.GetIsTrackLocked(track_type, track_index),
+            "item_count": len(tl.GetItemListInTrack(track_type, track_index) or []),
+        }
+    return json.dumps(info, indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_set_timeline_start_timecode(timecode: str, timeline: str = "") -> str:
+    """Set a timeline's start timecode (``HH:MM:SS:FF``) and read it back.
+
+    Every item's timeline-absolute frame shifts with the start (86400 at 24 fps is
+    01:00:00:00), so re-read item positions afterwards.  Clips before the new origin
+    drop on an offline import.  The caller's current timeline is restored.
+
+    Args:
+        timecode: New start timecode, e.g. '01:00:00:00' ('HH:MM:SS;FF' for drop frame).
+        timeline: Timeline name or unique id; empty = the current timeline.
+    """
+    if not isinstance(timecode, str) or not _TC.match(timecode.strip()):
+        raise InvalidAddress(f"timecode must look like HH:MM:SS:FF, got {timecode!r}")
+    want = timecode.strip()
+    _, project, _ = _boilerplate()
+    with context.restoring_timeline(project), _timeline_scope(project, timeline) as tl:
+        before = {"timecode": tl.GetStartTimecode(), "frame": tl.GetStartFrame()}
+        res = readback.verify_by_readback(
+            lambda: tl.SetStartTimecode(want),
+            tl.GetStartTimecode,
+            want.replace(";", ":"),
+            compare=lambda e, a: str(a).replace(";", ":") == e,
+        )
+        after = {"timecode": tl.GetStartTimecode(), "frame": tl.GetStartFrame()}
+    if res["verified"] is not True:
+        raise WriteNotApplied(
+            f"SetStartTimecode returned {res['write_result']!r} but the start reads {after['timecode']!r}"
+        )
+    return json.dumps(
+        {
+            "requested": want,
+            "before": before,
+            "after": after,
+            "verified": True,
+            "warnings": [
+                "item frames are timeline-absolute and shifted with the start; re-read them",
+                "clips before the new origin drop on an offline import",
+            ],
+        },
+        indent=2,
+    )
+
+
+def _custom_settings_flag(tl) -> str | None:
+    """``useCustomSettings`` as Resolve reports it ('0' or '1'); it is absent from GetSettings()."""
+    value = compat.get_setting(tl, "useCustomSettings")
+    return None if value in (None, "") else str(value)
+
+
+def _settings_arg(settings) -> dict:
+    if isinstance(settings, str):
+        try:
+            settings = json.loads(settings)
+        except ValueError as exc:
+            raise InvalidAddress(f"settings is not valid JSON: {exc}") from exc
+    if not isinstance(settings, dict) or not settings:
+        raise InvalidAddress("settings must be a non-empty object of {key: value}")
+    return dict(settings)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_timeline_setting(key: str = "", timeline: str = "") -> str:
+    """Get a timeline setting, or all of them with an empty ``key``.
+
+    Settings are the timeline's own (resolution, frame rate, ...) only while
+    ``useCustomSettings`` is '1'; at '0' Resolve returns the project's.  Values are
+    strings except ``timelineFrameRate`` (a number).
+
+    Args:
+        key: Setting name (e.g. 'timelineResolutionWidth'); empty = every setting.
+        timeline: Timeline name or unique id; empty = the current timeline.
+    """
+    _, project, _ = _boilerplate()
+    with _timeline_scope(project, timeline, ("GetSettings", "GetSetting")) as tl:
+        custom = _custom_settings_flag(tl)
+        if key:
+            value = compat.get_setting(tl, key)
+            if value is None:
+                raise InvalidAddress(f"{key!r} is not a timeline setting on this build")
+            out = {key: value}
+        else:
+            out = compat.get_settings(tl)
+    return json.dumps({"useCustomSettings": custom, "settings": out}, indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_set_timeline_setting(settings: dict | str, timeline: str = "") -> str:
+    """Set per-timeline settings (resolution, frame rate, ...) and read each back.
+
+    ``cutmaster_set_timeline_format`` writes the project, which only affects new
+    timelines.  Every key except ``useCustomSettings`` can change only while
+    ``useCustomSettings`` is '1', so set that first (the project's settings are kept
+    for the timeline from 21.1.1).  A write that Resolve refuses names the first key.
+
+    Args:
+        settings: Object (or JSON string) of {setting: value}.
+        timeline: Timeline name or unique id; empty = the current timeline.
+    """
+    values = _settings_arg(settings)
+    _, project, _ = _boilerplate()
+    with _timeline_scope(project, timeline) as tl:
+        flag = _custom_settings_flag(tl)
+        others = sorted(k for k in values if k != "useCustomSettings")
+        turning_on = str(values.get("useCustomSettings", "")) in ("1", "True", "true")
+        if others and flag != "1" and not turning_on:
+            raise InvalidAddress(
+                f"{others} can be changed only when useCustomSettings is '1' (it is {flag!r}): "
+                "set useCustomSettings to '1' first (README)"
+            )
+        result = compat.set_settings(tl, values)
+        if not result:
+            raise WriteNotApplied(
+                f"Resolve refused the setting write (key {result.failed_key!r} was the one "
+                "tried); a read-only key, a bad value or useCustomSettings at '0' returns False"
+            )
+        entries = {}
+        for k, want in values.items():
+            got = compat.get_setting(tl, k)
+            entries[k] = {
+                "requested": want,
+                "readback": got,
+                "verified": None if got is None else str(got) == str(want),
+            }
+    bad = [k for k, e in entries.items() if e["verified"] is False]
+    if bad:
+        raise WriteNotApplied(f"settings {bad} were accepted but read back different: {entries}")
+    return json.dumps({"settings": entries, "form": result.form}, indent=2)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_get_timeline_enabled(timeline: str = "") -> str:
+    """Whether a timeline is enabled (Resolve 21.1.2 and later).
+
+    Args:
+        timeline: Timeline name or unique id; empty = the current timeline.
+    """
+    _, project, _ = _boilerplate()
+    with _timeline_scope(project, timeline, ("GetIsEnabled",)) as tl:
+        _requires_method(tl, "GetIsEnabled", "21.1.2")
+        return json.dumps({"timeline": tl.GetName(), "enabled": tl.GetIsEnabled()})
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_set_timeline_enabled(enabled: bool, timeline: str = "") -> str:
+    """Enable or disable a timeline and read the flag back (Resolve 21.1.2 and later).
+
+    Blackmagic says only "enables/disables the timeline".  Measured on 21.2.1.7: a
+    disabled timeline cannot be made current (``SetCurrentTimeline`` returns False), so
+    any tool addressing it with ``timeline=`` fails with ``TIMELINE_SWITCH_FAILED`` until
+    it is enabled again; this tool does not switch timelines, so it can always re-enable.
+    What a disabled timeline does to render or export is not inferred.
+
+    Args:
+        enabled: True to enable, False to disable.
+        timeline: Timeline name or unique id; empty = the current timeline.
+    """
+    _, project, _ = _boilerplate()
+    with _timeline_scope(project, timeline, ("SetIsEnabled",)) as tl:
+        _requires_method(tl, "SetIsEnabled", "21.1.2")
+        if not enabled and _current_id(project) == tl.GetUniqueId():
+            raise InvalidAddress(
+                "this is the current timeline: disabling it leaves Resolve with no current "
+                "timeline (measured on 21.2.1.7). Switch to another timeline first "
+                "(cutmaster_set_current_timeline)"
+            )
+        res = readback.verify_by_readback(
+            lambda: tl.SetIsEnabled(bool(enabled)),
+            tl.GetIsEnabled,
+            bool(enabled),
+            compare=lambda e, a: bool(a) == e,
+        )
+        name = tl.GetName()
+    if res["verified"] is not True:
+        raise WriteNotApplied(
+            f"SetIsEnabled returned {res['write_result']!r} but the timeline reads "
+            f"enabled={res['readback']!r}"
+        )
+    return json.dumps(
+        {
+            "timeline": name,
+            "requested": bool(enabled),
+            "readback": res["readback"],
+            "verified": True,
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
 # Timeline export
 # ---------------------------------------------------------------------------
 
@@ -1100,7 +1374,10 @@ def cutmaster_append_clips_to_timeline(clip_names: list[str], timeline: str = ""
 
     Every name must resolve to one clip or nothing is appended.  A Subtitle pool
     item is refused (appending one aborts Resolve 21+).  The result is proved from
-    the track item counts after saving, not from Resolve's return value.
+    the track item counts after saving, not from Resolve's return value.  A clip whose
+    frame rate differs from the timeline's is placed ``floor(N * timeline_fps / clip_fps)``
+    frames long (measured: 144 frames of 24 fps media on a 23.976 timeline place 143);
+    ``mixed_rate_durations`` lists the expected length per such clip.
 
     Args:
         clip_names: Clip names, ids or file paths to append.
@@ -1120,5 +1397,9 @@ def cutmaster_append_clips_to_timeline(clip_names: list[str], timeline: str = ""
             warnings=warnings,
         )
         result = _append_and_verify(resolve, project, mp, tl, rows, warnings)
+        tl_fps = addressing.timeline_frame_rate(tl)
+    notes = _floor_notes(clips, tl_fps)
+    if notes:
+        result["mixed_rate_durations"] = notes
     result["warnings"] = warnings
     return json.dumps(result, indent=2)
