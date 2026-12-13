@@ -62,6 +62,7 @@ from .intelligence import color_assist  # noqa: F401, E402
 from .intelligence import timeline_critique  # noqa: F401, E402
 from .intelligence import story_critic  # noqa: F401, E402
 from .intelligence import transcription  # noqa: F401, E402
+from .intelligence import look_reference  # noqa: F401, E402 — L7-O-011
 from .cutmaster.media import frame_math  # noqa: F401, E402
 from .cutmaster.media import ffmpeg_audio  # noqa: F401, E402
 from .cutmaster.media import vfr  # noqa: F401, E402
@@ -90,11 +91,13 @@ from .tools import script_plugins  # noqa: F401, E402 — L5
 from .tools import fusion_group  # noqa: F401, E402 — L5 (Phase 7)
 from .tools import audio_qc  # noqa: F401, E402 — L6
 from .tools import knowledge  # noqa: F401, E402 — L0 (Phase 7, O-014)
+from .tools import catalog  # noqa: F401, E402 — L0 (S-004, S-006): search, describe, run tools
 from .workflows import delivery_targets  # noqa: F401, E402 — L1
 from .workflows import project_setup  # noqa: F401, E402 — L1
 from .workflows import grade_qc  # noqa: F401, E402 — L4
 from .workflows import titles  # noqa: F401, E402 — L5
 from .workflows import mix  # noqa: F401, E402 — L6
+from .workflows import look_match  # noqa: F401, E402 — L7-O-013
 from . import prompts  # noqa: F401, E402 — L0 (Phase 7, O-013)
 from . import resources  # noqa: F401, E402
 
@@ -108,3 +111,9 @@ discover_tools(mcp)
 from .safety import destructive as _destructive  # noqa: E402
 
 _destructive.install(mcp)
+
+# Tool surface (L0-S-003 to S-006): what tools/list carries, fixed for the life of the process.
+# After the safety install so toolset hiding and safe-mode hiding see the same registry.
+from . import surface as _surface  # noqa: E402
+
+_surface.install(mcp)

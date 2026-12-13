@@ -1037,7 +1037,8 @@ def cutmaster_fusion_add_tool(
     Args:
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         tool_type: Fusion tool ID (e.g. 'Blur', 'ColorCorrector', 'Transform',
-                   'Background', 'TextPlus', 'Merge', 'MediaIn', 'MediaOut').
+                   'Background', 'TextPlus', 'Merge', 'MediaIn', 'MediaOut'); an installed
+                   Fuse is 'Fuse.<registered id>' (``tool_id`` of ``cutmaster_install_fuse``).
         comp_index: 1-based composition index.
         name: Optional name for the tool.
         scope: item (default), page (Fusion page comp) or effect (with effect_index).

@@ -115,6 +115,8 @@ _SEED: dict[str, DestructiveEntry] = {
     "archive_project": _e("critical", "none", True, "ProjectManager.ArchiveProject"),
     "restore_project": _e("critical", "none", True),
     "switch_database": _e("critical", "none", False),
+    # proxy (L0-S-006): the target's own entry does the gating; this one only audits the proxy call
+    "run_destructive": _e("critical"),
     # high, confirm
     "delete_all_render_jobs": _e("high", "none", True),
     "copy_grades": _e("high", "timeline", True, _COPY_TRAP),

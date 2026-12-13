@@ -14,6 +14,11 @@ import sys
 
 import pytest
 
+# The suite checks the registry: every registered tool, with its full text and schema.  The
+# default surface is `slim` (src/cutmaster_ai/surface.py), tested on its own in test_surface.py.
+os.environ["CUTMASTER_SURFACE"] = "full"
+os.environ.pop("CUTMASTER_TOOLSETS", None)
+
 
 def pytest_collection_modifyitems(config, items):
     if os.environ.get("CUTMASTER_LIVE") == "1":

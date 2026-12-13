@@ -120,6 +120,8 @@ READ_EXACT = frozenset(
         "compare_frames",
         "describe_shot",
         "describe_api",  # L5-P-040: answers from the packaged surface files, no Resolve call
+        "describe_tool",  # L0-S-004: serves the registry's own text, no Resolve call
+        "run_read",  # L0-S-006: proxy for a read tool; refuses any other class
         "ocr_frame",
         "timeline_critique",
         "suggest_markers",
@@ -145,7 +147,10 @@ WRITE_EXACT = frozenset(
     {
         "clear_clip_color",
         "get_render_settings",
+        "run_write",  # L0-S-006: proxy for a write tool; refuses any other class
         "color_assist",  # writes only with apply=True, so it is not read-only
+        "generate_look_reference",  # L7-O-011: writes a folder of images; costs money per call
+        "match_look",  # L7-O-013: adds a grade version and writes one node on it
         "create_subtitles_from_audio",
         "attenuate_lut",  # L4-P-019: writes a new file under <master>/MCP/
         "detect_scene_cuts",
@@ -204,6 +209,7 @@ DESTRUCTIVE_EXACT = frozenset(
         "copy_grades",
         "execute_lua",
         "execute_python",
+        "run_destructive",  # L0-S-006: proxy for a destructive tool; the target's own gate applies
         "finalize_take",
         "import_project",
         "load_version",
@@ -242,11 +248,15 @@ OPEN_WORLD = frozenset(
         "color_assist",
         "compare_frames",
         "describe_shot",
+        "generate_look_reference",  # L7-O-011: sends a frame to the Gemini image model
         "execute_lua",
         "execute_python",
         "install_extras_package",  # L1-P-026: downloads from Blackmagic
         "match_to_reference",
         "ocr_frame",
+        "run_destructive",  # the three proxies can reach the cloud tools above
+        "run_read",
+        "run_write",
         "suggest_markers",
         "timeline_critique",
         "transcribe_timeline",
@@ -258,6 +268,7 @@ OPEN_WORLD = frozenset(
 # ``anthropic/requiresUserInteraction``).
 CRITICAL = frozenset(
     {
+        "run_destructive",  # L0-S-006: it can reach the critical tools below, so the client asks the user
         "archive_project",
         "delete_project",
         "execute_lua",

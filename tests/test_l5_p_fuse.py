@@ -388,3 +388,38 @@ def test_live_fuscript_parses_every_new_template(tid, monkeypatch):
         fuse_plugins.cutmaster_render_fuse_template, tid, {"NAME": "N", "CLASS_ID": "CM_Live"}
     )
     assert out["syntax"]["checker"] in ("fuscript", "luac") and out["syntax"]["ok"] is True
+
+
+# Live render (Resolve 21.2.1.7): which template idioms really render ---------------------------
+
+
+def _template_text(name):
+    return (fuse_plugins._TEMPLATE_DIR / f"{name}.fuse").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "name", ["pass_through", "single_input_image_op", "dual_input_blend", "time_modulator"]
+)
+def test_the_four_basic_templates_use_global_inputs_and_multiprocesspixels(name):
+    # Measured: `self.Input:GetValue(req)` in Process fails ("bad argument #5 to 'ffi_op_getvalue'")
+    # and the tool renders black; globals returned by AddInput/AddOutput work, and so does
+    # MultiProcessPixels with named parameters (Image:ProcessPixels with a closure does not).
+    text = _template_text(name)
+    assert not re.search(
+        r"self\.(Input|Output|Background|Foreground|Amount|Blend|Frequency)\b", text
+    )
+    assert "InImage:GetValue(req)" in text or "InBackground:GetValue(req)" in text
+    assert "OutImage:Set(req" in text
+    assert ":ProcessPixels(" not in text
+
+
+def test_source_generator_is_a_source_tool_so_width_and_height_exist():
+    # Measured: registered as CT_Tool, `Width` is nil in Process ("attempt to perform arithmetic").
+    text = _template_text("source_generator")
+    assert "CT_SourceTool" in text and "CT_Tool," not in text
+
+
+def test_text_overlay_falls_back_when_the_font_inputs_read_empty():
+    # Measured: Font and Style read "" until a person picks one; "" gives no glyph shapes.
+    text = _template_text("text_overlay")
+    assert 'font == ""' in text and 'style == ""' in text

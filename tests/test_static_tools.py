@@ -17,7 +17,11 @@ from cutmaster_ai.config import mcp
 NON_STR_RETURN_ALLOWLIST = {
     "cutmaster_capture_frame",
     "cutmaster_contact_sheet",
+    "cutmaster_generate_look_reference",  # L7-O-011: returns the raw frame and the reference
     "cutmaster_review_cuts",
+    "cutmaster_run_destructive",  # L0-S-006: the proxies return the target's own ToolResult
+    "cutmaster_run_read",
+    "cutmaster_run_write",
 }
 NAME_LIMIT = 64
 COMPOSED_PREFIX = "mcp__plugin_cutmaster-ai_cutmaster-ai__"  # 39 characters

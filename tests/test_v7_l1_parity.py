@@ -673,6 +673,17 @@ def test_verify_skips_stream_checks_without_ffprobe(world, tmp_path, monkeypatch
     assert out["ok"] is True and "skipped" in out["warnings"][0]
 
 
+def test_verify_flags_a_truncated_file_ffprobe_cannot_open(world, tmp_path, monkeypatch):
+    # Measured 21.2.1.7: an mp4 cut to a third of its size (no moov atom) is non-empty and
+    # ffprobe fails on it; that is a broken render, not a skipped check.
+    job_id = _completed_job(world.pm.current, tmp_path, content=b"x" * 30_000)
+    moov = "moov atom not found\nInvalid data found when processing input"
+    monkeypatch.setattr(_render, "_ffprobe", lambda path: (None, moov))
+    out = _out(R.cutmaster_verify_render_output(job_id))
+    assert out["ok"] is False
+    assert "cannot read the output file" in out["problems"][0] and "moov" in out["problems"][0]
+
+
 def test_verify_catches_content_before_the_timeline_start(world, tmp_path, monkeypatch):
     project = world.pm.current
     job_id = _completed_job(project, tmp_path, MarkIn=86400, MarkOut=86400)

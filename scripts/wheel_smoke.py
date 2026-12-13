@@ -102,7 +102,7 @@ def main(argv: list[str]) -> int:
         code = (
             "import asyncio, cutmaster_ai\n"
             "from cutmaster_ai.config import mcp\n"
-            "print(len(asyncio.run(mcp.list_tools())))\n"
+            "print(len(asyncio.run(mcp.list_tools(run_middleware=False))))\n"
         )
         # run from an empty directory so the source tree cannot shadow the installed package
         res = run([str(py), "-c", code], cwd=work, env=env)

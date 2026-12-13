@@ -62,7 +62,9 @@ def _module_label(module: str) -> str:
 
 
 async def render() -> str:
-    tools = await mcp.list_tools()
+    tools = await mcp.list_tools(
+        run_middleware=False
+    )  # the registry, whatever CUTMASTER_SURFACE says
     classes = _classes()
 
     by_module: dict[str, list[tuple[str, str, str, str]]] = defaultdict(list)

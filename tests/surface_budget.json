@@ -1,6 +1,11 @@
 {
-  "_comment": "Phase 3 budget for tools/list, raised deliberately at the Phase 3 gate (2026-12-12): 471 tools, 537,355 bytes, about 134k tokens for a client that loads every description. Clients that defer tool schemas (Claude Code) load names only. Trimming descriptions and grouping are tracked for the Ship phase; lower this when that lands.",
+  "_comment": "Budget for tools/list per surface (L0-S-003 to S-006), set 2026-12-12 with about 3% headroom over the measured size: full 478 tools / 547,977 B, slim 475 / 300,555 B, search 35 / 15,779 B, core 32 / 14,592 B. `tools` and `bytes` at the top are the `full` surface (the registry as registered). Real Claude tokens differ from bytes/4; see research/16 and docs/tool-surface.md. Raise a number deliberately when a phase adds tools; the orchestrator regenerates at the gate.",
   "phase": "3",
-  "tools": 480,
-  "bytes": 545000
+  "tools": 490,
+  "bytes": 565000,
+  "surfaces": {
+    "slim": { "tools": 487, "bytes": 310000 },
+    "search": { "tools": 40, "bytes": 16500 },
+    "core": { "tools": 40, "bytes": 15500 }
+  }
 }

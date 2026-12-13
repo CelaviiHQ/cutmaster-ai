@@ -185,6 +185,25 @@ class Probes:
         except Exception:
             return None
 
+    def surface_size(self, mode: str, selected: tuple[str, ...] | None) -> dict | None:
+        """Size of ``tools/list`` for a surface and toolset selection (L0-S-005); None on failure."""
+        try:
+            import asyncio
+
+            from . import surface
+            from .config import mcp
+
+            tools = list(asyncio.run(mcp.list_tools(run_middleware=False)))
+            keep = surface.toolset_names(selected, [t.name for t in tools])
+            wire = [
+                t.to_mcp_tool(name=t.name).model_dump(mode="json", exclude_none=True, by_alias=True)
+                for t in surface.apply_surface([t for t in tools if t.name in keep], mode)
+            ]
+            size = len(json.dumps(wire, separators=(",", ":"), ensure_ascii=False).encode())
+            return {"tools": len(wire), "bytes": size}
+        except Exception:
+            return None
+
     def client_configs(self) -> list[tuple[str, str, str]]:
         """(client, path, key) for the MCP client config files we know about."""
         h = Path.home()
@@ -515,6 +534,49 @@ def _check_packages(p: Probes, env: dict) -> list[Check]:
     return out
 
 
+def _check_surface(p: Probes, env: dict) -> list[Check]:
+    """Which tool surface this server presents and what it costs a client that loads every tool."""
+    from . import surface
+
+    mode = surface.surface_mode(env)
+    chosen = surface.toolsets(env)
+    out: list[Check] = []
+    problem = surface.env_problem(env)
+    if problem:
+        out.append(
+            Check(
+                "tool surface setting",
+                WARN,
+                problem,
+                f"Set {surface.SURFACE_ENV} to one of {', '.join(surface.SURFACES)}.",
+            )
+        )
+    size = p.surface_size(mode, chosen)
+    where = "set" if env.get(surface.SURFACE_ENV) else "default"
+    sets = f"; toolsets {', '.join(chosen)}" if chosen else ""
+    if size:
+        out.append(
+            Check(
+                "tool surface",
+                INFO,
+                f"{mode} ({where}){sets}: {size['tools']} tools, {size['bytes']:,} bytes in tools/list "
+                f"(about {round(size['bytes'] / 4000)}k tokens by bytes/4, for a client that loads every tool)",
+            )
+        )
+    else:
+        out.append(Check("tool surface", INFO, f"{mode} ({where}){sets}; size not measured"))
+    if mode == "full":
+        out.append(
+            Check(
+                "tool surface advice",
+                INFO,
+                "full sends every long description; slim (the default) or search is much smaller. "
+                f"Unset {surface.SURFACE_ENV} for slim.",
+            )
+        )
+    return out
+
+
 def _check_runtime(p: Probes, env: dict) -> list[Check]:
     out = []
     lock_dir = os.path.dirname(
@@ -576,6 +638,7 @@ def run_checks(probes: Probes | None = None) -> list[Check]:
             lambda: _check_clients(p),
             lambda: _check_tools(p),
             lambda: _check_packages(p, env),
+            lambda: _check_surface(p, env),
             lambda: _check_runtime(p, env),
         ):
             checks.extend(fn())

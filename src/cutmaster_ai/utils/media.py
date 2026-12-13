@@ -347,7 +347,7 @@ def _postprocess(path: str, ext: str, roi, max_dimension: int, quality: int | No
     args += ["-frames:v", "1", "-update", "1", out]
     from .. import resolve_gate
 
-    with resolve_gate.released():  # file work only: other Resolve calls may run meanwhile
+    with resolve_gate.released(strict=False):  # file work only; a lost gate must not lose the file
         res = proc.safe_run(proc.ffmpeg_cmd(*args, ffmpeg=ffmpeg), timeout=60)
     if not res.ok or not os.path.isfile(out):
         _remove(out)
@@ -780,7 +780,7 @@ def _run_ffmpeg(args: list[str], what: str) -> None:
         )
     from .. import resolve_gate
 
-    with resolve_gate.released():  # file work only: other Resolve calls may run meanwhile
+    with resolve_gate.released(strict=False):  # file work only; a lost gate must not lose the file
         res = proc.safe_run(proc.ffmpeg_cmd("-nostdin", *args, ffmpeg=ffmpeg), timeout=180)
     if not res.ok:
         raise FrameExportError(

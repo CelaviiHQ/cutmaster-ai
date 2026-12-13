@@ -39,8 +39,10 @@ from ..errors import (
     InvalidAddress,
     ResolveError,
     ResolveNotRunning,
+    TrapRefused,
     WriteNotApplied,
     _requires_method,
+    api_has,
     safe_resolve_call,
 )
 from ..resolve import _boilerplate, get_resolve, resolve_process_state
@@ -931,6 +933,18 @@ def _find_dctl(dctl_name: str) -> Path:
     return found[0]
 
 
+def _native_compile_error(resolve, path: Path) -> str | None:
+    """Resolve's own compile error for a ``.dctl`` file, or ``None`` (valid, or not checkable).
+
+    An encrypted ``.dctle`` cannot be read, and a Resolve older than 21.1 has no ``ValidateDCTL``.
+    """
+    if path.suffix.lower() != ".dctl" or not api_has(resolve, "ValidateDCTL"):
+        return None
+    source = path.read_text(encoding="utf-8", errors="replace")
+    answer = resolve.ValidateDCTL(source)
+    return answer.strip() if isinstance(answer, str) and answer.strip() else None
+
+
 @mcp.tool
 @safe_resolve_call
 def cutmaster_apply_dctl_to_node(
@@ -942,8 +956,14 @@ def cutmaster_apply_dctl_to_node(
     layer_index: int = 1,
     timeline_item_id: str = "",
     timeline: str = "",
+    validate: bool = True,
 ) -> str:
     """Apply a DCTL to a colour-graph node through ``Graph.SetLUT``, and read it back.
+
+    A DCTL that does not compile is refused first (Resolve's ``ValidateDCTL``, 21.1+): on
+    21.2.1.7 ``SetLUT`` returns True for it, ``GetLUT`` reads it back and Edit-page frame exports
+    work, then the Color page opens a blocking "Error Processing DaVinci CTL" dialog and every
+    scripting call returns None until someone clicks OK.
 
     Resolves the DCTL by name across the user and system DCTL dirs (several
     matches are an error: give a relative path). ``SetLUT`` is tried with the
@@ -964,11 +984,22 @@ def cutmaster_apply_dctl_to_node(
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         node_index: 1-based node index on the clip's colour graph.
         dctl_name: DCTL filename (with or without ``.dctl``), or a relative path.
+        validate: Check the source with ``ValidateDCTL`` first. ``False`` only for a valid
+            source Resolve's checker rejects (it reads layout: a function on one line).
         track_type / track_index / item_index / layer_index: target clip
             + node-stack layer; or pass ``timeline_item_id``.
     """
     found = _find_dctl(dctl_name)
-    _, project, _ = _boilerplate()
+    resolve, project, _ = _boilerplate()
+    error = _native_compile_error(resolve, found) if validate else None
+    if error:
+        raise TrapRefused(
+            f"{found.name} does not compile ({error}); applying it would open a modal "
+            "'Error Processing DaVinci CTL' dialog on the Color page that blocks Resolve.",
+            symbol="Graph.SetLUT(DCTL compile error)",
+            remediation="Fix the source (cutmaster_validate_dctl_native shows the error). "
+            "validate=False skips this check for a valid file laid out on one line.",
+        )
     item = locate_item(
         project,
         track_type,

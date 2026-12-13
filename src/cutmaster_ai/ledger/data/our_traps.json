@@ -707,5 +707,104 @@
    "L0-G-014"
   ],
   "source": "ours"
+ },
+ {
+  "symbol": "Graph.SetLUT(DCTL compile error)",
+  "api_symbol": "Graph.SetLUT",
+  "object": "Graph",
+  "reality": "A DCTL that does not compile is accepted: SetLUT returns True and GetLUT reads the path back, and Edit-page frame exports work. When the Color page renders the node, Resolve opens a blocking 'Error Processing DaVinci CTL' dialog (a 'Message' window with one OK button); every scripting call then returns None (GetCurrentPage, GetCurrentTimeline, GetNodeGraph...) until someone clicks OK. SetLUT(node, '') clears the reference. A staged file removed while a node still referenced it did not open a dialog (measured), so the earlier 'CLF Processing Error' on CM_L5_transform_alpha_gain2.dctl is not explained by a missing file.",
+  "recommended": "Check the source with Resolve.ValidateDCTL (21.1+) before SetLUT; refuse a DCTL it rejects. If the dialog is open, click OK (the Message window's button), then SetLUT(node, '').",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.tools.dctl.cutmaster_apply_dctl_to_node",
+  "lane_step": [
+   "L5-R-031",
+   "L5-P-018"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Project.StartRendering(job that cannot render)",
+  "api_symbol": "Project.StartRendering",
+  "object": "Project",
+  "reality": "Two queued job shapes are accepted and started but never render: video requested in the audio-only Wave format (an 'Audio Only' preset followed by ExportVideo=True: IsExportVideo True, VideoFormat Wave) and video not exported in a video format (MP4 with ExportVideo=False: IsExportVideo False, OutputFilename ''). BgRenderManager logs 'Starting background render job', the job stays 'Ready for background render' at 0%, IsRenderingInProgress stays True and every later job waits behind it. After StopRendering on such a job Resolve ran its own terminate sequence two minutes later and kept running without a render helper; every later job sat at 0% until the process was killed and relaunched.",
+  "recommended": "Refuse to queue or start a job whose entry has IsExportVideo True with VideoFormat Wave, or IsExportVideo False with an empty OutputFilename. Do not retry with StopRendering.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.tools.render._unrenderable_reason",
+  "lane_step": [
+   "L1-P-017",
+   "L1-P-018"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "MediaPoolItem.MonitorGrowingFile(watcher)",
+  "api_symbol": "MediaPoolItem.MonitorGrowingFile",
+  "object": "MediaPoolItem",
+  "reality": "Returns True and changes nothing readable, but starts a watcher: Resolve's log then repeats 'Recording for <file> has stopped' every 2 seconds. No API stops it; deleting the pool item did. Counted among the calls that wedged Resolve earlier (not isolated yet).",
+  "recommended": "Do not call it from a tool; if it was called, delete the media pool item.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L2-P-009"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Folder.Export(receiver)",
+  "api_symbol": "Folder.Export",
+  "object": "Folder",
+  "reality": "Exports the current bin whichever bin it is called on: sub.Export() with Master current produced a file that imported as the whole pool.",
+  "recommended": "Make the target bin current for the export and put the previous bin back.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L2-P-011"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Fusion.AddTool(Fuse id)",
+  "api_symbol": "Comp.AddTool",
+  "object": "Comp",
+  "reality": "A Fuse is added as 'Fuse.<registered id>'; the bare id is refused (None) even after a restart. A Fuse installed while Resolve runs is not addable until Resolve restarts (measured: absent before, present after, with the prefix). A Fuse registered with CT_ViewLUTPlugin is not a tool and AddTool refuses it. An edited Fuse needs a restart or Reload in the Inspector.",
+  "recommended": "Use cutmaster_install_fuse's tool_id; tell the user a restart is needed after a new install.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.tools.fuse_plugins.cutmaster_install_fuse",
+  "lane_step": [
+   "L5-R-039",
+   "L5-R-044"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Timeline.SetIsEnabled(False)",
+  "api_symbol": "Timeline.SetIsEnabled",
+  "object": "Timeline",
+  "reality": "A disabled timeline cannot be made current: Project.SetCurrentTimeline returns False and the current timeline does not change. GetIsEnabled and SetIsEnabled act on the handle.",
+  "recommended": "Re-enable the timeline before switching to it, and always restore the flag.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L0-G-005"
+  ],
+  "source": "ours"
  }
 ]

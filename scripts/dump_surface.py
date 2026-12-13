@@ -10,6 +10,9 @@ without a matching CHANGELOG entry under `## [Unreleased]`.
 Regenerate after an intentional signature change:
 
     uv run python scripts/dump_surface.py > tests/surface_snapshot.json
+
+``--surface slim`` or ``--surface search`` dumps the list a client of that surface receives
+(``src/cutmaster_ai/surface.py``); the committed snapshot is always the full registry.
 """
 
 from __future__ import annotations
@@ -34,8 +37,12 @@ def _annotations(value) -> dict | None:
     return value.model_dump(exclude_none=True)
 
 
-async def _build_snapshot() -> dict:
-    tools = await mcp.list_tools()
+async def _build_snapshot(surface_name: str = "full") -> dict:
+    # The snapshot is the registry as registered, whatever CUTMASTER_SURFACE says; the middleware
+    # that slims the wire is bypassed.  ``--surface slim|search`` dumps what a client of that surface sees.
+    from cutmaster_ai import surface
+
+    tools = surface.apply_surface(await mcp.list_tools(run_middleware=False), surface_name)
     entries = [
         {
             "name": t.name,
@@ -53,7 +60,8 @@ async def _build_snapshot() -> dict:
 
 
 def main() -> None:
-    snapshot = asyncio.run(_build_snapshot())
+    name = sys.argv[sys.argv.index("--surface") + 1] if "--surface" in sys.argv else "full"
+    snapshot = asyncio.run(_build_snapshot(name))
     json.dump(snapshot, sys.stdout, indent=2, sort_keys=True)
     sys.stdout.write("\n")
 

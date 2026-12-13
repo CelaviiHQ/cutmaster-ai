@@ -13,6 +13,7 @@ from cutmaster_ai.errors import (
     AddressNotFound,
     AmbiguousAddress,
     InvalidAddress,
+    TrapRefused,
     WriteNotApplied,
 )
 from cutmaster_ai.tools import dctl, fuse_plugins, lut_registry, scripting
@@ -299,6 +300,55 @@ def test_apply_stages_into_master_and_reads_back(apply_env):
     assert "defaults" in out["note"]
 
 
+class _CheckingResolve:
+    """``ValidateDCTL`` the way 21.2.1.7 answers: None when valid, else the error text."""
+
+    def __init__(self, answer=None):
+        self.answer, self.seen = answer, []
+
+    def ValidateDCTL(self, source):
+        self.seen.append(source)
+        return self.answer
+
+
+def _with_resolve(monkeypatch, resolve):
+    monkeypatch.setattr(dctl, "_boilerplate", lambda: (resolve, FakeLutProject(), None))
+
+
+def test_apply_refuses_a_dctl_resolve_cannot_compile(apply_env, monkeypatch):
+    # Measured 21.2.1.7: SetLUT accepts it and the Color page then opens a blocking
+    # "Error Processing DaVinci CTL" dialog, so it must never reach SetLUT.
+    (apply_env.dctl_dir / "bad.dctl").write_text("not a dctl")
+    resolve = _CheckingResolve("DCTL Error: main DCTL function's return value must be float3\n")
+    _with_resolve(monkeypatch, resolve)
+    with pytest.raises(TrapRefused) as exc:
+        dctl.cutmaster_apply_dctl_to_node.__wrapped__(1, "bad")
+    assert "return value must be float3" in str(exc.value)
+    assert exc.value.symbol == "Graph.SetLUT(DCTL compile error)"
+    assert apply_env.graph.GetLUT(1) == "" and not (apply_env.master / "MCP").exists()
+    assert resolve.seen == ["not a dctl"]
+
+
+def test_apply_validate_false_skips_the_native_check(apply_env, monkeypatch):
+    (apply_env.dctl_dir / "oneline.dctl").write_text(DCTL_OK)
+    resolve = _CheckingResolve("main DCTL function does not have return value")
+    _with_resolve(monkeypatch, resolve)
+    assert call(dctl.cutmaster_apply_dctl_to_node, 1, "oneline", validate=False)["verified"]
+    assert resolve.seen == []
+
+
+def test_apply_accepts_a_dctl_resolve_compiles_and_skips_encrypted_files(apply_env, monkeypatch):
+    (apply_env.dctl_dir / "fine.dctl").write_text(DCTL_OK)
+    (apply_env.dctl_dir / "locked.dctle").write_bytes(b"\x00\x01")
+    resolve = _CheckingResolve(None)
+    _with_resolve(monkeypatch, resolve)
+    assert call(dctl.cutmaster_apply_dctl_to_node, 1, "fine")["verified"]
+    assert resolve.seen == [DCTL_OK]
+    resolve.answer = "would fail if asked"
+    assert call(dctl.cutmaster_apply_dctl_to_node, 1, "locked.dctle")["verified"]
+    assert resolve.seen == [DCTL_OK]  # a .dctle is never read
+
+
 def test_apply_unwritable_master_names_the_cause(apply_env):
     (apply_env.dctl_dir / "identity.dctl").write_text(DCTL_OK)
     apply_env.master.chmod(0o500)
@@ -396,6 +446,7 @@ def test_fuse_install_overwrite_lifecycle_and_spaces(fuse_dir, tmp_path):
     src = src_file(tmp_path, "Blur Merge.fuse", FUSE_OK)
     out = call(fuse_plugins.cutmaster_install_fuse, str(src))
     assert out["lifecycle"] == "restart_resolve" and (fuse_dir / "Blur Merge.fuse").is_file()
+    assert out["tool_id"] == "Fuse.T"  # measured 21.2.1.7: AddTool needs the Fuse. prefix
     with pytest.raises(WriteNotApplied, match="overwrite"):
         fuse_plugins.cutmaster_install_fuse.__wrapped__(str(src))
     out = call(fuse_plugins.cutmaster_install_fuse, str(src), overwrite=True)
@@ -413,6 +464,15 @@ def test_fuse_hidden_name_refused(fuse_dir, tmp_path):
         fuse_plugins.cutmaster_install_fuse.__wrapped__(str(good), name=".dot")
     with pytest.raises(InvalidAddress):
         fuse_plugins.cutmaster_install_fuse.__wrapped__(str(good), name="../escape")
+
+
+def test_fuse_tool_id_is_prefixed_and_a_view_lut_has_none():
+    assert (
+        fuse_plugins._fuse_tool_id('-- x\nFuRegisterClass("Mine", CT_SourceTool, {})')
+        == "Fuse.Mine"
+    )
+    assert fuse_plugins._fuse_tool_id("FuRegisterClass('Mine', CT_ViewLUTPlugin, {})") is None
+    assert fuse_plugins._fuse_tool_id("-- no registration") is None
 
 
 def test_fuse_install_refused_when_code_execution_disabled(fuse_dir, tmp_path, monkeypatch):

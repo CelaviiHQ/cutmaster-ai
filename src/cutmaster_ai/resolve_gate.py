@@ -15,6 +15,7 @@ Public API::
 
     with hold("tool_name"): ...        # also usable as @hold("tool_name")
     with released(): ...               # drop the gate around a non-Resolve segment
+    with hold("x", exclusive=True):    # released() (and so jobwait's polling) keeps the gate
     with long_resolve_op("transcribe"):  # name a long operation for busy errors
     active_long_ops() -> dict
 
@@ -65,6 +66,9 @@ _HUNG_CHECK_EVERY = 10.0
 _POLL = 0.05
 
 _rlock = threading.RLock()
+_tl = (
+    threading.local()
+)  # per thread: ``orphans`` (levels lost by a failed re-acquire), ``exclusive``
 _state_lock = threading.Lock()  # guards the fields below
 _depth = 0
 _owner: int | None = None
@@ -281,6 +285,14 @@ def _take_file_lock(deadline: float, label: str, start: float) -> int | None:
 
 def _release() -> None:
     global _depth, _owner, _fd, _label, _since, _deadline_s
+    me = threading.get_ident()
+    with _state_lock:
+        holding = _depth > 0 and _owner == me
+    if not holding and getattr(_tl, "orphans", 0) > 0:
+        # A ``released()`` block could not re-acquire the gate (``ResolveBusy``), so the levels
+        # its enclosing ``hold`` blocks are about to exit were already given up.
+        _tl.orphans -= 1
+        return
     with _state_lock:
         _depth -= 1
         last = _depth == 0
@@ -307,26 +319,43 @@ def _release() -> None:
 
 @contextlib.contextmanager
 def hold(
-    label: str, timeout: float | None = None, *, deadline: float | None = None
+    label: str,
+    timeout: float | None = None,
+    *,
+    deadline: float | None = None,
+    exclusive: bool = False,
 ) -> Iterator[None]:
     """Hold the gate for the body.  Re-entrant per thread.  Also a decorator.
 
     ``deadline`` (seconds) ends the whole process if the outermost hold lasts longer; see the
     module docstring.  Only the outermost hold's value counts.
+
+    ``exclusive`` makes ``released()`` a no-op for this thread while the body runs, so nothing
+    inside it (a ``utils.jobwait`` poll between status reads, a model round trip) lets another
+    caller in: use it when several Resolve calls must not be interleaved with anyone else's.
     """
     _acquire(label, timeout, deadline)
+    if exclusive:
+        _tl.exclusive = getattr(_tl, "exclusive", 0) + 1
     try:
         yield
     finally:
+        if exclusive:
+            _tl.exclusive -= 1
         _release()
 
 
 @contextlib.contextmanager
-def released() -> Iterator[None]:
+def released(*, strict: bool = True) -> Iterator[None]:
     """Drop the gate for this thread around a segment that does no Resolve calls.
 
-    A no-op when this thread does not hold it.  Re-acquires (same label, full
-    depth) afterwards; if it cannot, ``ResolveBusy`` is raised.
+    A no-op when this thread does not hold it, and inside ``hold(..., exclusive=True)``.
+    Re-acquires (same label, full depth) afterwards.  When it cannot (another caller took the
+    gate and kept it past the wait), the enclosing ``hold`` blocks still exit cleanly, and
+    ``strict`` decides what the caller gets: ``ResolveBusy`` (the default: Resolve calls follow,
+    and they must not run ungated), or, with ``strict=False``, the body's own outcome (for a
+    segment of file work whose finished result nothing after it needs the gate for).  An
+    exception from the body is never replaced by the re-acquire failure.
     """
     me = threading.get_ident()
     with _state_lock:
@@ -334,16 +363,31 @@ def released() -> Iterator[None]:
         n = _depth if mine else 0
         label = _label or "resolve"
         kept_deadline = _deadline_s
-    if not mine:
+    if not mine or getattr(_tl, "exclusive", 0) > 0:
         yield
         return
     for _ in range(n):
         _release()
+
+    def reacquire() -> ResolveBusy | None:
+        try:
+            for i in range(n):
+                _acquire(label, None, kept_deadline if i == 0 else None)
+        except ResolveBusy as busy:
+            _tl.orphans = getattr(_tl, "orphans", 0) + n
+            return busy
+        return None
+
     try:
         yield
-    finally:
-        for i in range(n):
-            _acquire(label, None, kept_deadline if i == 0 else None)
+    except BaseException:
+        reacquire()
+        raise
+    busy = reacquire()
+    if busy is not None:
+        if strict:
+            raise busy
+        log.warning("Resolve gate not re-acquired after released(): %s", busy)
 
 
 @contextlib.contextmanager

@@ -31,26 +31,26 @@
 				},
 				Red = InstanceInput {
 					SourceOp = "Text",
-					Source = "Red",
+					Source = "Red1",
 					Name = "Color",
 					ControlGroup = 4,
 					Default = 1,
 				},
 				Green = InstanceInput {
 					SourceOp = "Text",
-					Source = "Green",
+					Source = "Green1",
 					ControlGroup = 4,
 					Default = 1,
 				},
 				Blue = InstanceInput {
 					SourceOp = "Text",
-					Source = "Blue",
+					Source = "Blue1",
 					ControlGroup = 4,
 					Default = 1,
 				},
 				Alpha = InstanceInput {
 					SourceOp = "Text",
-					Source = "Alpha",
+					Source = "Alpha1",
 					ControlGroup = 4,
 					Default = 1,
 				},
@@ -83,7 +83,7 @@
 						Font = Input { Value = "Open Sans", },
 						Style = Input { Value = "Bold", },
 						Size = Input { Value = 0.1, },
-						Alpha = Input {
+						Alpha1 = Input {
 							SourceOp = "FadeAlpha",
 							Source = "Value",
 						},

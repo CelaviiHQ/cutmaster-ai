@@ -28,6 +28,15 @@ measurement showed, against what research had inferred:
   timeline only when it deletes the current one.
 * A name that already exists is refused by ``DuplicateTimeline`` and ``CreateEmptyTimeline``
   (``None``, no second timeline, no dialog) on 21.2.1.7.
+* Measured in the live-verification wave (same probe, 2026-12-12 evening): ``DeleteGaps`` is
+  refused (``False``) on a non-current handle and works once its timeline is current;
+  ``SetStartTimecode`` moves the *handle's* start and also makes that timeline current;
+  ``GetIsEnabled``, ``SetIsEnabled``, ``ClearMarkInOut`` act on the handle (a disabled timeline
+  cannot be made current: ``SetCurrentTimeline`` returns False and nothing moves);
+  ``GrabAllStills`` moves the current timeline and opens the Color page like ``GrabStill``;
+  ``Gallery.SetCurrentStillAlbum`` leaves Resolve on the Color page.  Lane measurements of
+  ``MonitorGrowingFile`` (starts a watcher no call can stop) and ``Folder.Export`` (exports the
+  current bin whatever the receiver) are in ``our_traps.json``.
 * ``Project.GetTimelineFromUniqueId`` and ``Project.SetCurrentTimeline`` return the timeline
   without side effects other than the latter's switch; the readback matches.
 
@@ -45,6 +54,7 @@ MEASURED_FOLLOWS = frozenset(
     {
         "AppendToTimeline",  # MediaPool: no handle at all
         "DeleteClips",
+        "DeleteGaps",
         "DeleteTrack",
         "GetCurrentTimecode",
         "InsertGeneratorIntoTimeline",
@@ -63,7 +73,6 @@ UNMEASURED_FOLLOWS = frozenset(
         "InsertFusionGeneratorIntoTimeline",
         "InsertFusionCompositionIntoTimeline",
         "InsertOFXGeneratorIntoTimeline",
-        "GrabAllStills",
     }
 )
 
@@ -74,11 +83,13 @@ HANDLE_BOUND = frozenset(
     {
         "AddMarker",
         "AddTrack",
+        "ClearMarkInOut",
         "CreateCompoundClip",
         "DeleteMarkerAtFrame",
         "Export",
         "GetCurrentVideoItem",
         "GetEndFrame",
+        "GetIsEnabled",
         "GetItemListInTrack",
         "GetItemsByUniqueIds",
         "GetMarkInOut",
@@ -91,8 +102,10 @@ HANDLE_BOUND = frozenset(
         "GetTrackName",
         "GetUniqueId",
         "SetClipsLinked",
+        "SetIsEnabled",
         "SetMarkInOut",
         "SetName",
+        "SetStartTimecode",
         "SetTrackName",
     }
 )
@@ -104,7 +117,9 @@ MOVES_CURRENT = frozenset(
         "ImportTimelineFromFile",
         "CreateEmptyTimeline",
         "CreateTimelineFromClips",
+        "GrabAllStills",
         "GrabStill",
+        "SetStartTimecode",  # also acts on its handle: the handle's start moved AND it became current
     }
 )
 
@@ -112,4 +127,4 @@ MOVES_CURRENT = frozenset(
 MOVES_CURRENT_WHEN_TARGET_IS_CURRENT = frozenset({"DeleteTimelines"})
 
 #: Calls that also change the page: name -> page they leave Resolve on.
-MOVES_PAGE = {"GrabStill": "color"}
+MOVES_PAGE = {"GrabStill": "color", "GrabAllStills": "color", "SetCurrentStillAlbum": "color"}

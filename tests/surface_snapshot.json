@@ -1538,7 +1538,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Apply a DCTL to a colour-graph node through ``Graph.SetLUT``, and read it back.\n\nResolves the DCTL by name across the user and system DCTL dirs (several\nmatches are an error: give a relative path). ``SetLUT`` is tried with the\npath as given, after ``Project.RefreshLUTList()``, and last with a byte copy\nstaged under the master LUT folder's ``MCP/`` directory (that folder may\nneed administrator rights; the error then says so and gives the copy\ncommand). The result is checked with ``GetLUT``.\n\nMeasured on 21.2.1.7: ``SetLUT`` returns False for an absolute path into the\nper-user LUT folder and for a path relative to it, so the staged ``MCP/<name>``\nform is the one that applies (the staged copy stays in the master folder).\n\nA DCTL applied this way runs as a LUT with its ``DEFINE_UI_PARAMS`` at their\ndefaults and no controls; the controls exist only in the ResolveFX DCTL\nplugin.",
+      "description": "Apply a DCTL to a colour-graph node through ``Graph.SetLUT``, and read it back.\n\nA DCTL that does not compile is refused first (Resolve's ``ValidateDCTL``, 21.1+): on\n21.2.1.7 ``SetLUT`` returns True for it, ``GetLUT`` reads it back and Edit-page frame exports\nwork, then the Color page opens a blocking \"Error Processing DaVinci CTL\" dialog and every\nscripting call returns None until someone clicks OK.\n\nResolves the DCTL by name across the user and system DCTL dirs (several\nmatches are an error: give a relative path). ``SetLUT`` is tried with the\npath as given, after ``Project.RefreshLUTList()``, and last with a byte copy\nstaged under the master LUT folder's ``MCP/`` directory (that folder may\nneed administrator rights; the error then says so and gives the copy\ncommand). The result is checked with ``GetLUT``.\n\nMeasured on 21.2.1.7: ``SetLUT`` returns False for an absolute path into the\nper-user LUT folder and for a path relative to it, so the staged ``MCP/<name>``\nform is the one that applies (the staged copy stays in the master folder).\n\nA DCTL applied this way runs as a LUT with its ``DEFINE_UI_PARAMS`` at their\ndefaults and no controls; the controls exist only in the ResolveFX DCTL\nplugin.",
       "name": "cutmaster_apply_dctl_to_node",
       "output_schema": {
         "properties": {
@@ -1587,6 +1587,11 @@
           "track_type": {
             "default": "video",
             "type": "string"
+          },
+          "validate": {
+            "default": true,
+            "description": "Check the source with ``ValidateDCTL`` first. ``False`` only for a valid\nsource Resolve's checker rejects (it reads layout: a function on one line).",
+            "type": "boolean"
           }
         },
         "required": [
@@ -6027,6 +6032,43 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Full description, parameters, safety class and known limits of one cutmaster_ tool.\n\nTool lists carry a short description; call this before using a tool whose parameters,\nunits or return shape you are unsure about.  ``name`` is the tool name, with or without\nthe ``cutmaster_`` prefix.",
+      "name": "cutmaster_describe_tool",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Describe tool"
+    },
+    {
+      "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
@@ -7987,7 +8029,7 @@
             "type": "string"
           },
           "tool_type": {
-            "description": "Fusion tool ID (e.g. 'Blur', 'ColorCorrector', 'Transform',\n       'Background', 'TextPlus', 'Merge', 'MediaIn', 'MediaOut').",
+            "description": "Fusion tool ID (e.g. 'Blur', 'ColorCorrector', 'Transform',\n       'Background', 'TextPlus', 'Merge', 'MediaIn', 'MediaOut'); an installed\n       Fuse is 'Fuse.<registered id>' (``tool_id`` of ``cutmaster_install_fuse``).",
             "type": "string"
           },
           "track_index": {
@@ -9832,6 +9874,90 @@
         "safety:write"
       ],
       "title": "Fusion undo"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Ask an image model to regrade a frame of a clip for an aesthetic; writes no grade.\n\nExports one frame of the clip, sends it with ``look`` to the image model (Nano Banana family,\n``CUTMASTER_LOOK_REFERENCE_MODEL``), saves ``raw.png``, ``reference.*`` and ``look.json`` in a\nnew folder, and returns both pictures plus a JSON legend: paths, model, token usage and a\n``structure`` report that says whether the model changed more than colour (luma and edge\ncorrelation, sharpness ratio, aspect). Then call ``cutmaster_match_look`` with the\nfolder. Sends 1 frame to the Google Gemini API; each call costs money.",
+      "name": "cutmaster_generate_look_reference",
+      "output_schema": null,
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "aspect_ratio": {
+            "default": "",
+            "description": "Output aspect (for example '16:9'); empty = nearest to the frame.",
+            "type": "string"
+          },
+          "frame": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Absolute timeline frame inside the clip; empty = the playhead on the clip, else its middle."
+          },
+          "item_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "1-based item position on the track."
+          },
+          "look": {
+            "description": "The aesthetic in words (for example 'faded 90s film stock, warm highlights, lifted teal blacks').",
+            "type": "string"
+          },
+          "output_dir": {
+            "default": "",
+            "description": "Folder for the look folder; empty = ``~/Documents/resolve-exports/looks``.",
+            "type": "string"
+          },
+          "timeline_item_id": {
+            "default": "",
+            "description": "Unique id of the clip; empty = the clip under the playhead.",
+            "type": "string"
+          },
+          "track_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "1-based track index of the clip."
+          },
+          "track_type": {
+            "default": "video",
+            "description": "Track type (only with track_index/item_index).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "look"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Generate look reference"
     },
     {
       "annotations": {
@@ -14926,7 +15052,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Copy a ``.fuse`` from disk into the user-level Fuses directory.\n\nA Fuse is Lua that Resolve runs with ``os`` and ``io`` in scope: this tool\nis refused when ``CUTMASTER_DISABLE_CODE_EXECUTION`` is set, and the\nvalidator is a lint, not a sandbox. An existing file of that name is refused\nunless ``overwrite`` is true. A ``-- @cutmaster-fuse`` marker line is added\nwhen the file has none, and ``syntax`` reports a syntax check (``fuscript``).\n``lifecycle`` says what Resolve needs:\n``restart_resolve`` for a new Fuse (it is not in the tool picker until\nResolve restarts), ``reload_in_inspector`` when a file was replaced (press\nReload in the Inspector).\n\nThe source file is checked by the output-path policy\n(``CUTMASTER_OUTPUT_POLICY``). The system Fuses directory is never written to.",
+      "description": "Copy a ``.fuse`` from disk into the user-level Fuses directory.\n\nA Fuse is Lua that Resolve runs with ``os`` and ``io`` in scope: this tool\nis refused when ``CUTMASTER_DISABLE_CODE_EXECUTION`` is set, and the\nvalidator is a lint, not a sandbox. An existing file of that name is refused\nunless ``overwrite`` is true. A ``-- @cutmaster-fuse`` marker line is added\nwhen the file has none, and ``syntax`` reports a syntax check (``fuscript``).\n``lifecycle`` says what Resolve needs:\n``restart_resolve`` for a new Fuse (``AddTool`` refuses it until Resolve restarts: measured\non 21.2.1.7), ``reload_in_inspector`` when a file was replaced (press Reload in the\nInspector). ``tool_id`` is the id to give ``AddTool`` / ``cutmaster_fusion_add_tool``:\n``Fuse.<registered id>``, not the bare id (the bare id is refused even after a restart).\nA ``CT_ViewLUTPlugin`` has no ``tool_id``: it is a viewer LUT, not a tool.\n\nThe source file is checked by the output-path policy\n(``CUTMASTER_OUTPUT_POLICY``). The system Fuses directory is never written to.",
       "name": "cutmaster_install_fuse",
       "output_schema": {
         "properties": {
@@ -14976,7 +15102,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Install a ``.setting`` template into the user Fusion Templates folder.\n\nGive ``source_path`` (a ``.setting`` file) or a bundled ``template_id`` (see\n``cutmaster_list_fuse_templates``, ``settings``). ``page`` ``Edit`` takes only\nthe categories Resolve lists on the Edit and Cut pages: ``Transitions``,\n``Titles``, ``Generators``, ``Effects``; ``Fusion`` takes any category folder\n(``Tools``, ``Backgrounds``, ...). A template is a macro saved from the Fusion\npage: a transition exposes two image inputs and one output, a generator no\nimage input, an effect one input and one output, a title is a generator with\n``StyledText``; the static check (braces, `Tools = ordered()` header) cannot\nverify those ports. Only the one file is installed: a template that needs side\nfiles (``Setting:`` assets, ``.drfx``) needs another route. Embedded render\nscripts are listed in ``embedded_scripts`` and refused when\n``CUTMASTER_DISABLE_CODE_EXECUTION`` is set (a text scan, not a sandbox).\n``lifecycle`` is ``restart_resolve``: Resolve lists templates at start-up.",
+      "description": "Install a ``.setting`` template into the user Fusion Templates folder.\n\nGive ``source_path`` (a ``.setting`` file) or a bundled ``template_id`` (see\n``cutmaster_list_fuse_templates``, ``settings``). ``page`` ``Edit`` takes only\nthe categories Resolve lists on the Edit and Cut pages: ``Transitions``,\n``Titles``, ``Generators``, ``Effects``; ``Fusion`` takes any category folder\n(``Tools``, ``Backgrounds``, ...). A template is a macro saved from the Fusion\npage: a transition exposes two image inputs and one output, a generator no\nimage input, an effect one input and one output, a title is a generator with\n``StyledText``; the static check (braces, `Tools = ordered()` header) cannot\nverify those ports. Only the one file is installed: a template that needs side\nfiles (``Setting:`` assets, ``.drfx``) needs another route. Embedded render\nscripts are listed in ``embedded_scripts`` and refused when\n``CUTMASTER_DISABLE_CODE_EXECUTION`` is set (a text scan, not a sandbox).\n``lifecycle`` (measured on 21.2.1.7): ``available_now`` for titles, generators and\ntransitions (found within about a minute by ``InsertFusionTitleIntoTimeline``,\n``InsertFusionGeneratorIntoTimeline`` and ``AddTransition({'type': name, 'category':\n'fusion'})``, no restart), ``restart_resolve`` for effects (a new one was not in\n``Resolve.GetEffectsList()`` until a restart).",
       "name": "cutmaster_install_fusion_template",
       "output_schema": {
         "properties": {
@@ -16748,6 +16874,124 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Fit a grade from a raw frame and a reference image, apply it on a new grade version and measure it.\n\nFits colour statistics on a coarse grid (not pixel pairs, so a model's changed detail does\nnot matter much): a CDL (10 numbers) and a 3D LUT (17^3, a CDL plus a smoothed residual). Adds\na new version on the clip (a copy of the current grade; the previous version stays and\n``previous_version`` names it), writes the CDL on node ``node_index`` or installs and applies the\n``.cube`` there, exports the graded frame and returns ``baseline_vs_reference`` (raw against\nthe reference), ``after_vs_reference`` (graded against it) and ``model_vs_resolve`` (does Resolve\ndo what the fit assumed). Errors are 8-bit RGB levels and CIE76 delta E. ``structure`` and\n``warnings`` say when the reference is not just a regrade. A fit from one frame holds\nonly for colours that frame contains. Needs a Resolve node to put the look on; Resolve cannot add one.",
+      "name": "cutmaster_match_look",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "apply": {
+            "default": true,
+            "description": "False fits and reports without touching Resolve.",
+            "type": "boolean"
+          },
+          "frame": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Absolute timeline frame (default: from ``look_dir``, else the clip's middle)."
+          },
+          "item_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "1-based item position on the track."
+          },
+          "look_dir": {
+            "default": "",
+            "description": "Folder from ``cutmaster_generate_look_reference`` (raw frame, reference, clip id, frame).",
+            "type": "string"
+          },
+          "mode": {
+            "default": "auto",
+            "description": "'cdl', 'lut' or 'auto' (the LUT when it clearly beats the CDL held out).",
+            "type": "string"
+          },
+          "node_index": {
+            "default": 1,
+            "description": "Node that receives the look; it should be neutral.",
+            "type": "integer"
+          },
+          "raw_path": {
+            "default": "",
+            "description": "The raw frame the reference was made from, when it is not in ``look_dir``.",
+            "type": "string"
+          },
+          "reference_path": {
+            "default": "",
+            "description": "Your own reference image instead; the raw frame is then exported now.",
+            "type": "string"
+          },
+          "second_pass": {
+            "default": false,
+            "description": "Refit the residual of the applied look into a LUT on another new version.",
+            "type": "boolean"
+          },
+          "timeline_item_id": {
+            "default": "",
+            "description": "Unique id of the clip (default: from ``look_dir``).",
+            "type": "string"
+          },
+          "track_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "1-based track index of the clip."
+          },
+          "track_type": {
+            "default": "video",
+            "description": "Track type (only with track_index/item_index).",
+            "type": "string"
+          },
+          "version_name": {
+            "default": "",
+            "description": "Name of the new version (default ``CM-look-<mode>-<time>``).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Match look"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
         "openWorldHint": true,
         "readOnlyHint": false
       },
@@ -17807,7 +18051,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Re-list user-level Fuses (with ``managed`` flags) after an install/remove.\n\nThis only confirms the on-disk state; it does not make Resolve load or reload\nanything. A new Fuse appears in the tool picker after Resolve restarts. An\nedited Fuse that is already loaded needs \"Reload\" in the Inspector (UI only).",
+      "description": "Re-list user-level Fuses (with ``managed`` flags) after an install/remove.\n\nThis only confirms the on-disk state; it does not make Resolve load or reload\nanything. A new Fuse can be added with ``AddTool(\"Fuse.<id>\")`` only after Resolve restarts\n(measured on 21.2.1.7: absent before, present after). An edited Fuse that is already loaded\nneeds \"Reload\" in the Inspector (UI only) or a restart.",
       "name": "cutmaster_refresh_fuses",
       "output_schema": {
         "properties": {
@@ -19409,6 +19653,122 @@
     },
     {
       "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Run a destructive cutmaster_ tool (delete, replace, overwrite, run code) by name.\n\nDestructive tools ask for a confirm_token in safe mode 'confirm'; pass the token the first\nreply returns inside ``arguments`` on the retry. Refuses a read-only or a write tool.",
+      "name": "cutmaster_run_destructive",
+      "output_schema": null,
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "arguments": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:destructive"
+      ],
+      "title": "Run destructive"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Run a cutmaster_ tool that only reads (list, get, search, analyze) by name.\n\nUse it for tools the list does not carry; ``name`` comes from cutmaster_search_tools and\n``arguments`` are the tool's own (see cutmaster_describe_tool). Refuses a tool that writes.",
+      "name": "cutmaster_run_read",
+      "output_schema": null,
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "arguments": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Run read"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Run a cutmaster_ tool that changes the project but is not destructive, by name.\n\n``name`` comes from cutmaster_search_tools and ``arguments`` are the tool's own (see\ncutmaster_describe_tool). Refuses a read-only or a destructive tool.",
+      "name": "cutmaster_run_write",
+      "output_schema": null,
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "arguments": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Run write"
+    },
+    {
+      "annotations": {
         "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
@@ -19676,6 +20036,55 @@
         "safety:read"
       ],
       "title": "Search clips"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Find cutmaster_ tools for a task in plain words (not the Resolve scripting API: use cutmaster_search_api).\n\nReturns up to ``limit`` lines of ``name [safety class, domain] summary``, best first.\nFilter with ``domain`` (project, media, timeline, color, fusion, deliver, audio, ai,\nsystem) or ``safety`` (read, write, destructive).  Then call the tool directly, or\nthrough cutmaster_run_read / cutmaster_run_write / cutmaster_run_destructive when the\nlist does not carry it.",
+      "name": "cutmaster_search_tools",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "default": "",
+            "type": "string"
+          },
+          "limit": {
+            "default": 8,
+            "type": "integer"
+          },
+          "query": {
+            "type": "string"
+          },
+          "safety": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Search tools"
     },
     {
       "annotations": {

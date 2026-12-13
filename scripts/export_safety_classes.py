@@ -35,7 +35,7 @@ def registered_names() -> list[str]:
     import cutmaster_ai  # noqa: F401  (imports every tool module)
     from cutmaster_ai.config import mcp
 
-    return [t.name for t in asyncio.run(mcp.list_tools())]
+    return [t.name for t in asyncio.run(mcp.list_tools(run_middleware=False))]
 
 
 def render(names) -> str:

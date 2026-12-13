@@ -26,6 +26,9 @@ from _runtime import CODE_EXECUTION_SWITCH, decision, load_event, normalise_tool
 
 _LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "destructive_tools.json")
 _FILE_TOOLS = {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit"}
+# The `search` surface (CUTMASTER_SURFACE=search) calls most tools through these three proxies,
+# so the hook sees the proxy's name; the real tool is in tool_input["name"].
+_RUN_TOOLS = {"cutmaster_run_read", "cutmaster_run_write", "cutmaster_run_destructive"}
 _ENV_OK = {".env.example", ".env.sample"}
 # A .env path as a shell word: `.env`, `dir/.env`, `.env.local`.
 _ENV_WORD = re.compile(r"(?:^|[\s/'\"=<>|;&(])(\.env(?:\.[\w-]+)?)(?=$|[\s'\";|&)<>])")
@@ -80,24 +83,36 @@ def pre(event: dict) -> int:
     if tool is None:
         return 0
     destructive, writes_code = _lists()
+    via = ""
+    always_ask = False
+    if tool in _RUN_TOOLS:
+        # Judge the target, not the proxy.  cutmaster_run_destructive asks every time, whether or
+        # not the target is in the list: the server only lets a destructive tool through it.
+        target = args.get("name")
+        inner = args.get("arguments")
+        args = inner if isinstance(inner, dict) else {}
+        always_ask = tool == "cutmaster_run_destructive"
+        via = f" (through {tool})"
+        if isinstance(target, str) and target:
+            tool = target if target.startswith("cutmaster_") else f"cutmaster_{target}"
     if tool in writes_code:
         if tool in ("cutmaster_execute_python", "cutmaster_execute_lua"):
             code = str(args.get("code") or args.get("script") or "")
             reason = (
-                f"{tool} runs this code inside DaVinci Resolve (set {CODE_EXECUTION_SWITCH}=1 "
+                f"{tool}{via} runs this code inside DaVinci Resolve (set {CODE_EXECUTION_SWITCH}=1 "
                 f"to disable it): {code[:400]}"
             )
         else:
             reason = (
-                f"{tool} writes code Resolve will run later: {_args_line(args)} "
+                f"{tool}{via} writes code Resolve will run later: {_args_line(args)} "
                 f"(set {CODE_EXECUTION_SWITCH}=1 to disable)"
             )
         print(decision("ask", reason))
-    elif tool in destructive:
+    elif tool in destructive or always_ask:
         print(
             decision(
                 "ask",
-                f"{tool} is destructive and cannot be undone in Resolve: {_args_line(args)}",
+                f"{tool}{via} is destructive and cannot be undone in Resolve: {_args_line(args)}",
             )
         )
     return 0

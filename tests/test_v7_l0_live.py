@@ -272,7 +272,16 @@ def test_current_timeline_sets_equal_the_committed_probe_output():
     assert not ct.FOLLOWS_CURRENT & ct.MOVES_CURRENT
     moved = {c.split(".", 1)[1] for c in data["moves_current"]}
     assert moved == ct.MOVES_CURRENT - {"SetCurrentTimeline"}
-    assert ct.MOVES_PAGE == {"GrabStill": "color"}
+    assert ct.MOVES_PAGE == {
+        "GrabStill": "color",
+        "GrabAllStills": "color",
+        "SetCurrentStillAlbum": "color",
+    }
+    assert set(data["moves_page"]) == {
+        "Timeline.GrabStill",
+        "Timeline.GrabAllStills",
+        "Gallery.SetCurrentStillAlbum",
+    }
 
 
 # --- G-013: forms measured on 21.2.1.7 ----------------------------------------------------------

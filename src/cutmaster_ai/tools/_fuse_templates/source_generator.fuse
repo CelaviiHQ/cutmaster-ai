@@ -3,7 +3,7 @@ Source generator: no image input, sized by the project (noise, gradient, checker
 CutMaster AI template id: source_generator. Behaviour ported from davinci-resolve-mcp v5.14.48 (MIT; Copyright (c) 2025-2026 DaVinci Resolve MCP Contributors and Bradford Operations LLC).
 ]]
 
-FuRegisterClass("{{CLASS_ID}}", CT_Tool, {
+FuRegisterClass("{{CLASS_ID}}", CT_SourceTool, {
     REGS_Category = "{{CATEGORY}}",
     REGS_OpIconString = "{{CLASS_ID}}",
     REGS_OpDescription = "{{DESCRIPTION}}",

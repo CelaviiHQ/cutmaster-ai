@@ -58,6 +58,92 @@ def test_released_lets_another_thread_in_then_reacquires():
     assert gate._depth == 0
 
 
+class _Squatter:
+    """A thread that takes the gate as soon as it is free and keeps it until ``let_go()``."""
+
+    def __init__(self):
+        self.has_it, self._go = threading.Event(), threading.Event()
+        self.thread = threading.Thread(target=self._run)
+
+    def _run(self):
+        with gate.hold("squatter", timeout=5):
+            self.has_it.set()
+            self._go.wait(10)
+
+    def start(self):
+        self.thread.start()
+        assert self.has_it.wait(5)
+
+    def let_go(self):
+        self._go.set()
+        self.thread.join()
+
+
+def test_failed_reacquire_raises_busy_and_the_outer_hold_still_exits_cleanly(monkeypatch):
+    # L0 defect: the outer hold's exit raised ``RuntimeError: cannot release un-acquired lock``.
+    monkeypatch.setenv("CUTMASTER_GATE_TIMEOUT", "0.2")
+    squatter = _Squatter()
+    try:
+        with pytest.raises(ResolveBusy), gate.hold("outer"), gate.released():
+            squatter.start()
+    finally:
+        squatter.let_go()
+    assert gate._depth == 0 and gate._owner is None and gate._tl.orphans == 0
+    with gate.hold("after", timeout=2):  # the thread is usable again
+        assert gate._depth == 1
+
+
+def test_released_strict_false_keeps_the_finished_result(monkeypatch):
+    # L0 defect: a tool that released the gate for file work lost its result to ResolveBusy.
+    monkeypatch.setenv("CUTMASTER_GATE_TIMEOUT", "0.2")
+    squatter = _Squatter()
+
+    def tool():
+        with gate.hold("tool"):
+            with gate.released(strict=False):
+                squatter.start()
+                result = "finished"
+            return result
+
+    try:
+        assert tool() == "finished"
+    finally:
+        squatter.let_go()
+    assert gate._depth == 0 and gate._tl.orphans == 0
+
+
+def test_released_never_replaces_the_bodys_own_exception(monkeypatch):
+    monkeypatch.setenv("CUTMASTER_GATE_TIMEOUT", "0.2")
+    squatter = _Squatter()
+    try:
+        with pytest.raises(KeyError), gate.hold("tool"), gate.released():
+            squatter.start()
+            raise KeyError("the real failure")
+    finally:
+        squatter.let_go()
+    assert gate._depth == 0 and gate._tl.orphans == 0
+
+
+def test_exclusive_hold_is_not_given_up_by_released():
+    got = threading.Event()
+
+    def other():
+        try:
+            with gate.hold("other", timeout=0.3):
+                got.set()
+        except ResolveBusy:
+            pass
+
+    with gate.hold("outer", exclusive=True), gate.released():  # jobwait polls through this
+        t = threading.Thread(target=other)
+        t.start()
+        t.join()
+        assert not got.is_set() and gate._depth == 1
+    assert gate._tl.exclusive == 0
+    with gate.released():  # not exclusive any more: a no-op only because nothing is held
+        pass
+
+
 def test_released_is_noop_without_the_gate():
     with gate.released():
         pass

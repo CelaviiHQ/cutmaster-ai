@@ -70,6 +70,9 @@ class _ClassifiedFastMCP(FastMCP):
             kwargs = merge_kwargs(name, kwargs)
         except UnclassifiedTool as exc:
             log.warning("tool registered without annotations: %s", exc)
+        from .surface import record_tool
+
+        record_tool(name, getattr(name_or_fn, "__module__", None))  # toolset by module (L0-S-005)
         return super().tool(name_or_fn, **kwargs)
 
 
@@ -89,6 +92,9 @@ _INSTRUCTIONS = (
     "scene cuts, subtitles, smart reframe\n"
     "  - Workflows: assembly, conform, ingest with bins, quick deliver, quick grade, "
     "CutMaster AI rough cut\n\n"
+    "TOOL LISTS\n"
+    "  - Descriptions in the list are one line; cutmaster_describe_tool(name) returns the full "
+    "text, parameters and limits, and cutmaster_search_tools(query) finds a tool from plain words\n\n"
     "PREREQUISITES\n"
     "  - DaVinci Resolve Studio must be running with External scripting set to Local "
     "(Python scripting is Studio-only from 21.1; the free edition cannot be scripted)\n"

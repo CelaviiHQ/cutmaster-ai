@@ -58,13 +58,26 @@ def test_list_fuse_templates_names_the_settings():
     assert out["count"] == len(out["templates"])
 
 
+@pytest.mark.parametrize("name", ["Title", "Fade Title", "Lower Third"])
+def test_title_colour_controls_drive_the_text_not_the_background(name):
+    # Measured 21.2.1.7: on Text+ `Red/Green/Blue/Alpha` are the *Background* colour and the text
+    # colour is `Red1/Green1/Blue1/Alpha1`; the exposed "Color" controls wrote the background and a
+    # title rendered as a solid white frame.
+    text = (fuse_plugins._SETTINGS_DIR / f"{name}.setting").read_text(encoding="utf-8")
+    for channel in ("Red", "Green", "Blue", "Alpha"):
+        assert f'Source = "{channel}1",' in text
+        assert f'Source = "{channel}",' not in text
+        assert f"\t{channel} = Input {{ Value = 1, }}," not in text
+
+
 # P-016 -----------------------------------------------------------------------
 
 
 def test_install_by_template_id_lands_in_the_edit_category_folder(tdir):
     out = install(template_id="fade_title")
-    assert out["lifecycle"] == "restart_resolve" and out["overwritten"] is False
+    assert out["lifecycle"] == "available_now" and out["overwritten"] is False
     assert (tdir / "Edit" / "Titles" / "Fade Title.setting").is_file()
+    assert install(template_id="glow")["lifecycle"] == "restart_resolve"  # Effects list is static
     assert out["embedded_scripts"] == []
 
 

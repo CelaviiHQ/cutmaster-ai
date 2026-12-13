@@ -174,8 +174,12 @@ function Process(req)
         return
     end
 
-    local font = InFont:GetValue(req).Value or "Open Sans"
-    local style = InStyle:GetValue(req).Value or "Regular"
+    -- The Font and Style inputs read back as "" until a person picks a font (measured on 21.2.1.7),
+    -- and an empty name gives no glyph shapes.
+    local font = InFont:GetValue(req).Value
+    if font == nil or font == "" then font = "Open Sans" end
+    local style = InStyle:GetValue(req).Value
+    if style == nil or style == "" then style = "Regular" end
     local size = InSize:GetValue(req).Value
     local pos = InPosition:GetValue(req)
     local justify = InJustify:GetValue(req).Value

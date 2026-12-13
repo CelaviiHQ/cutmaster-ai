@@ -63,6 +63,9 @@ def state(tl) -> dict:
         "mark_in_out": repr(tl.GetMarkInOut()),
         "linked_first_v": ids(first_v.GetLinkedItems()) if first_v else None,
         "setting_width": tl.GetSetting("timelineOutputResolutionWidth"),
+        "enabled": tl.GetIsEnabled(),
+        "v1_starts": [i.GetStart() for i in tl.GetItemListInTrack("video", 1) or []],
+        "v2_starts": [i.GetStart() for i in tl.GetItemListInTrack("video", 2) or []],
     }
 
 
@@ -317,6 +320,50 @@ def run_writes(p, resolve, project, pool, a, b, outdir) -> dict:
         lambda: b.SetMarkInOut(300, 400, "all"),
         undo=lambda: b.SetMarkInOut(100, 200, "all"),
     )
+    W(
+        "Timeline.ClearMarkInOut",
+        lambda: b.ClearMarkInOut("all"),
+        undo=lambda: b.SetMarkInOut(100, 200, "all"),
+    )
+    # A disabled timeline cannot be made current (SetCurrentTimeline leaves the current one), so
+    # the generic before/after snapshot (which makes each timeline current) cannot run on it.
+    p.make_current(a)
+    set_ret = safe(lambda: b.SetIsEnabled(False))
+    flags = {"A": a.GetIsEnabled(), "B": b.GetIsEnabled()}
+    switch_ret = safe(lambda: project.SetCurrentTimeline(b))
+    switched = p.cur_id() == b.GetUniqueId()
+    safe(lambda: b.SetIsEnabled(True))
+    p.make_current(a)
+    p.rows.append(
+        {
+            "call": "Timeline.GetIsEnabled",
+            "kind": "read",
+            "verdict": "handle" if flags == {"A": True, "B": False} else "inconclusive",
+            "current_moved": False,
+            "value": repr(flags["B"]),
+            "truth_a": repr(flags["A"]),
+            "truth_b": repr(flags["B"]),
+            "note": "B disabled, A current: the handle's own flag came back",
+        }
+    )
+    p.rows.append(
+        {
+            "call": "Timeline.SetIsEnabled",
+            "kind": "write",
+            "returned": repr(set_ret.get("value", set_ret.get("error")))[:100],
+            "affected": [k for k, v in flags.items() if v is False],
+            "current_moved": False,
+            "verdict": "handle" if flags == {"A": True, "B": False} else "inconclusive",
+            "note": "SetCurrentTimeline(disabled timeline) returned "
+            f"{switch_ret.get('value')!r} and the current timeline "
+            f"{'moved' if switched else 'did not move'}",
+        }
+    )
+    W(
+        "Timeline.SetStartTimecode",
+        lambda: b.SetStartTimecode("03:00:00:00"),
+        undo=lambda: b.SetStartTimecode("02:00:00:00"),
+    )
     b_items, b_audio = b.GetItemListInTrack("video", 1), b.GetItemListInTrack("audio", 1)
     if b_items and b_audio:
         W(
@@ -324,6 +371,22 @@ def run_writes(p, resolve, project, pool, a, b, outdir) -> dict:
             lambda: b.SetClipsLinked([b_items[0], b_audio[0]], True),
             undo=lambda: b.SetClipsLinked([b_items[0], b_audio[0]], False),
         )
+    # DeleteGaps needs a gap that closes: a V2 item placed past the end of V1 on both timelines.
+    red_clip = find_clip(pool, "Footage", "red_24.mov")
+    for tl in (a, b):
+        p.make_current(tl)
+        pool.AppendToTimeline(
+            [
+                {
+                    "mediaPoolItem": red_clip,
+                    "trackIndex": 2,
+                    "recordFrame": tl.GetEndFrame() + 100,
+                    "mediaType": 1,
+                }
+            ]
+        )
+    p.make_current(a)
+    W("Timeline.DeleteGaps", lambda: b.DeleteGaps(), note="a V2 item sits 100 frames past V1's end")
     W("Timeline.InsertTitleIntoTimeline", lambda: b.InsertTitleIntoTimeline("Text"))
     W("Timeline.InsertGeneratorIntoTimeline", lambda: b.InsertGeneratorIntoTimeline("Solid Color"))
     W(
@@ -340,6 +403,22 @@ def run_writes(p, resolve, project, pool, a, b, outdir) -> dict:
         p.rows[-1]["stills_added"] = len(extra)
         if extra:
             album.DeleteStills(extra)
+    if album:
+        stills_before = len(album.GetStills() or [])
+        W("Timeline.GrabAllStills", lambda: b.GrabAllStills(1))
+        extra = (album.GetStills() or [])[stills_before:]
+        p.rows[-1]["stills_added"] = len(extra)
+        if extra:
+            album.DeleteStills(extra)
+    if gallery is not None and album is not None:
+        others = [x for x in gallery.GetGalleryStillAlbums() or [] if x != album]
+        if others:
+            W(
+                "Gallery.SetCurrentStillAlbum",
+                lambda: gallery.SetCurrentStillAlbum(others[0]),
+                undo=lambda: gallery.SetCurrentStillAlbum(album),
+                note="album switch from the Edit page",
+            )
     W(
         "Timeline.CreateCompoundClip",
         lambda: b.CreateCompoundClip(b.GetItemListInTrack("video", 1)[:1], {"name": "L0-G005-cc"}),
@@ -455,7 +534,9 @@ def summarise(rows: list[dict]) -> dict:
         for r in rows
         if r.get("verdict") in ("inconclusive", "neither", "error", "undetermined")
     )
+    moves_page = {r["call"]: r["page_changed_to"] for r in rows if r.get("page_changed_to")}
     return {
+        "moves_page": moves_page,
         "follows_current_timeline_methods": sorted(follows),
         "handle_bound_timeline_methods": sorted(handle - follows),
         "moves_current": sorted(moves),

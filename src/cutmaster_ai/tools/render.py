@@ -98,6 +98,34 @@ def _job_entry(project, job_id: str) -> dict | None:
     return None
 
 
+def _unrenderable_reason(entry: dict | None) -> str | None:
+    """Why a queued job entry can never render, or ``None``.
+
+    Measured on 21.2.1.7: a job that asks for video in the audio-only ``Wave`` format
+    (``IsExportVideo`` True, what an ``Audio Only`` preset followed by ``ExportVideo=True``
+    queues) and a job that exports no video in a video format (``IsExportVideo`` False with an
+    empty ``OutputFilename``) both start, never reach 0%, leave ``IsRenderingInProgress`` True and
+    block every later job until Resolve is restarted.  A job like that must not be started.
+    """
+    if not isinstance(entry, dict):
+        return None
+    export_video = entry.get("IsExportVideo")
+    if export_video is True and str(entry.get("VideoFormat") or "").lower() == "wave":
+        return (
+            "the job exports video in the audio-only Wave format (an 'Audio Only' preset followed "
+            "by ExportVideo=True); Resolve starts it, never renders it and blocks the render "
+            "queue until it is restarted. Set ExportVideo=False, or load a video preset or "
+            "format first"
+        )
+    if export_video is False and not entry.get("OutputFilename"):
+        return (
+            "the job exports no video in a video format and has no output file name; Resolve "
+            "starts it, never renders it and blocks the render queue until it is restarted. "
+            "Load the 'Audio Only' preset (Wave) for an audio-only render"
+        )
+    return None
+
+
 def _same_dir(a: Any, b: Any) -> bool:
     if not a or not b:
         return False
@@ -1124,6 +1152,13 @@ def cutmaster_add_render_job(target_dir: str = "", create_dir: bool = False) -> 
             )
         job_id = project.AddRenderJob()
         entry = _job_entry(project, job_id) if job_id else None
+        reason = _unrenderable_reason(entry)
+        if reason:
+            project.DeleteRenderJob(job_id)
+            raise RenderError(
+                f"The job was not queued: {reason}.",
+                remediation="Change the format or the ExportVideo/ExportAudio settings, then add the job again.",
+            )
     if not job_id:
         raise RenderError(
             "AddRenderJob returned no job id; check the render settings and output folder.",
@@ -1214,6 +1249,13 @@ def cutmaster_start_render(job_ids: list[str] | None = None, interactive: bool =
         ids = [j for j in queued if states[j] != "completed"]
         if not ids:
             raise AddressNotFound("The render queue has no pending jobs.", unresolved=[])
+    for job_id in ids:
+        reason = _unrenderable_reason(_job_entry(project, job_id))
+        if reason:
+            raise RenderError(
+                f"Job {job_id} was not started: {reason}.",
+                remediation="Delete the job with cutmaster_delete_render_job and queue it again.",
+            )
     with restoring_page(resolve):
         returned = project.StartRendering(ids, interactive)
     jobs = []
@@ -1714,11 +1756,14 @@ def _timeline_extent(project, timeline_name: Any) -> dict | None:
     return None
 
 
+_FFPROBE_MISSING = "ffprobe was not found"
+
+
 def _ffprobe(path: str) -> tuple[dict | None, str | None]:
     """``(parsed ffprobe JSON, None)`` or ``(None, reason)``."""
     exe = _proc.which_tool("ffprobe")
     if not exe:
-        return None, "ffprobe was not found"
+        return None, _FFPROBE_MISSING
     res = _proc.safe_run(
         [
             exe,
@@ -1869,8 +1914,14 @@ def cutmaster_verify_render_output(
             problems.append("the output file is empty")
         else:
             probe, why = _ffprobe(path)
-            if probe is None:
+            if probe is None and why == _FFPROBE_MISSING:
                 warnings.append(f"stream and duration checks skipped: {why}")
+            elif probe is None:
+                # Measured 21.2.1.7: a truncated mp4 (no moov atom) is a non-empty file ffprobe
+                # cannot open; it is a broken render, not a skipped check.
+                problems.append(
+                    f"ffprobe cannot read the output file (truncated or corrupt): {why}"
+                )
             else:
                 streams = probe.get("streams") or []
                 out["streams"] = [
@@ -1885,7 +1936,7 @@ def cutmaster_verify_render_output(
                 if entry.get("IsExportVideo", True) and "video" not in kinds:
                     problems.append(
                         "no video stream although video was exported; check the loaded "
-                        "preset (an 'Audio Only' preset followed by ExportVideo=True writes none)"
+                        "preset and the job's VideoFormat"
                     )
                 if entry.get("IsExportAudio", True) and "audio" not in kinds:
                     if extent is not None and extent["audio_items"] == 0:

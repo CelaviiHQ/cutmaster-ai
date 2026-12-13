@@ -102,7 +102,8 @@ def cutmaster_set_item_thing(item: str, value: int = 1) -> str:
 
 4. Classify the tool: its safety class, title and annotations come from `safety/classes.py` (verb prefix, plus an explicit override table). `config.py` applies them when the decorator runs, so write a plain `@mcp.tool`. A tool whose class the verb prefix gets wrong gets a row in `classes.py`; a destructive tool also gets an entry in `safety.destructive.register_destructive(...)`. `tests/test_annotations.py` fails on an unclassified or unannotated tool.
 5. Register a new module file in `src/cutmaster_ai/__init__.py` (L0 owns it: ask for the import line, don't edit it). A helper module under `cutmaster/` that registers no tool needs no entry; every module under `tools/`, `workflows/` and `intelligence/` does (`tests/test_conventions.py` checks).
-6. Run `uv run pytest tests/test_conventions.py tests/test_annotations.py -q`. Regenerate `tests/surface_snapshot.json` with `uv run python scripts/dump_surface.py > tests/surface_snapshot.json` (never hand-edit) and add a `changelog.d/<lane>-<slug>.md` fragment.
+6. Put a new module in a toolset: add its path to `DOMAIN_MODULES` in `src/cutmaster_ai/surface.py` (`tests/test_surface.py` fails on a tool whose module has none). The tests run with `CUTMASTER_SURFACE=full` (the registry as registered); the default served list is the slimmed `slim` surface, see `docs/tool-surface.md`.
+7. Run `uv run pytest tests/test_conventions.py tests/test_annotations.py tests/test_surface.py -q`. Regenerate `tests/surface_snapshot.json` with `uv run python scripts/dump_surface.py > tests/surface_snapshot.json` (never hand-edit) and add a `changelog.d/<lane>-<slug>.md` fragment.
 
 ## Coding Conventions
 

@@ -350,6 +350,9 @@ DEFAULTS: dict[str, str] = {
     "vision": "gemini-3.1-flash-lite",
     "color_assist": "gemini-3.1-flash-lite",
     "critique": "gemini-3.1-flash-lite",
+    # Image-output model for look references (L7-O-011): the API lists it as "Nano Banana 3".
+    # Override with CUTMASTER_LOOK_REFERENCE_MODEL; ``models.list()`` is the source of truth.
+    "look_reference": "gemini-nano-banana-3",
 }
 
 
@@ -570,6 +573,93 @@ def call_text(
     if not isinstance(text, str) or not text.strip():
         raise AgentError(f"{agent} agent: the model returned no text (model {model})")
     return text
+
+
+class ImageResult:
+    """What an image-output call returned: the images, the model's words and what it cost."""
+
+    def __init__(
+        self, images: list[ImagePart], text: str, model: str, tokens_in: int, tokens_out: int
+    ):
+        self.images, self.text, self.model = images, text, model
+        self.tokens_in, self.tokens_out = tokens_in, tokens_out
+
+
+def call_image(
+    agent: str,
+    prompt: str,
+    images: Sequence[ImagePart] | None = None,
+    *,
+    aspect_ratio: str = "",
+    image_size: str = "",
+    timeout_s: float = 240.0,
+) -> ImageResult:
+    """One image-output Gemini call (an "image model"): returns the pictures it made and its text.
+
+    Same client, per-agent model slug (``model_for``), vision semaphore, caps and usage meter as
+    :func:`call_text`; the meter counts the call under ``agent`` with the input image count.
+    ``aspect_ratio`` ("16:9") and ``image_size`` ("1K", "2K") go to the model's image config when
+    given.  A response with no image (a refusal, a safety block) raises :class:`AgentError` with the
+    model's own words.  ``timeout_s`` is the HTTP timeout; an overrun raises the SDK's error.
+    """
+    client = require_gemini(f"The {agent} agent")
+
+    from google.genai import types  # deferred — optional dependency
+
+    model = model_for(agent)
+    _precheck(agent, len(images or ()))
+    parts = []
+    for data, mime in _downscale_images(images):
+        if not data:
+            raise ValueError("image data must be non-empty bytes")
+        parts.append(types.Part.from_bytes(data=data, mime_type=mime))
+    image_config = None
+    if aspect_ratio or image_size:
+        image_config = types.ImageConfig(
+            aspect_ratio=aspect_ratio or None, image_size=image_size or None
+        )
+    config = types.GenerateContentConfig(
+        response_modalities=["TEXT", "IMAGE"],
+        image_config=image_config,
+        http_options=types.HttpOptions(timeout=int(timeout_s * 1000)),
+    )
+    contents: list = [prompt, *parts]
+
+    def _generate():
+        with _VISION_SEM:
+            return client.models.generate_content(model=model, contents=contents, config=config)
+
+    call_start = time.monotonic()
+    response = _call_with_timeout(_generate, agent)
+    elapsed_ms = int((time.monotonic() - call_start) * 1000)
+
+    made: list[ImagePart] = []
+    words: list[str] = []
+    for cand in getattr(response, "candidates", None) or []:
+        content = getattr(cand, "content", None)
+        for part in getattr(content, "parts", None) or []:
+            blob = getattr(part, "inline_data", None)
+            if blob is not None and getattr(blob, "data", None):
+                made.append((blob.data, getattr(blob, "mime_type", None) or "image/png"))
+            elif isinstance(getattr(part, "text", None), str) and part.text.strip():
+                words.append(part.text.strip())
+    tokens_in = _safe_token_count(response, "prompt_token_count") or 0
+    tokens_out = _safe_token_count(response, "candidates_token_count") or 0
+    report_usage(
+        agent, "gemini", model, tokens_in, tokens_out, len(parts), units={"images_out": len(made)}
+    )
+    log.info(
+        "agent=%s call=image elapsed_ms=%d tokens_in=%s tokens_out=%s images_in=%d images_out=%d",
+        agent, elapsed_ms, tokens_in, tokens_out, len(parts), len(made),
+    )  # fmt: skip
+    if not made:
+        feedback = getattr(response, "prompt_feedback", None)
+        raise AgentError(
+            f"{agent} agent: the model returned no image (model {model}). "
+            f"Its words: {' '.join(words) or '(none)'}"
+            + (f" Prompt feedback: {feedback}." if feedback else "")
+        )
+    return ImageResult(made, "\n".join(words), model, tokens_in, tokens_out)
 
 
 # ---------------------------------------------------------------------------

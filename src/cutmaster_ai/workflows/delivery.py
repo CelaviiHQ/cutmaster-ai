@@ -33,6 +33,7 @@ from ..tools.render import (
     _job_entry,
     _job_state,
     _same_dir,
+    _unrenderable_reason,
 )
 
 _DEFAULT_EXPORT_DIR = os.path.join(os.path.expanduser("~"), "Documents", "resolve-exports")
@@ -160,6 +161,9 @@ def _prepare_job(
                     )
                 if entry.get("TargetDir") and not _same_dir(entry["TargetDir"], target):
                     problems.append(f"TargetDir is {entry['TargetDir']!r}, not {target!r}")
+            reason = _unrenderable_reason(entry)
+            if reason:
+                problems.append(reason)
             if problems:
                 project.DeleteRenderJob(job_id)
                 job_id = None

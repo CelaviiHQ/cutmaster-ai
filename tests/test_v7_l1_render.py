@@ -451,6 +451,43 @@ def test_add_render_job_refuses_without_a_known_folder_then_queues_with_one(
     assert _out(R.cutmaster_add_render_job())["job"]["TargetDir"] == str(tmp_path)
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"IsExportVideo": True, "VideoFormat": "Wave", "OutputFilename": "a.wav"},
+        {"IsExportVideo": False, "VideoFormat": "MP4", "OutputFilename": ""},
+    ],
+)
+def test_a_job_resolve_would_hang_on_is_not_queued_or_started(world, project, tmp_path, entry):
+    # Measured 21.2.1.7: both configurations start, never render and block the queue.
+    project.render_settings["TargetDir"] = str(tmp_path)
+    (job,) = _queue(project)
+    project.jobs[0].update(entry)
+    with pytest.raises(RenderError, match="not started"):
+        R.cutmaster_start_render([job])
+    assert not hasattr(project, "started")  # StartRendering was never called
+    real_add = project.AddRenderJob
+
+    def add_hanging():
+        job_id = real_add()
+        project.jobs[-1].update(entry)
+        return job_id
+
+    project.AddRenderJob = add_hanging
+    count = len(project.jobs)
+    with pytest.raises(RenderError, match="not queued"):
+        R.cutmaster_add_render_job(target_dir=str(tmp_path))
+    assert len(project.jobs) == count  # the refused job was deleted again
+
+
+def test_a_normal_job_is_not_mistaken_for_a_hanging_one():
+    assert _render._unrenderable_reason({"IsExportVideo": True, "VideoFormat": "MP4"}) is None
+    audio = {"IsExportVideo": False, "VideoFormat": "Wave", "OutputFilename": "a.wav"}
+    assert _render._unrenderable_reason(audio) is None
+    assert _render._unrenderable_reason({"JobId": "x"}) is None
+    assert _render._unrenderable_reason(None) is None
+
+
 def test_delete_jobs_are_verified_and_refuse_index_ids(world, project):
     (job,) = _queue(project)
     with pytest.raises(ValueError, match="index"):

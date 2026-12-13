@@ -831,6 +831,14 @@
     "open_world": true,
     "snapshot": "none"
   },
+  "cutmaster_describe_tool": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
   "cutmaster_detect_scene_cuts": {
     "class": "write",
     "code_exec": false,
@@ -1285,6 +1293,14 @@
     "confirm": false,
     "destructive": false,
     "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_generate_look_reference": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
     "snapshot": "none"
   },
   "cutmaster_generate_speech": {
@@ -2527,6 +2543,14 @@
     "open_world": false,
     "snapshot": "none"
   },
+  "cutmaster_match_look": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
   "cutmaster_match_to_reference": {
     "class": "write",
     "code_exec": false,
@@ -2919,6 +2943,30 @@
     "open_world": false,
     "snapshot": "timeline"
   },
+  "cutmaster_run_destructive": {
+    "class": "destructive",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": true,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_run_read": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_run_write": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
   "cutmaster_runtime_status": {
     "class": "read",
     "code_exec": false,
@@ -2968,6 +3016,14 @@
     "snapshot": "none"
   },
   "cutmaster_search_clips": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_search_tools": {
     "class": "read",
     "code_exec": false,
     "confirm": false,

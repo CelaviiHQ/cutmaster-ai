@@ -114,9 +114,13 @@ def find_python() -> str | None:
 # MCP Client definitions
 # ---------------------------------------------------------------------------
 
+# A client with no "surface" key defers or searches tools itself (Claude Code, Cursor, VS Code) and
+# gets the server default, `slim`.  The others send every definition on every turn, so they get
+# `search`: about 4k tokens instead of 75k (`python scripts/measure_tool_surface.py`).
 MCP_CLIENTS = [
     {
         "id": "claude-desktop",
+        "surface": "search",  # loads every tool definition up front
         "name": "Claude Desktop",
         "get_path": lambda: {
             "Darwin": home()
@@ -149,6 +153,7 @@ MCP_CLIENTS = [
     },
     {
         "id": "windsurf",
+        "surface": "search",  # loads every tool definition up front
         "name": "Windsurf",
         "get_path": lambda: {
             "Darwin": home() / ".codeium" / "windsurf" / "mcp_config.json",
@@ -159,18 +164,21 @@ MCP_CLIENTS = [
     },
     {
         "id": "cline",
+        "surface": "search",  # loads every tool definition up front
         "name": "Cline",
         "get_path": lambda: None,  # VS Code global storage — varies
         "config_key": "mcpServers",
     },
     {
         "id": "roo-code",
+        "surface": "search",  # loads every tool definition up front
         "name": "Roo Code",
         "get_path": lambda: None,  # VS Code global storage — varies
         "config_key": "mcpServers",
     },
     {
         "id": "zed",
+        "surface": "search",  # loads every tool definition up front
         "name": "Zed",
         "get_path": lambda: {
             "Darwin": home() / ".config" / "zed" / "settings.json",
@@ -181,12 +189,14 @@ MCP_CLIENTS = [
     },
     {
         "id": "continue",
+        "surface": "search",  # loads every tool definition up front
         "name": "Continue",
         "get_path": lambda: home() / ".continue" / "config.json",
         "config_key": "mcpServers",
     },
     {
         "id": "jetbrains",
+        "surface": "search",  # loads every tool definition up front
         "name": "JetBrains IDEs",
         "get_path": lambda: None,  # Manual — Settings > Tools > AI Assistant > MCP
         "config_key": "mcpServers",
@@ -204,22 +214,29 @@ def _drop_empty(env: dict) -> dict:
     return {k: v for k, v in env.items() if v not in (None, "")}
 
 
-def build_server_entry(python_path: str, server_dir: str) -> dict:
-    """Standard MCP server config entry."""
-    return {
+def build_server_entry(python_path: str, server_dir: str, surface: str | None = None) -> dict:
+    """Standard MCP server config entry.
+
+    ``surface`` is written as ``CUTMASTER_SURFACE`` (``src/cutmaster_ai/surface.py``); None leaves
+    the server default (``slim``).
+    """
+    entry = {
         "command": python_path,
         "args": ["-m", SERVER_MODULE],
         "cwd": server_dir,
     }
+    if surface:
+        entry["env"] = {"CUTMASTER_SURFACE": surface}
+    return entry
 
 
-def build_zed_entry(python_path: str, server_dir: str) -> dict:
+def build_zed_entry(python_path: str, server_dir: str, surface: str | None = None) -> dict:
     """Zed-specific server config entry."""
     return {
         "command": {
             "path": python_path,
             "args": ["-m", SERVER_MODULE],
-            "env": _drop_empty({"PYTHONPATH": str(SRC_DIR)}),
+            "env": _drop_empty({"PYTHONPATH": str(SRC_DIR), "CUTMASTER_SURFACE": surface}),
         },
         "settings": {},
     }
@@ -441,10 +458,11 @@ def configure_client(client: dict, venv_python: str, dry_run: bool = False) -> t
     config_key = client["config_key"]
     is_zed = client.get("format") == "zed"
 
+    surface = client.get("surface")
     if is_zed:
-        server_entry = build_zed_entry(venv_python, str(PROJECT_DIR))
+        server_entry = build_zed_entry(venv_python, str(PROJECT_DIR), surface)
     else:
-        server_entry = build_server_entry(venv_python, str(PROJECT_DIR))
+        server_entry = build_server_entry(venv_python, str(PROJECT_DIR), surface)
 
     if dry_run:
         preview = {config_key: {SERVER_NAME: server_entry}}
@@ -468,10 +486,16 @@ def configure_client(client: dict, venv_python: str, dry_run: bool = False) -> t
 def print_manual_config(venv_python: str):
     """Print config snippets for manual setup."""
     entry = build_server_entry(venv_python, str(PROJECT_DIR))
-    zed_entry = build_zed_entry(venv_python, str(PROJECT_DIR))
+    zed_entry = build_zed_entry(venv_python, str(PROJECT_DIR), "search")
 
-    print("\n--- Standard MCP Config (Claude Desktop, Cursor, Windsurf, etc.) ---")
+    print("\n--- Standard MCP Config (Cursor and most clients) ---")
     print(json.dumps({"mcpServers": {SERVER_NAME: entry}}, indent=2))
+
+    print(
+        "\n--- Claude Desktop, Windsurf, Cline, Roo Code, Continue (send every tool up front) ---"
+    )
+    search_entry = build_server_entry(venv_python, str(PROJECT_DIR), "search")
+    print(json.dumps({"mcpServers": {SERVER_NAME: search_entry}}, indent=2))
 
     print("\n--- VS Code (Copilot) ---")
     print(json.dumps({"servers": {SERVER_NAME: entry}}, indent=2))
@@ -484,6 +508,7 @@ def print_manual_config(venv_python: str):
     print(f"  Command: {venv_python}")
     print(f"  Args: -m {SERVER_MODULE}")
     print(f"  Working dir: {PROJECT_DIR}")
+    print("  Environment: CUTMASTER_SURFACE=search")
 
 
 # ---------------------------------------------------------------------------

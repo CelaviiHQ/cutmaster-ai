@@ -324,6 +324,14 @@ def cutmaster_read_fuse(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _fuse_tool_id(source: str) -> str | None:
+    """``Fuse.<id>`` for the first ``FuRegisterClass`` of a tool Fuse, else ``None``."""
+    match = re.search(r"\bFuRegisterClass\s*\(\s*[\"']([^\"']+)[\"']\s*,\s*(CT_\w+)", source)
+    if not match or match.group(2) == "CT_ViewLUTPlugin":
+        return None
+    return f"Fuse.{match.group(1)}"
+
+
 @mcp.tool
 @safe_resolve_call
 def cutmaster_install_fuse(source_path: str, name: str = "", overwrite: bool = False) -> str:
@@ -335,9 +343,11 @@ def cutmaster_install_fuse(source_path: str, name: str = "", overwrite: bool = F
     unless ``overwrite`` is true. A ``-- @cutmaster-fuse`` marker line is added
     when the file has none, and ``syntax`` reports a syntax check (``fuscript``).
     ``lifecycle`` says what Resolve needs:
-    ``restart_resolve`` for a new Fuse (it is not in the tool picker until
-    Resolve restarts), ``reload_in_inspector`` when a file was replaced (press
-    Reload in the Inspector).
+    ``restart_resolve`` for a new Fuse (``AddTool`` refuses it until Resolve restarts: measured
+    on 21.2.1.7), ``reload_in_inspector`` when a file was replaced (press Reload in the
+    Inspector). ``tool_id`` is the id to give ``AddTool`` / ``cutmaster_fusion_add_tool``:
+    ``Fuse.<registered id>``, not the bare id (the bare id is refused even after a restart).
+    A ``CT_ViewLUTPlugin`` has no ``tool_id``: it is a viewer LUT, not a tool.
 
     The source file is checked by the output-path policy
     (``CUTMASTER_OUTPUT_POLICY``). The system Fuses directory is never written to.
@@ -368,6 +378,7 @@ def cutmaster_install_fuse(source_path: str, name: str = "", overwrite: bool = F
             "overwritten": existed,
             "managed": True,
             "syntax": check_lua_syntax(data.decode("utf-8", "replace")),
+            "tool_id": _fuse_tool_id(data.decode("utf-8", "replace")),
             "lifecycle": "reload_in_inspector" if existed else "restart_resolve",
         },
         indent=2,
@@ -1078,7 +1089,11 @@ def cutmaster_install_fusion_template(
     files (``Setting:`` assets, ``.drfx``) needs another route. Embedded render
     scripts are listed in ``embedded_scripts`` and refused when
     ``CUTMASTER_DISABLE_CODE_EXECUTION`` is set (a text scan, not a sandbox).
-    ``lifecycle`` is ``restart_resolve``: Resolve lists templates at start-up.
+    ``lifecycle`` (measured on 21.2.1.7): ``available_now`` for titles, generators and
+    transitions (found within about a minute by ``InsertFusionTitleIntoTimeline``,
+    ``InsertFusionGeneratorIntoTimeline`` and ``AddTransition({'type': name, 'category':
+    'fusion'})``, no restart), ``restart_resolve`` for effects (a new one was not in
+    ``Resolve.GetEffectsList()`` until a restart).
 
     Args:
         source_path: A ``.setting`` file. Empty with ``template_id``.
@@ -1140,8 +1155,15 @@ def cutmaster_install_fusion_template(
             "category": category,
             "overwritten": existed,
             "embedded_scripts": embedded,
-            "lifecycle": "restart_resolve",
-            "note": "Restart Resolve to refresh the templates lists.",
+            "lifecycle": "restart_resolve" if category == "Effects" else "available_now",
+            "note": (
+                "Measured on 21.2.1.7: a new Effects template was not in Resolve.GetEffectsList() "
+                "until a restart."
+                if category == "Effects"
+                else "Measured on 21.2.1.7: found by InsertFusionTitleIntoTimeline, "
+                "InsertFusionGeneratorIntoTimeline and AddTransition within about a minute, "
+                "with no restart."
+            ),
         },
         indent=2,
     )
@@ -1285,7 +1307,8 @@ def cutmaster_refresh_fuses() -> str:
     """Re-list user-level Fuses (with ``managed`` flags) after an install/remove.
 
     This only confirms the on-disk state; it does not make Resolve load or reload
-    anything. A new Fuse appears in the tool picker after Resolve restarts. An
-    edited Fuse that is already loaded needs "Reload" in the Inspector (UI only).
+    anything. A new Fuse can be added with ``AddTool("Fuse.<id>")`` only after Resolve restarts
+    (measured on 21.2.1.7: absent before, present after). An edited Fuse that is already loaded
+    needs "Reload" in the Inspector (UI only) or a restart.
     """
     return json.dumps({"user": _list_dir(_user_fuse_dir())}, indent=2)
