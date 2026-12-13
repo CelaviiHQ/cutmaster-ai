@@ -9,6 +9,8 @@ through ``_import_timeline`` below (also used by ``cutmaster_import_timeline`` a
 
 import json
 import os
+import shutil
+import tempfile
 
 from .. import addressing, compat, readback
 from ..config import mcp
@@ -21,8 +23,9 @@ from ..errors import (
     compare_builds,
     safe_resolve_call,
 )
-from ..resolve import _boilerplate
+from ..resolve import _boilerplate, resolve_safe_dir_ex
 from ..utils import paths as _paths
+from ..utils import timeline_xml as _txml
 from .timeline_edit import _option_dict, _timeline_scope
 from .timeline_mgmt import _count_items, _export_timeline_file
 
@@ -161,6 +164,233 @@ def _import_timeline(
     if not make_current and current is not None and current.GetUniqueId() != new_id:
         readback.set_current_timeline_checked(project, current)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Checked import (L3-W-004)
+# ---------------------------------------------------------------------------
+
+_XML_SUFFIXES = (".xml", ".fcpxml")
+
+
+def _is_xml_input(path: str) -> bool:
+    """True for an FCP7 / FCPXML file or an FCPXML bundle directory."""
+    low = path.lower().rstrip("/\\")
+    return os.path.isdir(path) or low.endswith(_XML_SUFFIXES) or low.endswith(".fcpxmld")
+
+
+def _work_dir() -> str:
+    """A fresh folder Resolve can read (temp folders are redirected, see ``resolve_safe_dir_ex``)."""
+    base, _note = resolve_safe_dir_ex(tempfile.gettempdir())
+    os.makedirs(base, exist_ok=True)
+    return tempfile.mkdtemp(prefix="cutmaster_xml_", dir=base)
+
+
+def _real(path: str) -> str:
+    return os.path.realpath(path) if os.path.exists(path) else os.path.normpath(path)
+
+
+def _linked_paths(tl) -> set[str]:
+    """Every media file path the timeline's items point at (video and audio tracks)."""
+    found: set[str] = set()
+    for kind in ("video", "audio"):
+        for i in range(1, int(tl.GetTrackCount(kind) or 0) + 1):
+            for item in tl.GetItemListInTrack(kind, i) or []:
+                pool = item.GetMediaPoolItem()
+                if not pool:
+                    continue
+                path = compat.get_clip_property(pool, "File Path")
+                if isinstance(path, str) and path:
+                    found.add(_real(path))
+    return found
+
+
+def import_timeline_checked(
+    path: str,
+    *,
+    timeline_name: str = "",
+    source_clips_path: str = "",
+    import_source_clips: bool = True,
+    source_clips_folders: list[str] | None = None,
+    sanitize: bool = True,
+    allow_blocking: bool = False,
+    make_current: bool = False,
+    set_project_settings: bool = False,
+    strict: bool = True,
+) -> dict:
+    """Import a timeline file, repairing what makes Resolve's scripting import abort (W-004).
+
+    An FCP7 XML or FCPXML is analysed first (``utils.timeline_xml``).  With ``sanitize`` a
+    copy is imported in which clip items with missing media and generators are removed and
+    the internal timeline name is the requested one; the original is never changed.  A
+    ``.prproj``, the never-saved Untitled Project and an existing timeline name are refused
+    before anything is sent.  After the import the media files the timeline's items link to
+    are compared with the files the XML pointed at.  Other formats go straight to the
+    shared import helper.  ``strict=False`` lets an unreadable XML through to Resolve with a
+    warning (the conform tool's old behaviour) instead of refusing it.
+
+    Returns the import helper's dict plus ``format``, ``sanitized``, ``removed_clipitems``,
+    ``blocking``, ``path_check`` and ``warnings``.
+    """
+    suffix = os.path.splitext(path.rstrip("/\\"))[1].lower()
+    if suffix == ".prproj":
+        raise InvalidAddress(
+            "a Premiere project (.prproj) cannot be imported; export the sequence from Premiere "
+            "as FCP7 XML, FCPXML or AAF and import that"
+        )
+    resolve, project, mp = _boilerplate()
+    if project.GetName() == readback.UNTITLED_PROJECT:
+        raise ResolveError(
+            "the project is the never-saved 'Untitled Project'; timeline imports silently do "
+            "nothing there. Save or open a named project first",
+            code="UNTITLED_PROJECT",
+            category="refused",
+        )
+    options: dict = {}
+    if source_clips_path:
+        options["sourceClipsPath"] = source_clips_path
+    if not import_source_clips:
+        options["importSourceClips"] = False
+    if source_clips_folders:
+        options["sourceClipsFolders"] = [
+            addressing.resolve_bin(mp, ref, allow_root=True) for ref in source_clips_folders
+        ]
+    common = {"make_current": make_current, "set_project_settings": set_project_settings}
+    if timeline_name:
+        options["timelineName"] = timeline_name
+    existing = [t.GetName() for t in addressing.list_timelines(project)]
+    if timeline_name and timeline_name in existing:
+        raise InvalidAddress(f"a timeline named {timeline_name!r} already exists")
+
+    if not os.path.exists(path):
+        raise InvalidAddress(f"timeline file {path!r} does not exist")
+    if not _is_xml_input(path):
+        out = _import_timeline(resolve, project, mp, path, options, **common)
+        fmt = os.path.splitext(path)[1].lstrip(".").lower() or "unknown"
+        out.update(format=fmt, sanitized=False, removed_clipitems=[], blocking=[])
+        return out
+
+    warnings: list[str] = []
+    try:
+        analysis = _txml.analyze_timeline_xml(path)
+    except _txml.TimelineXMLError as exc:
+        if strict:
+            raise InvalidAddress(f"cannot read {path!r}: {exc}", code="XML_UNREADABLE") from exc
+        warnings.append(f"XML pre-flight skipped: {exc}")
+        out = _import_timeline(resolve, project, mp, path, options, **common)
+        out["warnings"] = [*warnings, *out.get("warnings", [])]
+        out.update(format="unknown", sanitized=False, removed_clipitems=[], blocking=[])
+        return out
+
+    final_name = timeline_name or analysis["timeline_name"]
+    if final_name in existing:
+        raise InvalidAddress(
+            f"a timeline named {final_name!r} already exists (the file's own timeline name "
+            "wins over timelineName in Resolve); pass timeline_name"
+        )
+    if analysis["blocking"] and not allow_blocking:
+        raise InvalidAddress(
+            "; ".join(b["message"] for b in analysis["blocking"])
+            + ". Resolve imports nothing for this file; fix the XML or pass allow_blocking=True",
+            code="XML_BLOCKING",
+        )
+    for b in analysis["blocking"]:
+        warnings.append(f"allow_blocking: {b['message']}")
+    if analysis["needs_sanitize"] and not sanitize:
+        warnings.append(
+            f"{analysis['missing_media_count']} clip item(s) with missing media and "
+            f"{analysis['generator_count']} generator(s) are still in the file; "
+            "ImportTimelineFromFile usually returns nothing for that"
+        )
+
+    work = _work_dir()
+    try:
+        import_path, removed, renamed_from = _txml.bundle_xml_path(path), [], None
+        if sanitize:
+            san = _txml.sanitize_timeline_xml(path, work, timeline_name=final_name)
+            import_path = san["output_path"]
+            removed, renamed_from = san["removed_clipitems"], san["renamed_from"]
+        out = _import_timeline(resolve, project, mp, import_path, options, **common)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    tl = addressing.resolve_timeline(project, out["unique_id"])
+    linked = _linked_paths(tl)
+    expected = {_real(p) for p in analysis["kept_paths"]}
+    path_check = {
+        "expected": len(expected),
+        "linked": len(linked & expected),
+        "missing_expected": sorted(expected - linked),
+        "unexpected": sorted(linked - expected),
+    }
+    path_check["verified"] = not path_check["missing_expected"]
+    if not path_check["verified"]:
+        warnings.append(
+            f"{len(path_check['missing_expected'])} media file(s) the XML points at are not "
+            "linked on the imported timeline"
+        )
+    out["warnings"] = [*warnings, *out.get("warnings", [])]
+    out.update(
+        format=analysis["format"],
+        sanitized=sanitize,
+        removed_clipitems=removed,
+        renamed_from=renamed_from,
+        blocking=analysis["blocking"],
+        path_check=path_check,
+    )
+    return out
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_import_timeline_checked(
+    path: str,
+    timeline_name: str = "",
+    source_clips_path: str = "",
+    import_source_clips: bool = True,
+    source_clips_folders: list[str] | None = None,
+    sanitize: bool = True,
+    allow_blocking: bool = False,
+    make_current: bool = False,
+    set_project_settings: bool = False,
+) -> str:
+    """Import an FCP7 XML or FCPXML turnover that Resolve's plain import would silently drop.
+
+    Resolve's scripting import returns nothing for an XML with a clip whose media file is
+    missing, a generator without a path, or an audio channel-count block; it also names the
+    timeline from inside the file.  This tool reads the XML first, imports a cleaned copy
+    (offending clip items removed, the original untouched, FCPXML spine items replaced by
+    gaps) under the name you give, and then checks that the files the XML points at are the
+    files linked on the imported timeline.  Refuses a Premiere project, the never-saved
+    Untitled Project, an existing timeline name and (unless ``allow_blocking``) a file
+    Resolve cannot import.  AAF, EDL, OTIO and DRT skip the XML step.  The caller's current
+    timeline is restored unless ``make_current``.  Needs the 21.x scripting API.
+
+    Args:
+        path: .xml, .fcpxml, an FCPXML bundle folder, or any file ``cutmaster_import_timeline_file`` takes.
+        timeline_name: Name for the imported timeline; empty = the name inside the file.
+        source_clips_path: Folder searched for source media.
+        import_source_clips: Import the sequence's source clips into the media pool.
+        source_clips_folders: Media pool bins (names or ids) searched when ``import_source_clips`` is False.
+        sanitize: Remove clip items with missing media and generators from the imported copy.
+        allow_blocking: Import even when the XML has a problem the cleaner cannot repair.
+        make_current: Leave the imported timeline current.
+        set_project_settings: Let Resolve change the project's frame rate and resolution (21.2.1+).
+    """
+    return json.dumps(
+        import_timeline_checked(
+            path,
+            timeline_name=timeline_name,
+            source_clips_path=source_clips_path,
+            import_source_clips=import_source_clips,
+            source_clips_folders=source_clips_folders,
+            sanitize=sanitize,
+            allow_blocking=allow_blocking,
+            make_current=make_current,
+            set_project_settings=set_project_settings,
+        ),
+        indent=2,
+    )
 
 
 # ---------------------------------------------------------------------------

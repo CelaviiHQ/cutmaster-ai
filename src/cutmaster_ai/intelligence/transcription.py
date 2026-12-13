@@ -1,9 +1,11 @@
 """Whole-timeline transcription — extract audio + STT in one MCP call.
 
-Chains :func:`cutmaster.media.ffmpeg_audio.extract_timeline_audio` and
-:func:`cutmaster.stt.base.transcribe_audio` so callers don't have to
-juggle a temp WAV. The intermediate audio is deleted on success;
-``keep_audio=True`` keeps it for debugging.
+Chains :func:`cutmaster.media.ffmpeg_audio.read_audio_sources` (the one Resolve read),
+:func:`cutmaster.media.ffmpeg_audio.write_segments_wav` (ffmpeg) and
+:func:`cutmaster.stt.base.transcribe_audio` so callers don't have to juggle a temp WAV. The
+intermediate audio is deleted on success; ``keep_audio=True`` keeps it for debugging.
+The Resolve gate is held only while the timeline's audio items are read; ffmpeg and the
+speech-to-text call run with it released.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from pathlib import Path
 from .. import resolve_gate
 from ..addressing import resolve_timeline
 from ..config import mcp
-from ..cutmaster.media.ffmpeg_audio import extract_timeline_audio
+from ..cutmaster.media.ffmpeg_audio import read_audio_sources, write_segments_wav
 from ..cutmaster.stt.base import DEFAULT_PROVIDER, transcribe_audio
 from ..errors import TimelineNotFound, safe_resolve_call
 from ..resolve import _boilerplate, _resolve_safe_dir
@@ -132,7 +134,8 @@ def transcribe_timeline_to_file(
 
     The plain function behind ``cutmaster_transcribe_timeline`` (the ``cutmaster-ai transcribe``
     command and other repos call this one). Hold the Resolve gate around it as the MCP wrapper
-    does; the speech-to-text step releases it. Keys: ``path``, ``timeline``, ``provider``,
+    does; the audio read is the only step that keeps it: ffmpeg and the speech-to-text step
+    run with it released. Keys: ``path``, ``timeline``, ``provider``,
     ``duration_s``, ``word_count``, ``audio_kept``, ``audio_path``.
     """
     if output_format not in _VALID_FORMATS:
@@ -156,10 +159,11 @@ def transcribe_timeline_to_file(
 
     try:
         track_arg = audio_track if audio_track and audio_track > 0 else None
-        audio_info = extract_timeline_audio(tl, audio_dest, track_index=track_arg)
+        _, segments, _skipped = read_audio_sources(tl, track_arg)  # the only Resolve calls
 
         chosen_provider = (provider or DEFAULT_PROVIDER).lower()
-        with resolve_gate.released():  # speech-to-text needs no Resolve call
+        with resolve_gate.released():  # ffmpeg and speech-to-text need no Resolve call
+            audio_info = write_segments_wav(segments, audio_dest)
             transcript = transcribe_audio(audio_dest, provider=chosen_provider)
         words = [w.model_dump() for w in transcript.words]
 

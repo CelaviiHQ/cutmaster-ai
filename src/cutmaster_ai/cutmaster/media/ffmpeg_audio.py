@@ -238,41 +238,24 @@ def assemble_on_timeline(
     return cursor
 
 
-def extract_timeline_audio(
-    tl,
+def write_segments_wav(
+    segments: list[AudioSegment],
     out_path: Path,
-    track_index: int | None = None,
     sample_rate: int = 16000,
     channels: int = 1,
 ) -> dict:
-    """Write the track's audio to ``out_path`` on the timeline's own clock.
+    """The ffmpeg half of :func:`extract_timeline_audio`: no Resolve handle is touched.
 
-    ``t = 0`` in the WAV is the timeline's start frame. Each audio item sits at its
-    timeline position, the gaps (and a first item that starts late) are silence, and
-    a retimed item is stretched to the length it plays.
-
-    ``track_index`` is 1-based. ``None`` (default) auto-picks via
-    :func:`track_picker.pick_audio_tracks`, which prefers dialogue-
-    labelled tracks and falls back to the lowest-numbered non-music
-    track. Pass an explicit int to force a specific track. Only that track is
-    read; other tracks are not mixed in.
-
-    Resolve is read once, up front (:func:`read_audio_sources`); the ffmpeg runs
-    that follow hold no Resolve handle.
-
-    Returns ``{"path", "duration_s", "segments", "sample_rate", "channels",
-    "silence_s"}``: ``duration_s`` is the WAV length (the end of the last item, counted
-    from the timeline start) and ``silence_s`` how much of it is padding.
+    ``segments`` come from :func:`read_audio_sources`.  A caller that holds the Resolve
+    gate reads the segments under it and calls this with the gate released.  Returns the
+    dict documented on :func:`extract_timeline_audio`.
 
     Raises:
-        FileNotFoundError: ffmpeg/ffprobe not found, or a source file is gone.
-        ValueError: the track is empty, items have no media pool item, or
-            ``out_path`` starts with ``-``.
+        FileNotFoundError: ffmpeg/ffprobe not found.
+        ValueError: ``out_path`` starts with ``-``.
     """
     tools.refuse_option_like(out_path)
     tools.require_tool("ffmpeg", "ffprobe")
-
-    track_index, segments, _skipped = read_audio_sources(tl, track_index)
 
     out_path = Path(out_path).expanduser().resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -298,6 +281,44 @@ def extract_timeline_audio(
         "channels": channels,
         "silence_s": max(0.0, duration_s - speech_s),
     }
+
+
+def extract_timeline_audio(
+    tl,
+    out_path: Path,
+    track_index: int | None = None,
+    sample_rate: int = 16000,
+    channels: int = 1,
+) -> dict:
+    """Write the track's audio to ``out_path`` on the timeline's own clock.
+
+    ``t = 0`` in the WAV is the timeline's start frame. Each audio item sits at its
+    timeline position, the gaps (and a first item that starts late) are silence, and
+    a retimed item is stretched to the length it plays.
+
+    ``track_index`` is 1-based. ``None`` (default) auto-picks via
+    :func:`track_picker.pick_audio_tracks`, which prefers dialogue-
+    labelled tracks and falls back to the lowest-numbered non-music
+    track. Pass an explicit int to force a specific track. Only that track is
+    read; other tracks are not mixed in.
+
+    Resolve is read once, up front (:func:`read_audio_sources`); the ffmpeg runs
+    that follow (:func:`write_segments_wav`) hold no Resolve handle.
+
+    Returns ``{"path", "duration_s", "segments", "sample_rate", "channels",
+    "silence_s"}``: ``duration_s`` is the WAV length (the end of the last item, counted
+    from the timeline start) and ``silence_s`` how much of it is padding.
+
+    Raises:
+        FileNotFoundError: ffmpeg/ffprobe not found, or a source file is gone.
+        ValueError: the track is empty, items have no media pool item, or
+            ``out_path`` starts with ``-``.
+    """
+    tools.refuse_option_like(out_path)
+    tools.require_tool("ffmpeg", "ffprobe")
+
+    track_index, segments, _skipped = read_audio_sources(tl, track_index)
+    return write_segments_wav(segments, out_path, sample_rate, channels)
 
 
 # ---------------------------------------------------------------------------

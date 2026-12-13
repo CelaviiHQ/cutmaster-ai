@@ -18,28 +18,36 @@ from ..errors import (
     AddressNotFound,
     ConfirmationRequired,
     InvalidAddress,
+    ResolveError,
     api_has,
     safe_resolve_call,
 )
 from ..resolve import _boilerplate
 from ..safety.destructive import register_destructive
 from ..tools.color import (
+    _auto_color_state,
+    _fingerprints,
+    _item_group,
     _version_name,
     apply_grade_checked,
     copy_grades_checked,
     get_item,
     grab_still_checked,
     is_gradeable,
+    parse_cdl,
     pick_gradeable_item,
+    read_graph_nodes,
     resolve_graph,
     set_cdl_checked,
 )
+from ..tools.lut_files import attenuate_lut_checked
 from ..tools.lut_registry import (
     get_cst_lut_for_camera,
     master_lut_candidates,
     master_lut_dir,
     set_lut_staged,
 )
+from ..tools.timeline_items import _version_state
 
 register_destructive(
     "copy_grade_to_all",
@@ -247,6 +255,11 @@ _NODE_LABELS = ["WB", "EXP", "SAT", "CURVES", "CST", "LUT"]
 # added the tree is built by the degraded strategies.
 LOG6_TEMPLATE = Path(__file__).resolve().parent.parent / "tools" / "_grade_templates" / "log6.drx"
 _TEMPLATE_GAIN = 0.20
+#: L4-W-006: a node's Key Output Gain cannot be set through the API, so a gain other than the
+#: template's is approximated by blending the look LUT toward identity.  That the blend equals the
+#: Key tab gain is an inference until one person compares frames in the UI (api_verification.md);
+#: until then ``lut_gain_applied`` stays false for that route.  Flip this when the check passes.
+ATTENUATION_EQUIVALENCE_VERIFIED = False
 
 
 def master_lut_path(rel: str) -> str:
@@ -599,6 +612,69 @@ def _build_log_tree(project, resolve, item, template=None) -> dict:
     return record
 
 
+def _key_tab_hint(lut_gain: float) -> str:
+    return f"select node 6 > Key tab > Key Output Gain = {lut_gain:.2f}"
+
+
+def _lut_gain_route(record: dict, look_file: str, lut_gain: float) -> dict:
+    """How node 6's strength follows ``lut_gain`` (L4-W-006), decided before anything is written.
+
+    The template carries Key Output Gain 0.20 on node 6; a graph kept without the template is
+    assumed to have the default 1.0.  ``strength`` is the share of that gain the request needs:
+    ``lut_gain / base``.  Routes: ``template`` (the template's gain is what was asked for),
+    ``attenuated_lut`` (a ``.cube`` blended toward identity into ``MCP/``, applied to node 6 in
+    place of the look) and ``none`` (the template gain stays; ``warnings`` says why).
+    """
+    from_template = bool(record["structure_built"] and record["strategy"] in ("B", "B+"))
+    base = _TEMPLATE_GAIN if from_template else 1.0
+    route = {
+        "route": "none",
+        "base_gain": base,
+        "strength": None,
+        "lut": "",
+        "applied": False,
+        "warnings": [],
+    }
+    if from_template and abs(lut_gain - _TEMPLATE_GAIN) < 1e-9:
+        route.update(route="template", applied=True)
+        return route
+    hint = f"Key Output Gain not set by the API: {_key_tab_hint(lut_gain)}"
+    if not look_file or record["nodes_actual"] < 6:
+        route["warnings"].append(hint)
+        return route
+    strength = lut_gain / base
+    if strength > 1.0 + 1e-9 or abs(strength - 1.0) < 1e-9:
+        why = (
+            f"lut_gain {lut_gain:.2f} is more than node 6 gives ({base:.2f}); a LUT cannot be amplified"
+            if strength > 1.0
+            else "the node already has this gain"
+        )
+        route["warnings"].append(f"{why}. {hint}")
+        return route
+    if os.path.splitext(look_file)[1].lower() != ".cube":
+        route["warnings"].append(
+            f"only a .cube look can be attenuated, so the look is applied at full strength. {hint}"
+        )
+        return route
+    try:
+        made = attenuate_lut_checked(look_file, strength, overwrite=True)
+    except ResolveError as exc:
+        route["warnings"].append(f"could not write an attenuated look ({exc}). {hint}")
+        return route
+    route.update(
+        route="attenuated_lut",
+        strength=round(strength, 6),
+        lut=made["set_lut_path"],
+        applied=ATTENUATION_EQUIVALENCE_VERIFIED,
+    )
+    route["warnings"].append(
+        f"Key Output Gain {lut_gain:.2f} approximated: node 6 carries {made['set_lut_path']}, the "
+        f"look blended to {strength:.0%} of the node's {base:.2f} gain. That this equals the Key tab "
+        f"gain is unmeasured; for the exact value {_key_tab_hint(lut_gain)}"
+    )
+    return route
+
+
 def _apply_cst_and_look(project, item, record: dict, cst_path: str, look_path: str) -> dict:
     """CST on node 5 and look LUT on node 6, where those nodes exist, through ``set_lut_staged``."""
     actions, warnings = [], []
@@ -759,9 +835,13 @@ def cutmaster_setup_log_grade(
                   'decsfilm' — DECSFILM.cube (your custom LUT, installed)
                   'kodak2383', 'fuji3513-d55', 'fuji3513-d60', 'fuji3513-d65'
                   Or an absolute .cube file path. Use 'none' to skip.
-        lut_gain: Key Output Gain for node 6 (0.0–1.0). Default 0.20, which is what the
-                  node template carries. The API cannot set it, so any other value is
-                  reported as not applied, with the Key-tab instruction.
+        lut_gain: Strength of the look on node 6 (0.0–1.0). Default 0.20, which is the Key
+                  Output Gain the node template carries. The API cannot set that gain, so any
+                  other value up to 0.20 is approximated by blending a .cube look toward
+                  identity and applying that copy (``lut_gain_route`` "attenuated_lut"); the
+                  blend is not proven equal to the Key-tab gain, so ``lut_gain_applied`` stays
+                  false and the Key-tab instruction is repeated. A larger value, or a look that
+                  is not a .cube, keeps the template gain and says so.
         cst_lut_path: Override — absolute path to any .cube file to use as the CST.
                       Use this if you've downloaded the manufacturer's LUT
                       (e.g. DJI D-Log M LUT, Insta360 LUT, GoPro LUT).
@@ -774,6 +854,12 @@ def cutmaster_setup_log_grade(
         timeline_item_id: Unique id of the clip (wins over the track/index).
         stay_on_color_page: Leave Resolve on the Color page (default: put the page back).
     """
+    if (
+        isinstance(lut_gain, bool)
+        or not isinstance(lut_gain, int | float)
+        or not 0.0 <= lut_gain <= 1.0
+    ):
+        raise InvalidAddress("lut_gain must be a number from 0.0 to 1.0")
     resolve, project, _ = _boilerplate()
     tl = project.GetCurrentTimeline()
     if not tl:
@@ -824,17 +910,10 @@ def cutmaster_setup_log_grade(
         for item in targets:
             record = _build_log_tree(project, resolve, item)
             record.pop("graph")
-            applied = _apply_cst_and_look(project, item, record, cst_file, look_file)
-            gain_applied = (
-                record["structure_built"]
-                and record["strategy"] in ("B", "B+")
-                and abs(lut_gain - _TEMPLATE_GAIN) < 1e-9
-            )
-            if not gain_applied:
-                applied["warnings"].append(
-                    f"Key Output Gain not set by the API: select node 6 > Key tab > "
-                    f"Key Output Gain = {lut_gain:.2f}"
-                )
+            gain = _lut_gain_route(record, look_file, lut_gain)
+            applied = _apply_cst_and_look(project, item, record, cst_file, gain["lut"] or look_file)
+            applied["warnings"].extend(gain["warnings"])
+            gain_applied = gain["applied"]
             missing = (cst_requested and not cst_file) or (look_requested and not look_file)
             ok = bool(record["structure_built"] and not applied["failed"] and not missing)
             results.append(
@@ -845,6 +924,8 @@ def cutmaster_setup_log_grade(
                     "actions": applied["actions"],
                     "warnings": record.pop("warnings") + applied["warnings"],
                     "lut_gain_applied": gain_applied,
+                    "lut_gain_route": gain["route"],
+                    "lut_strength": gain["strength"],
                     **record,
                 }
             )
@@ -943,3 +1024,91 @@ def cutmaster_list_cst_luts() -> str:
         },
         indent=2,
     )
+
+
+# ---------------------------------------------------------------------------
+# Probe a grade (L4-W-001)
+# ---------------------------------------------------------------------------
+
+
+def _graph_record(graph, resolve, project, item=None) -> dict:
+    """``read_graph_nodes`` of a fresh graph, plus each node's CDL where ``GetCDL`` exists.
+
+    ``cdl`` is ``unavailable`` where the build lacks ``GetCDL`` (21.2), and ``None`` for a graph
+    that is not an item's (a group or timeline graph has no ``GetCDL``).
+    """
+    record = read_graph_nodes(graph, resolve, project)
+    if item is not None:
+        has_cdl = api_has(item, "GetCDL")
+        for node in record["nodes"]:
+            node["cdl"] = parse_cdl(item.GetCDL(node["index"])) if has_cdl else "unavailable"
+        if not has_cdl:
+            record["notes"].append("cdl: unavailable (needs 21.2)")
+    return record
+
+
+def probe_grade(project, resolve, item, layer_index: int = 1) -> dict:
+    """Everything that describes one item's grade, read fresh and in one result (no writes).
+
+    Item graph (per node: label, LUT, cache mode, and where the build has them ``enabled``,
+    ``color`` and ``cdl``), auto-colour state, colour group with its pre and post graphs, the
+    timeline graph, the grade versions, and ``fingerprint`` (node count, labels, LUTs and CDLs of
+    each graph) to diff before and after a change.  Every graph is fetched for this call: a Graph
+    held across an ``ApplyGradeFromDRX`` is invalid, so two probes around a change never compare
+    through a stale object.
+    """
+    group = _item_group(item)
+    result: dict = {
+        "item": {"id": item.GetUniqueId(), "name": item.GetName()},
+        "layer_index": layer_index,
+        "graph": _graph_record(
+            resolve_graph(project, item, False, layer_index), resolve, project, item
+        ),
+        "auto_color": _auto_color_state(item)
+        if api_has(item, "GetAutoColorEnabled")
+        else "unavailable",
+        "color_group": None,
+        "timeline_graph": _graph_record(resolve_graph(project, None, True), resolve, project),
+        "versions": _version_state(item, 0),
+    }
+    if group:
+        result["color_group"] = {
+            "name": group.GetName(),
+            "pre": _graph_record(group.GetPreClipNodeGraph(), resolve, project),
+            "post": _graph_record(group.GetPostClipNodeGraph(), resolve, project),
+        }
+    result["fingerprint"] = _fingerprints(project, item, layer_index, group)
+    return result
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_probe_grade(
+    track_type: str = "video",
+    track_index: int = 1,
+    item_index: int = 1,
+    layer_index: int = 1,
+    timeline_item_id: str = "",
+) -> str:
+    """Read everything about a clip's grade in one call: nodes, labels, LUTs, CDLs, colour group graphs, timeline graph and versions.
+
+    Read-only. Per node: label, LUT, cache mode and, where the Resolve build has them, enabled
+    (21.2), colour (21.1.2) and CDL (21.2); a field the build lacks is reported as unavailable,
+    never defaulted. Also the auto-colour state, the colour group's pre and post clip graphs,
+    the timeline graph, the current grade version and the version list, and ``fingerprint``: node
+    count, labels, LUTs and CDLs to compare before and after a grade change. Graphs are read fresh
+    on every call.
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+        layer_index: 1-based node-stack layer (1..nodeStackLayers).
+        timeline_item_id: Unique id of the clip (wins over the track/index).
+    """
+    resolve, project, _ = _boilerplate()
+    _, item, note = pick_gradeable_item(
+        project, track_type, track_index, item_index, timeline_item_id
+    )
+    result = probe_grade(project, resolve, item, layer_index)
+    if note:
+        result["note"] = note
+    return json.dumps(result, indent=2, default=str)

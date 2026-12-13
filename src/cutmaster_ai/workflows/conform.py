@@ -1,6 +1,8 @@
-"""Conform workflow — import EDL/XML, relink media, and verify.
+"""Conform workflow — import EDL/XML, relink media, lint and verify.
 
-Compound tools for conform and round-trip editorial workflows.
+Compound tools for conform and round-trip editorial workflows.  ``lint_timeline`` (L3-W-003)
+is a pure function over the dict ``assembly.snapshot_timeline_data`` returns, so it runs on a
+snapshot captured earlier as well as on a live timeline.
 
 Media state of a timeline item or pool clip (``_path_state``):
 
@@ -23,8 +25,9 @@ from .. import addressing, compat, context
 from ..config import mcp
 from ..errors import InvalidAddress, safe_resolve_call
 from ..resolve import _boilerplate
-from ..tools.interchange import _import_timeline
+from ..tools.interchange import import_timeline_checked
 from ..tools.timeline_edit import _timeline_scope
+from .assembly import _READ_CALLS, snapshot_timeline_data, track_gaps_and_overlaps
 
 _RANGE = re.compile(r"\[(\d+)-(\d+)\]")
 _PRINTF = re.compile(r"%0?(\d*)d")
@@ -138,16 +141,24 @@ def cutmaster_conform_timeline(
     source_clips_folders: list[str] | None = None,
     set_project_settings: bool = False,
     make_current: bool = False,
+    sanitize_xml: bool = False,
+    lint: bool = True,
+    allow_blocking: bool = False,
 ) -> str:
-    """Import a timeline file and report its conform status.
+    """Import a timeline file, report its conform status and lint it.
 
     This workflow:
     1. Imports a timeline from EDL/XML/AAF/FCPXML/DRT/OTIO (``media_path`` is passed to
        Resolve as ``sourceClipsPath``; ``relink`` is accepted for compatibility and
-       relinking is done by ``cutmaster_relink_offline_clips``)
+       relinking is done by ``cutmaster_relink_offline_clips``).  An FCP7 XML or FCPXML goes
+       through the checked import (``cutmaster_import_timeline_checked``): clip items with
+       missing media and generators are removed from the imported copy and listed under
+       ``removed_clipitems``, and a file Resolve cannot import is refused up front
     2. Counts the items by media state (see below)
     3. Flags items whose name matches neither their pool clip's file name nor clip
        name, because Resolve merges media across imports by a coarse identity
+    4. Lints the imported timeline (``cutmaster_conform_lint``): findings by severity, and
+       ``not_checked`` for every rule that had no data
 
     Buckets: ``online``; ``missing`` (path set, file absent); ``unlinked`` (no media
     pool item; an AAF imported with ``import_source_clips=False`` gives these);
@@ -165,30 +176,26 @@ def cutmaster_conform_timeline(
             ``import_source_clips`` is False.
         set_project_settings: Let Resolve change project settings to match the file (21.2.1+).
         make_current: Leave the imported timeline current.
+        sanitize_xml: For XML and FCPXML, import a cleaned copy (missing-media items and generators removed). Off by default.
+        lint: Run the conform lint on the imported timeline.
+        allow_blocking: Import an XML even when it has a problem the cleaner cannot repair.
     """
     resolve, project, mp = _boilerplate()
     if not os.path.exists(timeline_path):
         raise InvalidAddress(f"Timeline file '{timeline_path}' not found.")
 
-    options: dict = {}
-    if media_path:
-        options["sourceClipsPath"] = media_path
-    if not import_source_clips:
-        options["importSourceClips"] = False
-    if source_clips_folders:
-        options["sourceClipsFolders"] = [
-            addressing.resolve_bin(mp, ref, allow_root=True) for ref in source_clips_folders
-        ]
     guard = contextlib.nullcontext() if make_current else context.restoring_timeline(project)
     with guard:
-        imported = _import_timeline(
-            resolve,
-            project,
-            mp,
+        imported = import_timeline_checked(
             timeline_path,
-            options,
+            source_clips_path=media_path,
+            import_source_clips=import_source_clips,
+            source_clips_folders=source_clips_folders,
+            sanitize=sanitize_xml,
+            allow_blocking=allow_blocking,
             make_current=True,  # inspect the imported timeline while it is current
             set_project_settings=set_project_settings,
+            strict=False,  # an XML we cannot read still goes to Resolve, as before
         )
         tl = addressing.resolve_timeline(project, imported["unique_id"])
         counts = {"online": 0, "missing": 0, "unlinked": 0, "foreign_os_path": 0, "unreadable": 0}
@@ -197,6 +204,10 @@ def cutmaster_conform_timeline(
             total += 1
             counts[_item_state(item)[0]] += 1
         suspects = _identity_suspects(tl)
+        findings = None
+        if lint:
+            snap = snapshot_timeline_data(tl)
+            findings = lint_timeline(snap)
     result = {
         "imported_timelines": [imported["timeline"]],
         "unique_id": imported["unique_id"],
@@ -209,9 +220,16 @@ def cutmaster_conform_timeline(
         "unreadable": counts["unreadable"],
         "identity_suspects": suspects,
         "source_file": timeline_path,
+        "format": imported.get("format"),
+        "removed_clipitems": imported.get("removed_clipitems", []),
         "warnings": imported["warnings"],
         "is_current": make_current,
     }
+    if "path_check" in imported:
+        result["path_check"] = imported["path_check"]
+    if findings is not None:
+        result["lint"] = findings
+        result["not_checked"] = findings["not_checked"]
     if "project_settings_diff" in imported:
         result["project_settings_diff"] = imported["project_settings_diff"]
     if media_path:
@@ -380,3 +398,443 @@ def cutmaster_verify_timeline_media(timeline: str = "") -> str:
         },
         indent=2,
     )
+
+
+# ---------------------------------------------------------------------------
+# Conform lint (L3-W-003)
+# ---------------------------------------------------------------------------
+#
+# Reimplemented after the ``lint_timeline`` of upstream ``samuelgursky/davinci-resolve-mcp``
+# v5.14.48 (``src/utils/conform_lint.py``, MIT; the rules and severities follow it, the code and
+# the snapshot shape are this package's).  It reports and never fixes: most findings are right
+# some of the time (a shot can run to the end of its media, a stack can be a composite).
+
+BLOCKER, WARNING, INFO = "blocker", "warning", "info"
+_RANK = {BLOCKER: 0, WARNING: 1, INFO: 2}
+FPS_EPSILON = 0.01
+MAX_EXPECTED_VIDEO_TRACKS = 3
+#: Effects that do not survive XML or AAF interchange (lowercase substrings).
+FRAGILE_EFFECTS = (
+    "scale to frame size",
+    "set to frame size",
+    "warp stabilizer",
+    "morph cut",
+    "lumetri",
+    "neat video",
+    "sapphire",
+    "red giant",
+    "magic bullet",
+)
+_OFFLINE_STATES = ("missing", "foreign_os_path", "unlinked", "unreadable")
+
+
+def _has(row: dict, field: str) -> bool:
+    return row.get(field) is not None and row.get(field) != ""
+
+
+def _label(row: dict) -> str:
+    return str(row.get("name") or row.get("item_id") or "(unnamed)")
+
+
+def _finding(code: str, severity: str, summary: str, detail: str, items: list) -> dict:
+    return {
+        "code": code,
+        "severity": severity,
+        "summary": summary,
+        "detail": detail,
+        "items": items,
+    }
+
+
+def _rule_fps(snap, clips):
+    fps = snap["timeline_fps"]
+    bad = [
+        {"item": _label(r), "item_id": r.get("item_id"), "clip_fps": round(r["clip_fps"], 3)}
+        for r in clips
+        if abs(r["clip_fps"] - fps) > FPS_EPSILON
+    ]
+    if not bad:
+        return []
+    return [
+        _finding(
+            "FPS_MISMATCH",
+            BLOCKER,
+            f"{len(bad)} clip(s) do not match the timeline rate ({fps:g})",
+            "23.976 and 24 are different rates: over a long programme the 0.1% difference drifts "
+            "several seconds against the mix, and a mixed-rate placement is floored to whole frames.",
+            bad,
+        )
+    ]
+
+
+def _rule_offline(snap, clips):
+    bad = [
+        {
+            "item": _label(r),
+            "item_id": r.get("item_id"),
+            "state": r.get("media_state"),
+            "path": r.get("media_path"),
+        }
+        for r in clips
+        if r.get("media_state") in _OFFLINE_STATES
+    ]
+    if not bad:
+        return []
+    return [
+        _finding(
+            "OFFLINE_MEDIA",
+            BLOCKER,
+            f"{len(bad)} clip(s) are offline",
+            "Missing file, another OS's path, no media pool item, or an unreadable item: nothing "
+            "to relink to until the media is found.",
+            bad,
+        )
+    ]
+
+
+def _rule_duplicate_tc(snap, clips):
+    groups: dict[tuple, set] = {}
+    for r in clips:
+        groups.setdefault((r.get("reel_name"), r["source_start_timecode"]), set()).add(
+            _norm(r.get("media_path"))
+        )
+    clashes = [
+        {"reel": reel, "source_timecode": tc, "files": sorted(files)}
+        for (reel, tc), files in sorted(groups.items(), key=lambda kv: str(kv[0]))
+        if len(files) > 1
+    ]
+    if not clashes:
+        return []
+    return [
+        _finding(
+            "DUPLICATE_SOURCE_TC",
+            BLOCKER,
+            f"{len(clashes)} reel and source-timecode pair(s) belong to more than one file",
+            "Two files with the same reel name claim the same timecode: a misnamed card or a reset "
+            "camera clock. A timecode relink cannot choose between them and picks wrong, silently.",
+            clashes,
+        )
+    ]
+
+
+def _rule_reels(snap, clips):
+    out = []
+    missing = [
+        {"item": _label(r), "item_id": r.get("item_id")} for r in clips if not r.get("reel_name")
+    ]
+    if missing:
+        out.append(
+            _finding(
+                "MISSING_REEL_NAME",
+                WARNING,
+                f"{len(missing)} clip(s) carry no reel name",
+                "An EDL conform matches on reel name and timecode only. XML and AAF can fall back "
+                "to file names, until someone downstream needs an EDL.",
+                missing,
+            )
+        )
+    long_ = [
+        {"item": _label(r), "reel_name": r.get("reel_name")}
+        for r in clips
+        if r.get("reel_name") and len(str(r.get("reel_name"))) > 8
+    ]
+    if long_:
+        out.append(
+            _finding(
+                "REEL_NAME_TOO_LONG",
+                INFO,
+                f"{len(long_)} reel name(s) exceed the 8 characters of a CMX 3600 EDL",
+                "Fine for XML and AAF; an EDL truncates them, and truncation can collide.",
+                long_,
+            )
+        )
+    return out
+
+
+def _rule_stacks(snap, clips):
+    out = []
+    used = sorted(
+        {
+            r["track_index"]
+            for r in snap["items"]
+            if r["track_type"] == "video" and r["kind"] != "transition"
+        }
+    )
+    if len(used) > MAX_EXPECTED_VIDEO_TRACKS:
+        out.append(
+            _finding(
+                "MANY_VIDEO_TRACKS",
+                INFO,
+                f"{len(used)} video tracks hold items",
+                "Every layer is media the conform must carry; confirm each is meant to be there.",
+                [{"track_index": t} for t in used],
+            )
+        )
+    video = [r for r in clips if r["track_type"] == "video" and r["start"] is not None]
+    buried = []
+    for r in video:
+        for other in video:
+            if other["track_index"] <= r["track_index"] or other.get("enabled") is False:
+                continue
+            if other["opacity"] is None or float(other["opacity"]) < 100:
+                continue
+            if other["start"] <= r["start"] and other["end"] >= r["end"]:
+                buried.append(
+                    {
+                        "item": _label(r),
+                        "item_id": r.get("item_id"),
+                        "track_index": r["track_index"],
+                        "covered_by": _label(other),
+                        "covering_track": other["track_index"],
+                    }
+                )
+                break
+    if buried:
+        out.append(
+            _finding(
+                "BURIED_ITEM",
+                WARNING,
+                f"{len(buried)} clip(s) are fully covered by an opaque layer above",
+                "Invisible in the cut but still conformed and carried through every turnover. "
+                "Composite mode is not read, so a blend mode on the layer above would hide this.",
+                buried,
+            )
+        )
+    return out
+
+
+def _union_video_gaps(snap) -> list[dict]:
+    """Spans, from the timeline start, where no enabled video track holds an item."""
+    enabled = {
+        t.get("index")
+        for t in snap["tracks"]
+        if t.get("track_type") == "video" and t.get("enabled") is not False
+    }
+    spans = sorted(
+        (r["start"], r["end"])
+        for r in snap["items"]
+        if r["track_type"] == "video"
+        and r["track_index"] in enabled
+        and r["kind"] != "transition"
+        and r["start"] is not None
+        and r["end"] is not None
+    )
+    if not spans:
+        return []
+    gaps, cursor = [], snap["start_frame"]
+    for lo, hi in spans:
+        if lo > cursor:
+            gaps.append((cursor, lo))
+        cursor = max(cursor, hi)
+    base = snap["start_frame"]
+    return [
+        {"start": a - base, "end": b - base, "frames": b - a, "lead": a == base} for a, b in gaps
+    ]
+
+
+def _rule_gaps(snap, clips):
+    out = []
+    gaps = _union_video_gaps(snap)
+    if gaps:
+        out.append(
+            _finding(
+                "VIDEO_GAP",
+                WARNING,
+                f"{len(gaps)} span(s) where no video track has an item",
+                "Black frames in the cut, including a lead gap before the first clip "
+                "(measured: DeleteGaps closes these spans on 21.2.1.7).",
+                gaps,
+            )
+        )
+    _, overlaps = track_gaps_and_overlaps(snap)
+    if overlaps:
+        out.append(
+            _finding(
+                "TRACK_OVERLAP",
+                WARNING,
+                f"{len(overlaps)} overlapping item(s) on one track",
+                "Resolve does not hold two clips on one track, so this snapshot came from "
+                "elsewhere or from a bad edit; either way one of the two is not what plays.",
+                overlaps,
+            )
+        )
+    return out
+
+
+def _rule_effects(snap, clips):
+    bad = []
+    for r in clips:
+        for fx in r.get("effects") or []:
+            low = str(fx).lower()
+            if any(h in low for h in FRAGILE_EFFECTS):
+                bad.append({"item": _label(r), "item_id": r.get("item_id"), "effect": str(fx)})
+    if not bad:
+        return []
+    return [
+        _finding(
+            "FRAGILE_EFFECT",
+            WARNING,
+            f"{len(bad)} effect(s) may not survive interchange",
+            "NLE-specific effects and plug-ins do not travel through XML or AAF; Premiere's Scale to "
+            "Frame Size sizing data does not reach Resolve at all. Bake or hand over a note.",
+            bad,
+        )
+    ]
+
+
+def _rule_head_handle(snap, clips):
+    bad = [{"item": _label(r), "item_id": r.get("item_id")} for r in clips if r["left_offset"] == 0]
+    if not bad:
+        return []
+    return [
+        _finding(
+            "NO_HEAD_HANDLE",
+            INFO,
+            f"{len(bad)} clip(s) start on the first frame of their source",
+            "No media before the cut: it cannot be dissolved or slipped and audio has nothing to "
+            "crossfade with. Often unavoidable, but know it before turnover.",
+            bad,
+        )
+    ]
+
+
+def _rule_duplicate_usage(snap, clips):
+    by_file: dict[str, list] = {}
+    for r in clips:
+        if r["start"] is not None and r["end"] is not None:
+            by_file.setdefault(_norm(r.get("media_path")), []).append(r)
+    dupes = []
+    for path, rows in sorted(by_file.items()):
+        spans = sorted(
+            ((r["left_offset"], r["left_offset"] + (r["end"] - r["start"]), r) for r in rows),
+            key=lambda span: (span[0], span[1]),
+        )
+        furthest = spans[0]
+        for cur in spans[1:]:
+            if cur[0] < furthest[1]:
+                dupes.append(
+                    {
+                        "file": path,
+                        "first": _label(furthest[2]),
+                        "second": _label(cur[2]),
+                        "overlap_frames": min(furthest[1], cur[1]) - cur[0],
+                    }
+                )
+            if cur[1] > furthest[1]:
+                furthest = cur
+    if not dupes:
+        return []
+    return [
+        _finding(
+            "DUPLICATE_USAGE",
+            INFO,
+            f"{len(dupes)} source range(s) are used more than once",
+            "Awareness, not an error: reuse is legitimate for a motif or a callback. Source ranges "
+            "are compared in frames of the clip, so a mixed-rate pair can be a frame or two off.",
+            dupes,
+        )
+    ]
+
+
+def _norm(path) -> str:
+    return os.path.normpath(str(path)) if path else ""
+
+
+#: ``(rule function, snapshot fields the rule needs on a clip, label)``.
+_RULES = (
+    (_rule_fps, ("clip_fps",), "frame-rate mismatch"),
+    (_rule_offline, ("media_state",), "offline media"),
+    (
+        _rule_duplicate_tc,
+        ("reel_name", "source_start_timecode", "media_path"),
+        "duplicate source timecode",
+    ),
+    (_rule_reels, ("media_path",), "reel names"),
+    (_rule_stacks, ("opacity",), "stacked and buried layers"),
+    (_rule_gaps, ("start", "end"), "gaps and overlaps"),
+    (_rule_effects, ("effects",), "fragile effects"),
+    (_rule_head_handle, ("left_offset",), "source start at zero"),
+    (_rule_duplicate_usage, ("left_offset", "media_path"), "duplicate usage"),
+)
+
+
+def lint_timeline(snapshot: dict) -> dict:
+    """Run every conform rule over a timeline snapshot; report, never fix.
+
+    ``snapshot`` is the dict ``assembly.snapshot_timeline_data`` returns (or a stored copy).  A
+    rule runs only when at least one clip carries every field it needs (and, for the
+    frame-rate rule, the snapshot has the timeline rate); otherwise it is listed under
+    ``not_checked`` with the missing fields, and ``clean`` is False while anything is
+    unchecked: a lint never says "clean" for rules it skipped.  Items on tracks are read as
+    given: transitions are not clips, generators carry no media and are not linted for media.
+    """
+    items = list(snapshot.get("items") or [])
+    snap = {
+        "timeline_name": snapshot.get("timeline_name"),
+        "timeline_fps": snapshot.get("timeline_fps"),
+        "start_frame": snapshot.get("start_frame") or 0,
+        "tracks": list(snapshot.get("tracks") or []),
+        "items": items,
+    }
+    clips = [r for r in items if r.get("kind") == "clip"]
+    findings: list[dict] = []
+    not_checked: list[dict] = []
+    if not items:
+        not_checked.append({"rule": "every rule", "reason": "the snapshot contains no items"})
+    else:
+        for fn, needs, label in _RULES:
+            usable = [r for r in clips if all(_has(r, f) for f in needs)]
+            if label == "gaps and overlaps":
+                usable = [r for r in items if r.get("kind") != "transition" and _has(r, "start")]
+            if label == "frame-rate mismatch" and not snap["timeline_fps"]:
+                not_checked.append(
+                    {"rule": label, "reason": "no timeline frame rate in the snapshot"}
+                )
+                continue
+            if not usable:
+                not_checked.append({"rule": label, "reason": f"no clip carries {', '.join(needs)}"})
+                continue
+            findings.extend(fn(snap, usable))
+    findings.sort(key=lambda f: (_RANK[f["severity"]], f["code"]))
+    counts = {sev: sum(1 for f in findings if f["severity"] == sev) for sev in _RANK}
+    return {
+        "timeline_name": snap["timeline_name"],
+        "item_count": len(items),
+        "finding_count": len(findings),
+        "counts": counts,
+        "findings": findings,
+        "not_checked": not_checked,
+        "clean": not findings and not not_checked,
+    }
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_conform_lint(timeline: str = "", snapshot: dict | str | None = None) -> str:
+    """Lint a timeline for what an online editor finds the hard way, changing nothing.
+
+    Rules: frame-rate mismatch, offline media, one reel and timecode on two files (misnamed
+    cards), missing or overlong reel names, many or buried video layers, video gaps (the lead gap
+    included) and overlaps, effects that do not survive XML or AAF (Scale to Frame Size, Warp
+    Stabilizer, Lumetri...), clips that start on their source's first frame, and reused source
+    ranges.  Findings are ``blocker``, ``warning`` or ``info``.  ``not_checked`` lists every rule that
+    had no data on this build or timeline, and ``clean`` is false while any rule was skipped.
+    Pass a stored ``snapshot`` (from ``cutmaster_snapshot_timeline``) to lint without Resolve.
+
+    Args:
+        timeline: Timeline name or unique id; empty = the current timeline.
+        snapshot: A snapshot object or its JSON text; when given, ``timeline`` is ignored.
+    """
+    if snapshot is not None:
+        if isinstance(snapshot, str):
+            try:
+                snapshot = json.loads(snapshot)
+            except ValueError as exc:
+                raise InvalidAddress(f"snapshot is not valid JSON: {exc}") from exc
+        if not isinstance(snapshot, dict) or "items" not in snapshot:
+            raise InvalidAddress("snapshot must be an object with an 'items' list")
+    else:
+        _, project, _ = _boilerplate()
+        with _timeline_scope(project, timeline, _READ_CALLS) as tl:
+            snapshot = snapshot_timeline_data(tl)
+    return json.dumps(lint_timeline(snapshot), indent=2)

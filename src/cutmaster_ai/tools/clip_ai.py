@@ -43,7 +43,13 @@ from ..errors import (
 )
 from ..readback import ai_result
 from ..resolve import _boilerplate, _require_studio, api_constant, build_at_least
-from .media_pool import _resolve_bin, _resolve_clip, run_status_job
+from .media_pool import (
+    _resolve_bin,
+    _resolve_clip,
+    read_status_job,
+    run_as_job,
+    run_status_job,
+)
 
 _MAGIC_MASK_MODES: dict[str, str] = {
     "f": "F",
@@ -217,6 +223,20 @@ def cutmaster_regenerate_magic_mask(
     )
 
 
+def _status_only(kind: str, project, what: str) -> dict:
+    """One read of a non-blocking job's project-wide status; failed or cancelled is an error."""
+    record = read_status_job(kind, project=project)
+    if record["state"] in ("failed", "cancelled"):
+        raise WriteNotApplied(f"{what} {record['state']}: {record['error'] or record['status']}")
+    return {
+        "status_only": True,
+        "done": record["state"] in ("complete", "blocking-build"),
+        "state": record["state"],
+        "status": record["raw"],
+        "note": record["note"],
+    }
+
+
 @mcp.tool
 @safe_resolve_call
 def cutmaster_smart_reframe(
@@ -225,6 +245,7 @@ def cutmaster_smart_reframe(
     item_index: int = 1,
     timeline_item_id: str = "",
     wait_seconds: float = 30.0,
+    status_only: bool = False,
 ) -> str:
     """Trigger Smart Reframe on a timeline item (Resolve Studio).
 
@@ -249,7 +270,14 @@ def cutmaster_smart_reframe(
         item_index: 1-based item position on the track (prefer ``timeline_item_id``).
         timeline_item_id: The item's unique id (preferred; refuses non-clips).
         wait_seconds: Seconds to wait for completion (default 30; 0 returns right after the start).
+        status_only: Start nothing: read the project's Smart Reframe status again (after
+            ``{done: false}``).  ``Complete`` means idle, not "this item is done".
     """
+    if status_only:
+        _, project, _ = _boilerplate()
+        return json.dumps(
+            _status_only("smart_reframe", project, "Smart Reframe"), indent=2, default=str
+        )
     _require_studio("SmartReframe")
     resolve, project, _ = _boilerplate()
     _, item = _target_item(project, track_type, track_index, item_index, timeline_item_id)
@@ -298,6 +326,7 @@ def cutmaster_stabilize(
     track_index: int = 1,
     item_index: int = 1,
     timeline_item_id: str = "",
+    background: bool = False,
 ) -> str:
     """Stabilize a timeline item (Resolve Studio).
 
@@ -309,13 +338,21 @@ def cutmaster_stabilize(
 
     Blocks the calling thread for the full clip duration (the call is not
     asynchronous, unlike Smart Reframe). No scripting-side cancellation.
+    ``background=true`` runs it on a job thread instead: it returns a ``job_id`` at once and
+    ``cutmaster_job_status`` gives the result (the Resolve bridge is still busy meanwhile).
 
     Args:
         track_type: ``video`` (typical) / ``audio`` / ``subtitle``.
         track_index: 1-based track index.
         item_index: 1-based item position on the track (prefer ``timeline_item_id``).
         timeline_item_id: The item's unique id (preferred; refuses non-clips).
+        background: Run as a background job and return its id.
     """
+    if background:
+        return run_as_job(
+            "stabilize",
+            lambda: cutmaster_stabilize(track_type, track_index, item_index, timeline_item_id),
+        )
     _require_studio("Stabilize")
     resolve, project, _ = _boilerplate()
     _, item = _target_item(project, track_type, track_index, item_index, timeline_item_id)
@@ -415,17 +452,21 @@ def _classification(obj, clips, call: str, what: str) -> str:
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_classify_audio(target: str, scope: str = "clip") -> str:
+def cutmaster_classify_audio(target: str, scope: str = "clip", background: bool = False) -> str:
     """Classify audio of a clip or bin as Dialogue, Music, Effect ... (Resolve 21.0+, Studio).
 
     ``PerformAudioClassification`` needs no Extras pack.  The clip ``Category`` property is read
     before and after (``''`` to ``Dialogue``); a clip with no audio is refused by Resolve and is
-    left unchanged in a bin call.
+    left unchanged in a bin call.  Not documented as non-blocking: ``background=true`` runs it on
+    a job thread and returns a ``job_id`` (``cutmaster_job_status`` gives the result).
 
     Args:
         target: Clip id or name, or bin id or path.
         scope: ``clip`` or ``bin``.
+        background: Run as a background job and return its id.
     """
+    if background:
+        return run_as_job("classify_audio", lambda: cutmaster_classify_audio(target, scope))
     _require_studio("PerformAudioClassification")
     _, _, mp = _boilerplate()
     obj, clips = _ai_scope(mp, scope, target)
@@ -450,21 +491,32 @@ def cutmaster_clear_audio_classification(target: str, scope: str = "clip") -> st
 @mcp.tool
 @safe_resolve_call
 def cutmaster_analyze_intellisearch(
-    target: str, scope: str = "clip", identify_faces: bool = False, better_mode: bool = False
+    target: str,
+    scope: str = "clip",
+    identify_faces: bool = False,
+    better_mode: bool = False,
+    background: bool = False,
 ) -> str:
     """Run IntelliSearch analysis on a clip or bin (Resolve 21.0+, Studio, needs an Extras pack).
 
     ``AnalyzeForIntellisearch(identifyFaces, isBetterMode)`` needs the pack "AI IntelliSearch -
     Faster" (or "- Better" with ``better_mode``); a missing pack is an error naming the pack and
-    its status.  Not on the 21.1.1 non-blocking list: treated as blocking.  Nothing readable
-    changes on the clip, so the result is Resolve's answer only.
+    its status.  Not on the 21.1.1 non-blocking list: treated as blocking (``background=true``
+    runs it on a job thread and returns a ``job_id``; ``cutmaster_job_status`` gives the result).
+    Nothing readable changes on the clip, so the result is Resolve's answer only.
 
     Args:
         target: Clip id or name, or bin id or path.
         scope: ``clip`` or ``bin``.
         identify_faces: Identify faces.
         better_mode: Use the "Better" model.
+        background: Run as a background job and return its id.
     """
+    if background:
+        return run_as_job(
+            "analyze_intellisearch",
+            lambda: cutmaster_analyze_intellisearch(target, scope, identify_faces, better_mode),
+        )
     _require_studio("AnalyzeForIntellisearch")
     resolve, _, mp = _boilerplate()
     obj, clips = _ai_scope(mp, scope, target)
@@ -499,7 +551,11 @@ def _slate_markers(clips, color: str) -> list[dict]:
 @mcp.tool
 @safe_resolve_call
 def cutmaster_analyze_slate(
-    target: str, scope: str = "clip", marker_color: str = "Blue", wait_seconds: float = 30.0
+    target: str,
+    scope: str = "clip",
+    marker_color: str = "Blue",
+    wait_seconds: float = 30.0,
+    status_only: bool = False,
 ) -> str:
     """Find slates in a clip or bin and mark them (``AnalyzeForSlate``, 21.0+, Studio, Extras pack).
 
@@ -515,13 +571,20 @@ def cutmaster_analyze_slate(
         scope: ``clip`` or ``bin``.
         marker_color: One of the 16 marker colours except none.
         wait_seconds: Seconds to wait for completion (default 30; 0 returns right after the start).
+        status_only: Start nothing: read the project's slate status again (after
+            ``{done: false}``) and, when it is ``Complete``, the markers found.
     """
     color = (marker_color or "").strip().capitalize()
     if color not in MARKER_COLORS:
         raise InvalidAddress(f"marker_color must be one of {', '.join(sorted(MARKER_COLORS))}")
-    _require_studio("AnalyzeForSlate")
+    if not status_only:
+        _require_studio("AnalyzeForSlate")
     resolve, project, mp = _boilerplate()
     obj, clips = _ai_scope(mp, scope, target)
+    if status_only:
+        out = _status_only("slate", project, "slate analysis")
+        out["markers"] = _slate_markers(clips, color) if out["done"] else None
+        return json.dumps(out, indent=2, default=str)
     constant = api_constant(resolve, f"MARKER_{color.upper()}")
     record = run_status_job(
         lambda: obj.AnalyzeForSlate(constant), "slate", project=project, wait_seconds=wait_seconds
@@ -571,7 +634,11 @@ _DEBLUR_KEYS = frozenset(
 @mcp.tool
 @safe_resolve_call
 def cutmaster_remove_motion_blur(
-    target: str, scope: str = "clip", options: dict | None = None, confirm: bool = False
+    target: str,
+    scope: str = "clip",
+    options: dict | None = None,
+    confirm: bool = False,
+    background: bool = False,
 ) -> str:
     """Render deblurred copies of a clip or bin (``RemoveMotionBlur``, 21.0+, Studio).
 
@@ -589,6 +656,8 @@ def cutmaster_remove_motion_blur(
         scope: ``clip`` or ``bin``.
         options: Deblur options object.
         confirm: Required: this renders media and blocks Resolve.
+        background: Run as a background job and return a ``job_id`` at once
+            (``cutmaster_job_status`` gives the result); Resolve is still busy meanwhile.
     """
     if options is not None and (not isinstance(options, dict) or set(options) - _DEBLUR_KEYS):
         raise InvalidAddress(f"options must be an object with keys from {sorted(_DEBLUR_KEYS)}")
@@ -596,6 +665,11 @@ def cutmaster_remove_motion_blur(
         raise ConfirmationRequired(
             "RemoveMotionBlur renders new media and blocks Resolve until it finishes",
             remediation="Pass confirm=true.",
+        )
+    if background:
+        return run_as_job(
+            "remove_motion_blur",
+            lambda: cutmaster_remove_motion_blur(target, scope, options, confirm=True),
         )
     _require_studio("RemoveMotionBlur")
     _, _, mp = _boilerplate()

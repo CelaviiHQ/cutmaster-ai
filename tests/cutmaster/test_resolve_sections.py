@@ -106,6 +106,34 @@ def test_audio_extract_runs_ffmpeg_outside_the_resolve_section(monkeypatch, tmp_
     assert log[0] == "__closed__" and "GetItemListInTrack" in log
 
 
+def test_write_segments_wav_touches_no_resolve_handle(monkeypatch, tmp_path):
+    """L7-R-026: the ffmpeg half stands alone, so a caller can release the gate around it."""
+    src = tmp_path / "a.wav"
+    src.write_bytes(b"x")
+    monkeypatch.setattr(tools, "require_tool", lambda *names: None)
+
+    class Done:
+        returncode = 0
+        stderr = ""
+
+    def run(cmd, default_timeout, what):
+        _write_silent_wav(cmd[-1], 1.0)
+        return Done()
+
+    monkeypatch.setattr(tools, "run", run)
+    monkeypatch.setattr(
+        ffmpeg_audio,
+        "read_audio_sources",
+        lambda *a, **k: pytest.fail("write_segments_wav must not read Resolve"),
+    )
+    out = ffmpeg_audio.write_segments_wav(
+        [ffmpeg_audio.AudioSegment(src, 0.0, 1.0, 0.0)], tmp_path / "out.wav"
+    )
+    assert out["segments"] == 1 and out["duration_s"] == 1.0
+    with pytest.raises(ValueError):
+        ffmpeg_audio.write_segments_wav([], Path("-out.wav"))
+
+
 def test_resolve_sections_are_named_in_the_docstrings():
     from cutmaster_ai.cutmaster.core import execute
 

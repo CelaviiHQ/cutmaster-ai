@@ -528,20 +528,13 @@ def attenuate_cube(path: str | os.PathLike, strength: float) -> tuple[str, dict]
     return "\n".join(lines) + "\n", {"size": data["size"], "title": title}
 
 
-@mcp.tool
-@safe_resolve_call
-def cutmaster_attenuate_lut(
+def attenuate_lut_checked(
     lut_path: str, strength: float, name: str = "", overwrite: bool = False
-) -> str:
-    """Blend a 3D .cube toward identity and stage the result in ``<master>/MCP/`` (strength 1 = unchanged, 0 = no effect).
+) -> dict:
+    """Blend a 3D .cube toward identity into ``<master>/MCP/`` and read it back.
 
-    Refuses a cube whose input range is not 0 to 1. Returns the new ``set_lut_path``.
-
-    Args:
-        lut_path: Absolute path, or relative to Resolve's master LUT folder.
-        strength: 0.0 to 1.0.
-        name: Output file name ending .cube (default ``<stem>-att<percent>.cube``).
-        overwrite: Replace an existing file of that name.
+    Returns ``{path, set_lut_path, strength, size, overwritten, refreshed}``; raises typed errors
+    (so ``cutmaster_setup_log_grade`` can fall back instead of parsing an error string).
     """
     source = locate_lut(lut_path)
     if source.suffix.lower() != ".cube":
@@ -568,14 +561,29 @@ def cutmaster_attenuate_lut(
         raise WriteNotApplied(
             f"{dest} reads back size {check['size']}, expected {summary['size']}."
         )
-    return json.dumps(
-        {
-            "path": str(dest),
-            "set_lut_path": f"{MCP_SUBDIR}/{out_name}",
-            "strength": float(strength),
-            "size": summary["size"],
-            "overwritten": existed,
-            "refreshed": _refresh_lut_list(_project_or_none()),
-        },
-        indent=2,
-    )
+    return {
+        "path": str(dest),
+        "set_lut_path": f"{MCP_SUBDIR}/{out_name}",
+        "strength": float(strength),
+        "size": summary["size"],
+        "overwritten": existed,
+        "refreshed": _refresh_lut_list(_project_or_none()),
+    }
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_attenuate_lut(
+    lut_path: str, strength: float, name: str = "", overwrite: bool = False
+) -> str:
+    """Blend a 3D .cube toward identity and stage the result in ``<master>/MCP/`` (strength 1 = unchanged, 0 = no effect).
+
+    Refuses a cube whose input range is not 0 to 1. Returns the new ``set_lut_path``.
+
+    Args:
+        lut_path: Absolute path, or relative to Resolve's master LUT folder.
+        strength: 0.0 to 1.0.
+        name: Output file name ending .cube (default ``<stem>-att<percent>.cube``).
+        overwrite: Replace an existing file of that name.
+    """
+    return json.dumps(attenuate_lut_checked(lut_path, strength, name, overwrite), indent=2)

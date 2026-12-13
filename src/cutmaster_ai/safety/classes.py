@@ -136,8 +136,25 @@ READ_EXACT = frozenset(
         "check_render_progress",  # L1-P-017
         "runtime_status",  # L1-P-008
         "verify_render_output",  # L1-P-018
+        "wait_for_render",  # L1-W-002: polls the queue and checks the finished file
+        "quick_export_status",  # L1-W-012
+        "resolve_delivery_target",  # L1-W-007: a table lookup
+        "verify_deliverable",  # L1-W-009: ffprobe and loudness of a file
+        "project_lint",  # L1-W-010
         "analyze_audio_levels",  # L6-P-012: Resolve's own analysis, writes nothing
+        "measure_loudness",  # L6-W-002: ffmpeg on a local file, no Resolve
+        "measure_loudness_sections",  # L6-W-003
+        "measure_level_under_events",  # L6-W-004
+        "plan_mix",  # L6-W-006: measures stems, writes nothing
         "audio_boundary_report",  # L6-P-009
+        "probe_grade",  # L4-W-001: reads graphs and versions, writes nothing
+        "assess_grade",  # L4-W-002: decodes image files with ffmpeg
+        "measure_frame",  # L4-W-007
+        "plan_prebalance",  # L4-W-004: a plan; exports frames from the timeline, changes no grade
+        "plan_reference_match",  # L4-W-005: as plan_prebalance
+        "snapshot_timeline",  # L3-W-002: reads every track, changes nothing
+        "compare_timeline_to_plan",  # L3-W-002
+        "conform_lint",  # L3-W-003: a pure function over a snapshot
     }
 )
 
@@ -151,6 +168,8 @@ WRITE_EXACT = frozenset(
         "color_assist",  # writes only with apply=True, so it is not read-only
         "generate_look_reference",  # L7-O-011: writes a folder of images; costs money per call
         "match_look",  # L7-O-013: adds a grade version and writes one node on it
+        "grade_loop",  # L4-W-003: reads only while dry_run; dry_run=False sets one node's LUT
+        "place_title_on_track",  # L5-W-001: makes a nested timeline and appends it on the chosen track
         "create_subtitles_from_audio",
         "attenuate_lut",  # L4-P-019: writes a new file under <master>/MCP/
         "detect_scene_cuts",
@@ -176,6 +195,15 @@ WRITE_EXACT = frozenset(
         "switch_page",
         "update_timeline_marker_custom_data",
         "append_subclips_with_ranges",
+        "build_timeline_from_plan",  # L3-W-001: new bin, new timeline, imports missing media
+        # L2 Phase 4
+        "organize_clips",  # L2-W-003: moves clips between bins, creates bins
+        "copy_clip_metadata",  # L2-W-004: writes metadata fields, previous values returned
+        # L1 Phase 4
+        "prepare_render_job",  # L1-W-001: sets render settings and queues a job (dry_run: nothing)
+        "deliver_outputs",  # L1-W-003: temporary Super Scale overrides, restored; renders files
+        "restore_clip_overrides",  # L1-W-004: puts Super Scale back from a ledger
+        "prepare_delivery_job",  # L1-W-008
         # L3 Phase 3: verbs the tables send to destructive but that only reset a setting
         "clear_mark_in_out",
         "clear_item_clip_color",
@@ -216,6 +244,7 @@ DESTRUCTIVE_EXACT = frozenset(
         "replace_clip",
         "replace_clip_preserve_sub_clip",  # L2 Phase 3
         "link_full_resolution_media",  # L2 Phase 3
+        "build_multicam",  # L2-W-002: may run AutoSyncAudio, which moves audio links
         "reset_clip_grade",
         "restore_project",
         "stop_render",
@@ -323,6 +352,14 @@ _IDEMPOTENT_PREFIXES = (
 )
 
 
+# Named like an idempotent verb but not: each call adds something new.
+NOT_IDEMPOTENT = frozenset(
+    {
+        "refresh_clip",  # L2-W-001: every call copies the file to the next _vNN name
+    }
+)
+
+
 class UnclassifiedTool(ValueError):
     """A tool name matched no override and no verb prefix."""
 
@@ -396,7 +433,7 @@ def classify(name: str) -> ToolClass:
     if cls == READ:
         idem = True
     else:
-        idem = b.startswith(_IDEMPOTENT_PREFIXES) and b not in CODE_EXEC
+        idem = b.startswith(_IDEMPOTENT_PREFIXES) and b not in CODE_EXEC | NOT_IDEMPOTENT
     full = name if name.startswith(PREFIX) else PREFIX + name
     return ToolClass(
         name=full,

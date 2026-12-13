@@ -8,18 +8,21 @@ lists each candidate as ``{name, unique_id, bin_path, file_path}``.  Bins take
 the same bin).  A plural call resolves every reference before Resolve is
 touched and fails whole when one is missing.
 
-The module also holds three helpers that other L2 files import so the rule
-exists once: :func:`checked_import`, :func:`ensure_bin_path` and
-:func:`run_status_job`.
+The module also holds helpers that other L2 files import so the rule exists
+once: :func:`checked_import`, :func:`ensure_bin_path`, :func:`run_status_job`
+(start a non-blocking call and poll it), :func:`read_status_job` (``status_only``),
+:func:`run_as_job` (``background``), :func:`create_multicam_clips` and
+:func:`refresh_clips` (AP-8: a re-rendered file is imported under a new version name).
 """
 
 import csv
 import json
 import os
 import re
+import shutil
 import tempfile
 
-from .. import addressing, compat, context, readback
+from .. import addressing, compat, context, readback, resolve_gate
 from ..config import mcp
 from ..constants import CLIP_COLORS, MARKER_COLORS
 from ..errors import (
@@ -37,7 +40,7 @@ from ..errors import (
 )
 from ..resolve import _boilerplate, _ser, known_build_string, resolve_safe_dir_ex
 from ..safety.destructive import register_destructive
-from ..utils import jobwait, proc
+from ..utils import jobs, jobwait, proc
 from ..utils import paths as _paths
 
 REEL_NAME_HINT = (
@@ -2130,11 +2133,11 @@ def _multicam_constant(resolve, option: str, word: str):
     return value
 
 
-@mcp.tool
-@safe_resolve_call
-def cutmaster_create_multicam_clip(
-    clip_ids: list[str] | None = None,
-    clip_names: list[str] | None = None,
+def create_multicam_clips(
+    resolve,
+    mp,
+    clips,
+    *,
     name: str = "",
     angle_sync_mode: str = "",
     start_timecode: str = "",
@@ -2146,32 +2149,14 @@ def cutmaster_create_multicam_clip(
     split_at_gaps: bool | None = None,
     use_full_clip_extents: bool | None = None,
     create_bin_for_source_clips: bool = False,
-) -> str:
-    """Create a multicam clip from pool clips (``MediaPool.CreateMulticamClip``, Resolve 21.1+).
+) -> dict:
+    """``CreateMulticamClip`` on resolved clips; ``{created: [{name, unique_id, type, bin_path}], options_sent}``.
 
-    Lands in the current bin; every result is checked to be ``Type`` ``Multicam``.  Only options
-    you pass are sent, except ``createBinForSourceClips``, which is False here (Resolve's default
-    True moves the source clips into a new "Original Clips" bin).  Resolve defaults: ``timecode``
-    sync, start 01:00:00:00, project frame rate, ``source`` audio, ``sequential`` angle names.
-
-    Args:
-        clip_ids: Clip unique ids (preferred); two or more.
-        clip_names: Clip names (ambiguous names are an error).
-        name: Multicam clip name.
-        angle_sync_mode: ``timecode``, ``in``, ``out``, ``audio`` or ``marker``.
-        start_timecode: e.g. ``01:00:00:00``.
-        frame_rate: Frame rate of the clip.
-        channel_config: Audio-sync channel 1 to 8 (``audio`` sync only).
-        audio_mode: ``source``, ``adaptive``, ``reference`` or ``all``.
-        angle_name_mode: ``sequential``, ``angle``, ``camera``, ``clip`` or ``file``.
-        detect_same_camera: ``none``, ``camera_number``, ``angle``, ``reel_number``, ``reel_name``, ``roll_card``.
-        split_at_gaps: Split at gaps (``audio`` sync only).
-        use_full_clip_extents: Use each clip's full extents.
-        create_bin_for_source_clips: Let Resolve move the source clips into a bin.
+    The one place that builds the option dict, sends only what was given (plus
+    ``createBinForSourceClips``, False unless asked), and checks that every result is a
+    ``Multicam`` item.  Used by ``cutmaster_create_multicam_clip`` and ``cutmaster_build_multicam``.
     """
-    resolve, _, mp = _boilerplate()
     _requires_method(mp, "CreateMulticamClip", "21.1")
-    clips = _resolve_clips(mp, clip_ids, clip_names)
     if len(clips) < 2:
         raise InvalidAddress("a multicam clip needs at least two distinct clips")
     options: dict = {"createBinForSourceClips": bool(create_bin_for_source_clips)}
@@ -2214,7 +2199,68 @@ def cutmaster_create_multicam_clip(
     bad = [r for r in rows if r["type"].lower() != "multicam"]
     if bad:
         raise WriteNotApplied(f"CreateMulticamClip returned items that are not Multicam: {bad}")
-    return json.dumps({"created": rows, "options_sent": sorted(options)}, indent=2)
+    return {"created": rows, "options_sent": sorted(options)}
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_create_multicam_clip(
+    clip_ids: list[str] | None = None,
+    clip_names: list[str] | None = None,
+    name: str = "",
+    angle_sync_mode: str = "",
+    start_timecode: str = "",
+    frame_rate: float | None = None,
+    channel_config: int | None = None,
+    audio_mode: str = "",
+    angle_name_mode: str = "",
+    detect_same_camera: str = "",
+    split_at_gaps: bool | None = None,
+    use_full_clip_extents: bool | None = None,
+    create_bin_for_source_clips: bool = False,
+) -> str:
+    """Create a multicam clip from pool clips (``MediaPool.CreateMulticamClip``, Resolve 21.1+).
+
+    Lands in the current bin; every result is checked to be ``Type`` ``Multicam``.  Only options
+    you pass are sent, except ``createBinForSourceClips``, which is False here (Resolve's default
+    True moves the source clips into a new "Original Clips" bin).  Resolve defaults: ``timecode``
+    sync, start 01:00:00:00, project frame rate, ``source`` audio, ``sequential`` angle names.
+
+    Args:
+        clip_ids: Clip unique ids (preferred); two or more.
+        clip_names: Clip names (ambiguous names are an error).
+        name: Multicam clip name.
+        angle_sync_mode: ``timecode``, ``in``, ``out``, ``audio`` or ``marker``.
+        start_timecode: e.g. ``01:00:00:00``.
+        frame_rate: Frame rate of the clip.
+        channel_config: Audio-sync channel 1 to 8 (``audio`` sync only).
+        audio_mode: ``source``, ``adaptive``, ``reference`` or ``all``.
+        angle_name_mode: ``sequential``, ``angle``, ``camera``, ``clip`` or ``file``.
+        detect_same_camera: ``none``, ``camera_number``, ``angle``, ``reel_number``, ``reel_name``, ``roll_card``.
+        split_at_gaps: Split at gaps (``audio`` sync only).
+        use_full_clip_extents: Use each clip's full extents.
+        create_bin_for_source_clips: Let Resolve move the source clips into a bin.
+    """
+    resolve, _, mp = _boilerplate()
+    _requires_method(mp, "CreateMulticamClip", "21.1")
+    clips = _resolve_clips(mp, clip_ids, clip_names)
+    result = create_multicam_clips(
+        resolve,
+        mp,
+        clips,
+        name=name,
+        angle_sync_mode=angle_sync_mode,
+        start_timecode=start_timecode,
+        frame_rate=frame_rate,
+        channel_config=channel_config,
+        audio_mode=audio_mode,
+        angle_name_mode=angle_name_mode,
+        detect_same_camera=detect_same_camera,
+        split_at_gaps=split_at_gaps,
+        use_full_clip_extents=use_full_clip_extents,
+        create_bin_for_source_clips=create_bin_for_source_clips,
+    )
+    return json.dumps(result, indent=2)
 
 
 # ---------------------------------------------------------------------------
@@ -2403,3 +2449,230 @@ def cutmaster_export_clip_thumbnails(
     out = _image_result(res, target, inline, "ExportThumbnails")
     out.update(unique_id=clip.GetUniqueId(), frames=len(frames))
     return json.dumps(out)
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 (L2-W-*): refresh a re-rendered clip, status-only reads, background jobs
+# ---------------------------------------------------------------------------
+
+#: How ``refresh_clips`` makes Resolve read a file that was re-rendered in place.  L2-P-021
+#: measured every in-place call (``ReplaceClip``, ``ReplaceClipPreserveSubClip``, unlink then
+#: relink, delete then re-import, ``RefreshFolders``) as unreliable: each showed the cached
+#: frame in at least one run.  Importing the new content under a new file name held.
+REFRESH_FALLBACKS = ("versioned_import",)
+
+
+def _folder_of(mp, clip):
+    """The bin that holds ``clip``: ``GetParentFolder`` (21.1.2+), else a walk of the bins."""
+    if api_has(clip, "GetParentFolder"):
+        folder = clip.GetParentFolder()
+        if folder is not None:
+            return folder
+    uid = clip.GetUniqueId()
+    for _, folder in addressing.enumerate_bins(mp):
+        if any(c.GetUniqueId() == uid for c in folder.GetClipList() or []):
+            return folder
+    raise AddressNotFound(f"clip {uid!r} is not in any bin", unresolved=[uid])
+
+
+def _version_destination(directory: str, stem: str, ext: str) -> tuple[int, str]:
+    """Next free ``<stem>_vNN<ext>`` beside the file (one more than the highest NN present)."""
+    pattern = re.compile(rf"^{re.escape(stem)}_v(\d+){re.escape(ext)}$")
+    highest = 0
+    for name in os.listdir(directory):
+        match = pattern.match(name)
+        if match:
+            highest = max(highest, int(match.group(1)))
+    number = highest + 1
+    return number, os.path.join(directory, f"{stem}_v{number:02d}{ext}")
+
+
+def _copy_new(src: str) -> tuple[int, str]:
+    """Copy ``src`` to the next free ``<stem>_vNN<ext>`` beside it.  Never overwrites.
+
+    The destination is created exclusively, so a name that appears between the directory
+    listing and the copy is skipped, not replaced.  A copy that fails part way is removed.
+    """
+    directory, base = os.path.split(src)
+    stem, ext = os.path.splitext(base)
+    for _ in range(100):
+        number, dest = _version_destination(directory, stem, ext)
+        try:
+            with open(src, "rb") as fin, open(dest, "xb") as fout:
+                shutil.copyfileobj(fin, fout, 1024 * 1024)
+        except FileExistsError:
+            continue
+        except BaseException:
+            if os.path.exists(dest):
+                os.remove(dest)
+            raise
+        return number, dest
+    raise WriteNotApplied(f"could not find a free versioned name beside {src}")
+
+
+def _refresh_state(mp, clip, props: dict | None = None) -> dict:
+    props = props if props is not None else compat.get_clip_property(clip)
+    return {
+        "unique_id": clip.GetUniqueId(),
+        "name": clip.GetName(),
+        "file_path": props.get("File Path") or "",
+        "duration": props.get("Duration") or "",
+        "bin_path": bin_path_of(mp, clip),
+    }
+
+
+def refresh_clips(mp, refs, *, fallback: str = "versioned_import") -> list[dict]:
+    """Refresh pool clips whose files were re-rendered in place (L2-W-001, AP-8).
+
+    ``refs`` are clip ids, file paths or names, resolved together against one walk of the pool
+    (all-or-nothing; an ambiguous reference lists its candidates).  No Resolve call refreshes
+    such a clip reliably (L2-P-021), so the one route is ``fallback="versioned_import"``: the
+    file the clip points at is copied to ``<stem>_vNN<ext>`` beside it (never over a file) and
+    imported into the same bin as a new pool item.  The old item is left alone, and **no
+    timeline item is swapped**: no API replaces a timeline item's pool item.
+
+    Returns one row per distinct clip: ``{refreshed, method, in_place, before, after, copy,
+    timeline_items_swapped, note}``.  ``before`` and ``after`` carry ``unique_id``, ``name``,
+    ``file_path``, ``duration`` and ``bin_path``.
+    """
+    if fallback not in REFRESH_FALLBACKS:
+        raise InvalidAddress(
+            f"fallback must be one of {list(REFRESH_FALLBACKS)}, got {fallback!r}: no Resolve call "
+            "refreshes a clip re-rendered in place reliably, so a new file name is the only route"
+        )
+    clips = _resolve_clips(mp, clip_ids=list(refs))
+
+    plan = []
+    for clip in clips:  # everything that can be refused is refused before a file is written
+        props = compat.get_clip_property(clip)
+        path = props.get("File Path") or ""
+        if not path or not os.path.isfile(path):
+            raise AddressNotFound(
+                f"clip {clip.GetName()!r} has no media file on disk to refresh "
+                f"(File Path {path!r})",
+                unresolved=[path or clip.GetUniqueId()],
+            )
+        directory, base = os.path.split(path)
+        stem, ext = os.path.splitext(base)
+        try:
+            _paths.confine_output_path(_version_destination(directory, stem, ext)[1])
+        except _paths.OutputPathRefused as exc:
+            raise OutputPathRefused(str(exc)) from exc
+        plan.append((clip, props, path, _folder_of(mp, clip)))
+
+    results: list[dict] = []
+    for clip, props, path, folder in plan:
+        before = _refresh_state(mp, clip, props)
+        number, dest = _copy_new(path)
+        try:
+            if os.path.getsize(dest) != os.path.getsize(path):
+                raise WriteNotApplied(f"the copy {dest} is not the size of {path}")
+            report = checked_import(mp, [dest], folder)
+            if not report["imported"]:
+                raise WriteNotApplied(
+                    f"Resolve imported nothing from {dest}; the refresh stopped there. "
+                    f"completed={json.dumps([r['before']['unique_id'] for r in results])}"
+                )
+        except BaseException:
+            if os.path.exists(dest):  # our own copy, and no item reads it
+                os.remove(dest)
+            raise
+        new_id = report["items"][0]["unique_id"]
+        new_clip = next((c for c in folder.GetClipList() or [] if c.GetUniqueId() == new_id), None)
+        if report.get("misplaced") or new_clip is None:
+            raise WriteNotApplied(
+                f"{dest} was imported but not into bin {before['bin_path']!r}: "
+                f"{json.dumps(report.get('misplaced') or report['items'])}"
+            )
+        after = _refresh_state(mp, new_clip)
+        if os.path.normpath(after["file_path"] or "?") != os.path.normpath(dest):
+            raise WriteNotApplied(
+                f"the new item reads {after['file_path']!r}, not the copy {dest!r}"
+            )
+        results.append(
+            {
+                "refreshed": True,
+                "method": "versioned_import",
+                "in_place": False,
+                "before": before,
+                "after": after,
+                "copy": {
+                    "source": path,
+                    "path": dest,
+                    "version": number,
+                    "size": os.path.getsize(dest),
+                },
+                "timeline_items_swapped": False,
+                "note": (
+                    "A new pool item reads the copy; the old item and every timeline item that "
+                    "uses it still read (and may play a cached copy of) the file at the old path."
+                ),
+            }
+        )
+    return results
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_refresh_clip(
+    clip_id: str = "", path: str = "", fallback: str = "versioned_import"
+) -> str:
+    """Refresh a clip whose file was re-rendered: Resolve keeps playing its cached copy of it.
+
+    Use after re-rendering a stem, voiceover or graphic over the same file path.  No Resolve call
+    refreshes such a clip reliably (``ReplaceClip``, ``ReplaceClipPreserveSubClip``, unlink and
+    relink, delete and re-import each worked in one run and showed the old frame in another;
+    measured on 21.2.1.7), so this copies the file to ``<name>_vNN.<ext>`` beside it (never over
+    a file) and imports the copy into the same bin as a new clip.  Copies the whole file.  The
+    old clip stays and **timeline items are not swapped** (no API does that); use the new clip
+    id when placing the media again.  Returns ``{refreshed, method, in_place, before, after,
+    copy}``; ``before`` and ``after`` carry id, name, file path, duration and bin.
+
+    Args:
+        clip_id: Clip unique id (preferred).
+        path: Or the file path the clip points at (as in its ``File Path`` property).
+        fallback: ``versioned_import`` (the only route; kept so a measured in-place call can be added).
+    """
+    if bool(clip_id) == bool(path):
+        raise InvalidAddress("give clip_id or path, not both and not neither")
+    _, _, mp = _boilerplate()
+    row = refresh_clips(mp, [clip_id or path], fallback=fallback)[0]
+    return json.dumps(row, indent=2)
+
+
+def read_status_job(kind: str, *, project) -> dict:
+    """One read of a non-blocking job's status getter (``status_only=True`` on the tools).
+
+    Returns the :func:`utils.jobwait.poll_once` record.  The status is project wide: on
+    21.2.1.7 it stays ``Complete`` after a job, so ``Complete`` means idle, not "this job".
+    """
+    return jobwait.poll_once(kind, project=project)
+
+
+def run_as_job(label: str, body) -> str:
+    """Run ``body()`` (a tool's own blocking call returning JSON) on a job-table thread.
+
+    For calls Blackmagic does not document as non-blocking (``Stabilize``, ``RemoveMotionBlur``,
+    ``PerformAudioClassification``, ``AnalyzeForIntellisearch``): the thread holds the Resolve
+    gate and names the operation for the whole call, so with ``CUTMASTER_GATE=1`` another
+    Resolve call gets ``ResolveBusy`` naming the holder instead of hanging in the bridge.
+    Returns ``{job_id, state, label}`` at once; poll with ``cutmaster_job_status``.
+    """
+
+    def _run():
+        with resolve_gate.hold(label), resolve_gate.long_resolve_op(label):
+            return body()
+
+    job_id = jobs.start_job(f"resolve:{label}", _run)
+    return json.dumps(
+        {
+            "job_id": job_id,
+            "state": "running",
+            "label": label,
+            "note": (
+                "Started in the background; poll cutmaster_job_status with this job_id. The call "
+                "blocks Resolve's scripting bridge until it ends: do not start another Resolve "
+                "call meanwhile unless CUTMASTER_GATE=1 is set."
+            ),
+        }
+    )

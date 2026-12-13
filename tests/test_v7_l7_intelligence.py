@@ -165,9 +165,9 @@ def test_tool_docstrings_disclose_what_leaves_the_machine():
     for fn in (
         timeline_critique.cutmaster_timeline_critique,
         timeline_critique.cutmaster_suggest_markers,
-        timeline_critique.cutmaster_visual_continuity_check,
     ):
         assert "Sends clip names" in fn.__doc__
+    assert "Sends contact sheets" in timeline_critique.cutmaster_visual_continuity_check.__doc__
 
 
 # ---------------------------------------------------------------------------
@@ -233,6 +233,10 @@ def grade(monkeypatch, tmp_path):
     monkeypatch.setattr(llm, "call_structured", fake_structured)
     # Without L4's helper the local fallback runs; force it so the test means the same later.
     monkeypatch.setitem(sys.modules, "cutmaster_ai.tools.color", None)
+    # The deterministic pass has its own tests (test_v7_l7_workflows.py); here it is off.
+    monkeypatch.setattr(
+        color_assist, "_deterministic_plan", lambda f, r: (None, "unavailable (test)")
+    )
     ref = tmp_path / "ref.png"
     ref.write_bytes(b"png")
 
@@ -529,16 +533,6 @@ def test_suggest_markers_answer_that_is_not_json_is_an_error_not_an_empty_list(c
     assert text.startswith("Error:")
 
 
-def test_continuity_check_ignores_transitions_and_says_it_has_no_pictures(critique):
-    critique.models.generate_content.return_value.text = "all good"
-    out = json.loads(timeline_critique.cutmaster_visual_continuity_check())
-    assert out["cut_count"] == 1 and out["analysis"] == "all good"
-    doc = timeline_critique.cutmaster_visual_continuity_check.__doc__
-    assert "cutmaster_review_cuts" in doc and "may take some time" not in doc
-    prompt = critique.models.generate_content.call_args.kwargs["contents"][0]
-    assert '"from_clip": "A"' in prompt and '"to_clip": "B"' in prompt
-
-
 # ---------------------------------------------------------------------------
 # Transcription (R-024, R-025)
 # ---------------------------------------------------------------------------
@@ -580,7 +574,7 @@ def test_find_timeline_with_nothing_current():
         transcription._find_timeline(FakeProject([]))
 
 
-def test_transcription_releases_the_gate_around_speech_to_text(monkeypatch, tmp_path):
+def test_transcription_holds_the_gate_only_for_the_resolve_read(monkeypatch, tmp_path):
     from cutmaster_ai import resolve_gate
 
     events = []
@@ -597,8 +591,13 @@ def test_transcription_releases_the_gate_around_speech_to_text(monkeypatch, tmp_
     monkeypatch.setattr(transcription, "_resolve_safe_dir", lambda p: p)
     monkeypatch.setattr(
         transcription,
-        "extract_timeline_audio",
-        lambda tl, dest, track_index=None: events.append("extract") or {"duration_s": 3.0},
+        "read_audio_sources",
+        lambda tl, track_index=None: events.append("read") or (1, ["seg"], []),
+    )
+    monkeypatch.setattr(
+        transcription,
+        "write_segments_wav",
+        lambda segments, dest: events.append("ffmpeg") or {"duration_s": 3.0},
     )
     word = MagicMock()
     word.model_dump.return_value = {"word": "hi", "start_time": 0.0, "end_time": 0.5}
@@ -612,7 +611,7 @@ def test_transcription_releases_the_gate_around_speech_to_text(monkeypatch, tmp_
             output_dir=str(tmp_path), output_format="srt", provider="gemini"
         )
     )
-    assert events == ["extract", "release", "stt", "reacquire"]
+    assert events == ["read", "release", "ffmpeg", "stt", "reacquire"]
     assert os.path.isfile(out["path"])
     with open(out["path"], encoding="utf-8") as fh:
         assert "00:00:00,000 --> 00:00:00,500" in fh.read()

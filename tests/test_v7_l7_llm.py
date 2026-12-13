@@ -455,10 +455,11 @@ def stt(monkeypatch, tmp_path):
     monkeypatch.setattr(transcription, "_resolve_safe_dir", lambda p: p)
     monkeypatch.setattr(
         transcription,
-        "extract_timeline_audio",
-        lambda tl, dest, track_index=None: (
-            events.append(("extract", track_index)) or {"duration_s": 3.0}
-        ),
+        "read_audio_sources",
+        lambda tl, track_index=None: events.append(("extract", track_index)) or (1, ["seg"], []),
+    )
+    monkeypatch.setattr(
+        transcription, "write_segments_wav", lambda segments, dest: {"duration_s": 3.0}
     )
     word = MagicMock()
     word.model_dump.return_value = {"word": "hello", "start_time": 0.0, "end_time": 0.5}

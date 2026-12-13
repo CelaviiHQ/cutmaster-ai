@@ -32,6 +32,7 @@ from ..errors import (
 )
 from ..resolve import _boilerplate, _require_studio
 from ..utils import jobwait
+from .timeline_edit import archive_first
 from .timeline_mgmt import _count_items
 
 # Caption language friendly-name → Resolve constant suffix
@@ -366,7 +367,10 @@ def cutmaster_create_subtitles_from_audio(
 @mcp.tool
 @safe_resolve_call
 def cutmaster_detect_scene_cuts(
-    timeline_name: str = "", wait_seconds: float = 120.0, timeline: str = ""
+    timeline_name: str = "",
+    wait_seconds: float = 120.0,
+    timeline: str = "",
+    archive: bool = False,
 ) -> str:
     """Run Resolve's AI scene-cut detector on a timeline.
 
@@ -374,6 +378,7 @@ def cutmaster_detect_scene_cuts(
         timeline_name: Deprecated alias of ``timeline``.
         wait_seconds: How long to wait for the job (0 returns the first status at once).
         timeline: Timeline name or unique id to operate on. Empty = current timeline.
+        archive: Duplicate the timeline into the Archive bin (``<name>_archived_vNN``) first.
 
     **Destructive** — inserts cuts directly into the timeline. The call returns
     before the work is done (non-blocking since Resolve 21.1.1): the tool polls
@@ -388,12 +393,13 @@ def cutmaster_detect_scene_cuts(
     _require_studio("DetectSceneCuts")
     if wait_seconds < 0:
         raise ValueError("wait_seconds must be 0 or more.")
-    resolve, project, _ = _boilerplate()
+    resolve, project, mp = _boilerplate()
     target = timeline or timeline_name or None
 
     with context.restoring_timeline(project, target) as tl:
         if tl is None:
             return "No current timeline."
+        archived = archive_first(project, mp, tl, "detect_scene_cuts") if archive else None
         snap = snapshot_project(resolve, project, label="pre_detect_scene_cuts")
         items_before = _count_items(tl, ("video",))
         rec = jobwait.run_and_wait(
@@ -410,18 +416,18 @@ def cutmaster_detect_scene_cuts(
             f"({rec['state']}: {rec.get('error') or rec.get('note') or rec.get('status')})"
         )
     complete = rec["state"] in ("complete", "blocking-build")
-    return json.dumps(
-        {
-            "timeline": name,
-            "job": _job_summary(rec),
-            "complete": complete,
-            "items_before": items_before,
-            "items_after": items_after if complete else None,
-            "cuts_added": (items_after - items_before) if complete else None,
-            "snapshot": snap.get("path"),
-        },
-        indent=2,
-    )
+    out = {
+        "timeline": name,
+        "job": _job_summary(rec),
+        "complete": complete,
+        "items_before": items_before,
+        "items_after": items_after if complete else None,
+        "cuts_added": (items_after - items_before) if complete else None,
+        "snapshot": snap.get("path"),
+    }
+    if archived:
+        out["archive"] = archived
+    return json.dumps(out, indent=2)
 
 
 @mcp.tool

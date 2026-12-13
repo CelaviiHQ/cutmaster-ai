@@ -452,6 +452,8 @@ all = [
     { name = "uvicorn", extra = ["standard"] },
 ]
 dev = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pip-audit" },
     { name = "pre-commit" },
     { name = "pyright" },
@@ -481,6 +483,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'panel'", specifier = ">=0.115" },
     { name = "fastmcp", specifier = ">=3.4,<4" },
     { name = "google-genai", marker = "extra == 'ai'", specifier = ">=1.64.0" },
+    { name = "numpy", marker = "extra == 'dev'", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'qc'", specifier = ">=1.26" },
     { name = "opentimelineio", marker = "extra == 'interchange'", specifier = ">=0.18.1" },
     { name = "otio-fcp-adapter", marker = "extra == 'interchange'", specifier = ">=1.0.0" },

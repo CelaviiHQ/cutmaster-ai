@@ -45,7 +45,7 @@ from ..errors import (
 from ..readback import ai_result
 from ..resolve import _boilerplate, _require_studio, build_at_least, is_studio, resolve_build
 from ..safety.destructive import register_destructive
-from .media_pool import _resolve_bin, _resolve_clip, run_status_job
+from .media_pool import _resolve_bin, _resolve_clip, read_status_job, run_status_job
 
 register_destructive("clear_folder_transcription", rating="medium")
 
@@ -105,7 +105,7 @@ def _clip_state(clip) -> dict:
 def _report(project, start, clips, wait_seconds: float, what: str) -> str:
     """Start a transcription, wait up to ``wait_seconds``, report job and per-clip state."""
     record = run_status_job(start, "transcribe", project=project, wait_seconds=wait_seconds)
-    state, raw = record["state"], record["raw"]
+    state = record["state"]
     if state == "not-started" and record["error"]:
         raise WriteNotApplied(
             f"Resolve did not start transcription of {what}: {record['error']}",
@@ -122,6 +122,14 @@ def _report(project, start, clips, wait_seconds: float, what: str) -> str:
             f"transcription of {what} {state}: {record['error'] or record['status']}"
         )
 
+    return _summarise(record, clips)
+
+
+def _summarise(record: dict, clips: list) -> str:
+    """The result of a started or re-read job: project status, then each clip's own state."""
+    state, raw = record["state"], record["raw"]
+    if state in ("failed", "cancelled"):
+        raise WriteNotApplied(f"transcription {state}: {record['error'] or record['status']}")
     out = {
         "state": state,
         "status": raw,
@@ -153,6 +161,7 @@ def cutmaster_transcribe_clip(
     use_speaker_detection: bool | None = None,
     transcribe_as_nested_clip: bool | None = None,
     wait_seconds: float = 30.0,
+    status_only: bool = False,
 ) -> str:
     """Trigger Resolve's transcription on a single media-pool clip (Studio).
 
@@ -180,7 +189,13 @@ def cutmaster_transcribe_clip(
             'Speaker 1', 'Speaker 2'; False gives one segment with no speaker).
         transcribe_as_nested_clip: Transcribe a nested timeline clip as one clip (21.1+).
         wait_seconds: Seconds to wait for completion (default 30; 0 returns right after the start).
+        status_only: Start nothing: read the project's transcription status again (and the
+            clip's own state when a clip is given).  Use it after ``{done: false}``.
     """
+    if status_only:
+        _, project, media_pool = _boilerplate()
+        clips = [_resolve_clip(media_pool, clip_id, clip_name)] if (clip_id or clip_name) else []
+        return _summarise(read_status_job("transcribe", project=project), clips)
     if not (clip_id or clip_name).strip():
         raise InvalidAddress("clip_id or clip_name is required.")
     args = _transcribe_args(use_speaker_detection, transcribe_as_nested_clip)
@@ -251,6 +266,7 @@ def cutmaster_transcribe_folder(
     use_speaker_detection: bool | None = None,
     transcribe_as_nested_clip: bool | None = None,
     wait_seconds: float = 30.0,
+    status_only: bool = False,
 ) -> str:
     """Bulk-transcribe every clip in a media-pool folder (Studio).
 
@@ -269,15 +285,20 @@ def cutmaster_transcribe_folder(
             ``cutmaster_transcribe_clip``).
         transcribe_as_nested_clip: Transcribe nested timeline clips as one clip (21.1+).
         wait_seconds: Seconds to wait for completion (default 30; 0 returns right after the start).
+        status_only: Start nothing: read the project's transcription status again and each clip's
+            own state.  Use it after ``{done: false}``.
     """
-    args = _transcribe_args(use_speaker_detection, transcribe_as_nested_clip)
-    _require_studio("TranscribeAudio")
+    if not status_only:
+        args = _transcribe_args(use_speaker_detection, transcribe_as_nested_clip)
+        _require_studio("TranscribeAudio")
     _, project, media_pool = _boilerplate()
     if folder_name or folder_id:
         folder = _resolve_bin(media_pool, folder_name, folder_id, allow_root=True)
     else:
         folder = media_pool.GetRootFolder()
     clips = [clip for _, clip in addressing.walk_clips(folder)]
+    if status_only:
+        return _summarise(read_status_job("transcribe", project=project), clips)
     return _report(
         project,
         lambda: folder.TranscribeAudio(*args),

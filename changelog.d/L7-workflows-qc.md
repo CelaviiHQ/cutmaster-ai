@@ -1,0 +1,11 @@
+### Added
+
+- `cutmaster_visual_continuity_check` now looks at the frames: it finds the cuts of a video track (`track`), builds one contact sheet per 8 cuts (Resolve's labelled grid on 21.2+, ffmpeg tiles otherwise) and asks Gemini once per sheet whether each cut reads as `jump`, `continuity`, `mismatch` or `flash` (or `none`), with the evidence seen and a confidence. Flags only, never an edit. Same clip back to back, clips under 12 frames and durations far from the median are computed in code and never sent to the model. `max_cuts` caps a call, `dry_run` counts the sheets and images without exporting a frame or calling the model. New `continuity` agent in `llm.py` (`CUTMASTER_CONTINUITY_MODEL`).
+- `cutmaster_timeline_critique` measures pacing in code first (runs of near-identical shot lengths, long shots with no marker near them, cuts per minute as a description) and gives it to the model as "Measured, not judged"; the result carries it as `rhythm`. Fewer than 6 clips abstain.
+- `cutmaster_color_assist` and `cutmaster_match_to_reference` check an applied grade by eye: the frame at the same position is exported again and compared with the one the model saw (`verification`: `previous_cdl`, `readback_cdl`, `visible_change` true / false / inconclusive, L4's `grade_flags` and `recommend_revert` when the qc extra is installed). On 21.2.1 the after-frame is taken on both export routes and a disagreement is reported. Nothing is reverted for you.
+- `cutmaster_match_to_reference` runs L4's end-point match first (`plan`) and asks the model only for the residual (`residual`); `cdl_parsed` is the two combined and `deterministic_pass` says whether it ran. Without the qc extra it makes the single model call it always did.
+- `utils/media.frame_luma` and `frame_diff` (ffmpeg, no numpy): luma of an exported frame and whether two frames differ, for proof steps in other lanes. `export_current_frame(route="still")` takes the second-opinion route.
+
+### Changed
+
+- `cutmaster_transcribe_timeline` holds the Resolve gate only while the audio items are read: ffmpeg and the speech-to-text call run with it released (`ffmpeg_audio.write_segments_wav` is the ffmpeg half of `extract_timeline_audio`, which is unchanged).

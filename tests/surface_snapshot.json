@@ -1231,7 +1231,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Run IntelliSearch analysis on a clip or bin (Resolve 21.0+, Studio, needs an Extras pack).\n\n``AnalyzeForIntellisearch(identifyFaces, isBetterMode)`` needs the pack \"AI IntelliSearch -\nFaster\" (or \"- Better\" with ``better_mode``); a missing pack is an error naming the pack and\nits status.  Not on the 21.1.1 non-blocking list: treated as blocking.  Nothing readable\nchanges on the clip, so the result is Resolve's answer only.",
+      "description": "Run IntelliSearch analysis on a clip or bin (Resolve 21.0+, Studio, needs an Extras pack).\n\n``AnalyzeForIntellisearch(identifyFaces, isBetterMode)`` needs the pack \"AI IntelliSearch -\nFaster\" (or \"- Better\" with ``better_mode``); a missing pack is an error naming the pack and\nits status.  Not on the 21.1.1 non-blocking list: treated as blocking (``background=true``\nruns it on a job thread and returns a ``job_id``; ``cutmaster_job_status`` gives the result).\nNothing readable changes on the clip, so the result is Resolve's answer only.",
       "name": "cutmaster_analyze_intellisearch",
       "output_schema": {
         "properties": {
@@ -1248,6 +1248,11 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "background": {
+            "default": false,
+            "description": "Run as a background job and return its id.",
+            "type": "boolean"
+          },
           "better_mode": {
             "default": false,
             "description": "Use the \"Better\" model.",
@@ -1311,6 +1316,11 @@
             "default": "clip",
             "description": "``clip`` or ``bin``.",
             "type": "string"
+          },
+          "status_only": {
+            "default": false,
+            "description": "Start nothing: read the project's slate status again (after\n``{done: false}``) and, when it is ``Complete``, the markers found.",
+            "type": "boolean"
           },
           "target": {
             "description": "Clip id or name, or bin id or path.",
@@ -1905,6 +1915,57 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Check a graded frame for damage: flat, washed out, milky, noisy, clipped, crushed, posterized or banded.\n\nMeasured on a decoded frame (a viewer or render export), never on a simulated transform. Give\n``graded_path`` with ``source_path`` (the same frame before the grade) to compare them, or\n``source_path`` with ``lut_path`` to push the source through the LUT with ffmpeg and compare;\na graded frame alone runs only the clipped, crushed and milky checks. Every flag carries a\nremedy; ``acceptable`` means no flags, not that the look is good. Thresholds are advisory and\nthe raw measurements are returned. Display-referred frames only: a log frame is refused.\nNeeds the ``[qc]`` extra (numpy) and ffmpeg.",
+      "name": "cutmaster_assess_grade",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "graded_path": {
+            "default": "",
+            "description": "Image of the graded result.",
+            "type": "string"
+          },
+          "lut_path": {
+            "default": "",
+            "description": "LUT file (absolute) applied to ``source_path`` instead of ``graded_path``.",
+            "type": "string"
+          },
+          "source_path": {
+            "default": "",
+            "description": "Image of the ungraded frame.",
+            "type": "string"
+          },
+          "working_space": {
+            "default": "rec709",
+            "description": "Declared encoding of the frame(s): rec709, srgb, bt709, display_p3 or rec1886.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Assess grade"
+    },
+    {
+      "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
@@ -2383,6 +2444,218 @@
     },
     {
       "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Stack camera angles (and an optional separate audio file) into a multicam clip in one call.\n\nResolves every clip first, optionally syncs the audio with ``AutoSyncAudio`` (the same\ncheck-before-and-after as ``cutmaster_auto_sync_audio``), then ``CreateMulticamClip`` (Resolve\n21.1+) and checks each result is a ``Multicam`` item.  With ``auto_sync_audio`` the audio-only\nclips in the list are used for the sync and are not angles; every other clip is an angle, at\nleast two.  The multicam clip lands in the current bin and the source clips stay where they\nare.  Syncing moves audio links, so the project is snapshotted first.  Flattening it on a\ntimeline is ``cutmaster_flatten_multicam``.  ``dry_run`` returns the plan and changes nothing.",
+      "name": "cutmaster_build_multicam",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "angle_name_mode": {
+            "default": "",
+            "description": "``sequential``, ``angle``, ``camera``, ``clip`` or ``file``.",
+            "type": "string"
+          },
+          "angle_sync_mode": {
+            "default": "",
+            "description": "How the angles line up: ``timecode``, ``in``, ``out``, ``audio`` or ``marker``.",
+            "type": "string"
+          },
+          "audio_mode": {
+            "default": "",
+            "description": "``source``, ``adaptive``, ``reference`` or ``all``.",
+            "type": "string"
+          },
+          "auto_sync_audio": {
+            "default": false,
+            "description": "Sync audio first (needs one audio-only clip and one video clip).",
+            "type": "boolean"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "default": "auto",
+            "description": "Waveform sync only: audio channel, ``auto``, ``mix`` or a number from 1."
+          },
+          "clip_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Clip unique ids (preferred): angles, plus the audio file when syncing."
+          },
+          "clip_names": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Clip names (ambiguous names are an error)."
+          },
+          "dry_run": {
+            "default": false,
+            "description": "Report what would happen; call nothing that writes.",
+            "type": "boolean"
+          },
+          "frame_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Frame rate of the multicam clip."
+          },
+          "name": {
+            "default": "",
+            "description": "Multicam clip name.",
+            "type": "string"
+          },
+          "start_timecode": {
+            "default": "",
+            "description": "e.g. ``01:00:00:00``.",
+            "type": "string"
+          },
+          "sync_mode": {
+            "default": "timecode",
+            "description": "AutoSyncAudio mode: ``timecode``, ``waveform``, ``in``, ``out`` or ``marker``.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:destructive"
+      ],
+      "title": "Build multicam"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Build a new timeline from a plan of clips, tracks and frames, then read it back.\n\nReplaces the build-timeline script in the ad-production flow.  ``plan`` is an object (or JSON\nstring) ``{timeline, bin?, start_timecode?, video: [...], audio: [...]}``; an entry is\n``{file | id, track, in, out, rec, media?, track_name?}``: ``in`` and ``out`` are source\nframes (``out`` exclusive), ``rec`` is counted from the timeline start.  It refuses an\nexisting timeline name and a bin of that name that holds media, creates the bin, imports\nmissing files into it, makes the new timeline current (proved), adds the tracks, places\nevery clip in one ``AppendToTimeline``, saves, and compares each entry with what the\ntimeline holds (kind, track, start, end, left offset, file).  Overlapping entries on one\ntrack are refused up front.  A clip at another frame rate places ``floor(N * timeline_fps /\nsource_fps)`` frames.  A mismatch raises; the result and the error carry a ``manifest``\n(timeline, bin, whether the bin was created, previous timeline) to undo the build.  The\ncaller's current timeline is restored unless ``make_current``.",
+      "name": "cutmaster_build_timeline_from_plan",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "make_current": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Leave the new timeline current (also readable from the plan)."
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "The plan object or its JSON text."
+          },
+          "refresh": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "File paths already in the pool that were re-rendered; each is copied to a new\nversioned name and imported (``cutmaster_refresh_clip``), and the plan uses the copy."
+          },
+          "save": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Save the project before the read-back (default true)."
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Build timeline from plan"
+    },
+    {
+      "annotations": {
         "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
@@ -2669,7 +2942,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Classify audio of a clip or bin as Dialogue, Music, Effect ... (Resolve 21.0+, Studio).\n\n``PerformAudioClassification`` needs no Extras pack.  The clip ``Category`` property is read\nbefore and after (``''`` to ``Dialogue``); a clip with no audio is refused by Resolve and is\nleft unchanged in a bin call.",
+      "description": "Classify audio of a clip or bin as Dialogue, Music, Effect ... (Resolve 21.0+, Studio).\n\n``PerformAudioClassification`` needs no Extras pack.  The clip ``Category`` property is read\nbefore and after (``''`` to ``Dialogue``); a clip with no audio is refused by Resolve and is\nleft unchanged in a bin call.  Not documented as non-blocking: ``background=true`` runs it on\na job thread and returns a ``job_id`` (``cutmaster_job_status`` gives the result).",
       "name": "cutmaster_classify_audio",
       "output_schema": {
         "properties": {
@@ -2686,6 +2959,11 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "background": {
+            "default": false,
+            "description": "Run as a background job and return its id.",
+            "type": "boolean"
+          },
           "scope": {
             "default": "clip",
             "description": "``clip`` or ``bin``.",
@@ -3194,7 +3472,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Get AI-powered color correction suggestions for the current frame.\n\nExports the frame, sends it to Gemini for visual analysis, and returns\nCDL (slope/offset/power/saturation) recommendations. Optionally applies\nthem directly. Sends 1 frame to the Google Gemini API.\n\nWorks standalone OR within the 6-node log grading structure\n(use `six_node_mode=True` after running `cutmaster_setup_log_grade`).\nIn 6-node mode, corrections are applied to the correct nodes:\nwhite balance \u2192 WB (node 1), exposure \u2192 EXP (node 2), etc.\n\nWith apply=True the CDL replaces the target node's CDL on the clip under the\nplayhead (the clip the frame came from), unless track_index/item_index name another.",
+      "description": "Get AI-powered color correction suggestions for the current frame.\n\nExports the frame, sends it to Gemini for visual analysis, and returns\nCDL (slope/offset/power/saturation) recommendations. Optionally applies\nthem directly. Sends 1 frame to the Google Gemini API.\n\nWorks standalone OR within the 6-node log grading structure\n(use `six_node_mode=True` after running `cutmaster_setup_log_grade`).\nIn 6-node mode, corrections are applied to the correct nodes:\nwhite balance \u2192 WB (node 1), exposure \u2192 EXP (node 2), etc.\n\nWith apply=True the CDL replaces the target node's CDL on the clip under the\nplayhead (the clip the frame came from), unless track_index/item_index name another.\nThe write is then checked by eye: the same frame is exported again and compared, and\n``verification`` gives ``previous_cdl``, ``readback_cdl`` and ``visible_change`` (true,\nfalse or inconclusive), with L4's grade flags and ``recommend_revert`` when the qc extra is\ninstalled. Nothing is reverted for you.",
       "name": "cutmaster_color_assist",
       "output_schema": {
         "properties": {
@@ -3313,12 +3591,115 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Check a timeline against a build plan and list what differs, changing nothing.\n\nTakes the same plan as ``cutmaster_build_timeline_from_plan``.  Every entry is matched on\nkind, track, start, end, left offset and file; the result lists ``matched``, ``mismatches``\n(what the plan wants and what is there), ``unplanned`` clips and generators nobody\nasked for (for example overlay tracks someone added), the transition count, and per-track\ngaps and overlaps.  Use it to re-check a timeline after other people edited it.  Files not\nin the media pool are compared at their nominal length.",
+      "name": "cutmaster_compare_timeline_to_plan",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "plan": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "The plan object or its JSON text."
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline name or unique id; empty = the current timeline.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Compare timeline to plan"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Lint a timeline for what an online editor finds the hard way, changing nothing.\n\nRules: frame-rate mismatch, offline media, one reel and timecode on two files (misnamed\ncards), missing or overlong reel names, many or buried video layers, video gaps (the lead gap\nincluded) and overlaps, effects that do not survive XML or AAF (Scale to Frame Size, Warp\nStabilizer, Lumetri...), clips that start on their source's first frame, and reused source\nranges.  Findings are ``blocker``, ``warning`` or ``info``.  ``not_checked`` lists every rule that\nhad no data on this build or timeline, and ``clean`` is false while any rule was skipped.\nPass a stored ``snapshot`` (from ``cutmaster_snapshot_timeline``) to lint without Resolve.",
+      "name": "cutmaster_conform_lint",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A snapshot object or its JSON text; when given, ``timeline`` is ignored."
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline name or unique id; empty = the current timeline.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Conform lint"
+    },
+    {
+      "annotations": {
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Import a timeline file and report its conform status.\n\nThis workflow:\n1. Imports a timeline from EDL/XML/AAF/FCPXML/DRT/OTIO (``media_path`` is passed to\n   Resolve as ``sourceClipsPath``; ``relink`` is accepted for compatibility and\n   relinking is done by ``cutmaster_relink_offline_clips``)\n2. Counts the items by media state (see below)\n3. Flags items whose name matches neither their pool clip's file name nor clip\n   name, because Resolve merges media across imports by a coarse identity\n\nBuckets: ``online``; ``missing`` (path set, file absent); ``unlinked`` (no media\npool item; an AAF imported with ``import_source_clips=False`` gives these);\n``foreign_os_path``; ``unreadable``.  On Resolve 21.2.1 an import changes the\nproject's frame rate and resolution unless told otherwise: ``set_project_settings``\nis False here.  The caller's current timeline is restored unless ``make_current``.",
+      "description": "Import a timeline file, report its conform status and lint it.\n\nThis workflow:\n1. Imports a timeline from EDL/XML/AAF/FCPXML/DRT/OTIO (``media_path`` is passed to\n   Resolve as ``sourceClipsPath``; ``relink`` is accepted for compatibility and\n   relinking is done by ``cutmaster_relink_offline_clips``).  An FCP7 XML or FCPXML goes\n   through the checked import (``cutmaster_import_timeline_checked``): clip items with\n   missing media and generators are removed from the imported copy and listed under\n   ``removed_clipitems``, and a file Resolve cannot import is refused up front\n2. Counts the items by media state (see below)\n3. Flags items whose name matches neither their pool clip's file name nor clip\n   name, because Resolve merges media across imports by a coarse identity\n4. Lints the imported timeline (``cutmaster_conform_lint``): findings by severity, and\n   ``not_checked`` for every rule that had no data\n\nBuckets: ``online``; ``missing`` (path set, file absent); ``unlinked`` (no media\npool item; an AAF imported with ``import_source_clips=False`` gives these);\n``foreign_os_path``; ``unreadable``.  On Resolve 21.2.1 an import changes the\nproject's frame rate and resolution unless told otherwise: ``set_project_settings``\nis False here.  The caller's current timeline is restored unless ``make_current``.",
       "name": "cutmaster_conform_timeline",
       "output_schema": {
         "properties": {
@@ -3335,9 +3716,19 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "allow_blocking": {
+            "default": false,
+            "description": "Import an XML even when it has a problem the cleaner cannot repair.",
+            "type": "boolean"
+          },
           "import_source_clips": {
             "default": true,
             "description": "Import the sequence's source clips (retry with False when the\nimport fails because source paths do not resolve).",
+            "type": "boolean"
+          },
+          "lint": {
+            "default": true,
+            "description": "Run the conform lint on the imported timeline.",
             "type": "boolean"
           },
           "make_current": {
@@ -3353,6 +3744,11 @@
           "relink": {
             "default": true,
             "description": "Kept for compatibility; see above.",
+            "type": "boolean"
+          },
+          "sanitize_xml": {
+            "default": false,
+            "description": "For XML and FCPXML, import a cleaned copy (missing-media items and generators removed). Off by default.",
             "type": "boolean"
           },
           "set_project_settings": {
@@ -3466,6 +3862,103 @@
         "safety:read"
       ],
       "title": "Contact sheet"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Copy metadata (Description, Keywords, Comments ...) from one media pool clip to others.\n\nReads the source's metadata and third-party metadata, writes the fields that have a value to each\ntarget and reads every one back.  By default only fields the target has empty are filled\n(``overwrite=false``); with ``overwrite=true`` the replaced values come back as ``previous`` per\ntarget so the copy can be undone.  ``Clip Name``, ``File Name`` and ``Reel Name`` are left out\nunless listed in ``keys``.  Every clip is resolved first (a miss changes nothing); a field Resolve\naccepts but does not keep is an error that carries the full report.",
+      "name": "cutmaster_copy_clip_metadata",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "include_third_party": {
+            "default": true,
+            "description": "Copy third-party metadata too.",
+            "type": "boolean"
+          },
+          "keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only these fields (standard or third-party names)."
+          },
+          "overwrite": {
+            "default": false,
+            "description": "Replace fields the target already has.",
+            "type": "boolean"
+          },
+          "source_id": {
+            "default": "",
+            "description": "Source clip unique id (preferred).",
+            "type": "string"
+          },
+          "source_name": {
+            "default": "",
+            "description": "Source clip name (ambiguous names are an error).",
+            "type": "string"
+          },
+          "target_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Target clip unique ids (preferred)."
+          },
+          "target_names": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Target clip names."
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Copy clip metadata"
     },
     {
       "annotations": {
@@ -3786,7 +4279,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Create a compound clip from timeline items (replaces the source items).\n\nSelect by ``item_ids`` (unique ids) or by 1-based ``item_indices`` on one\ntrack.  Warning: a compound clip drops a title's Fusion comp (its Fusion comp\ncount goes from 1 to 0); nest a title instead of compounding it.\n``TimelineItem.DecomposeInPlace`` is the documented inverse, but whether it\nbrings a title's Fusion comp back is unmeasured.",
+      "description": "Create a compound clip from timeline items (replaces the source items).\n\nSelect by ``item_ids`` (unique ids) or by 1-based ``item_indices`` on one\ntrack.  Warning: a compound clip drops a title's Fusion comp (its Fusion comp\ncount goes from 1 to 0); nest a title instead of compounding it.\n``TimelineItem.DecomposeInPlace`` is the documented inverse, but whether it\nbrings a title's Fusion comp back is unmeasured.  With ``archive`` the timeline is\nfirst duplicated into the ``Archive`` bin as ``<name>_archived_vNN`` (a failed copy\nstops the call before anything changes).",
       "name": "cutmaster_create_compound_clip",
       "output_schema": {
         "properties": {
@@ -3803,6 +4296,11 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "archive": {
+            "default": false,
+            "description": "Duplicate the timeline into the Archive bin before changing it.",
+            "type": "boolean"
+          },
           "item_ids": {
             "anyOf": [
               {
@@ -5048,7 +5546,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Close every gap on the timeline by rippling content left (Resolve 21.1.2+).\n\nMeasured on 21.2.1.7: a gap is a span where no *unlocked* track holds an item,\nincluding the span before the first item; locked tracks do not take part and do\nnot move.  Items on different tracks keep their sync only if the gap was empty on\nall unlocked tracks, so a clip on V2 can slide against V1 when V1 is locked.  The\nresult lists the gaps closed and how many items moved.  Applies to the current\ntimeline (a non-current handle returns False).",
+      "description": "Close every gap on the timeline by rippling content left (Resolve 21.1.2+).\n\nMeasured on 21.2.1.7: a gap is a span where no *unlocked* track holds an item,\nincluding the span before the first item; locked tracks do not take part and do\nnot move.  Items on different tracks keep their sync only if the gap was empty on\nall unlocked tracks, so a clip on V2 can slide against V1 when V1 is locked.  The\nresult lists the gaps closed and how many items moved.  Applies to the current\ntimeline (a non-current handle returns False).  With ``archive`` the timeline is first\nduplicated into the ``Archive`` bin as ``<name>_archived_vNN`` (only when there is a gap\nto close; a failed copy stops the call before anything moves).",
       "name": "cutmaster_delete_gaps",
       "output_schema": {
         "properties": {
@@ -5065,6 +5563,11 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "archive": {
+            "default": false,
+            "description": "Duplicate the timeline into the Archive bin before closing gaps.",
+            "type": "boolean"
+          },
           "timeline": {
             "default": "",
             "description": "Timeline name or unique id; empty = the current timeline.",
@@ -5602,7 +6105,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Delete timeline items by unique id (Resolve 'Timeline.DeleteClips').\n\nNot the media pool delete (``cutmaster_delete_clips``).  All ids must resolve or\nnothing is deleted; a locked track is refused.  ``DeleteClips`` removes exactly\nthe items given, so linked audio or video is left behind unless ``include_linked``\nadds it.  Without ``ripple`` the cut leaves a gap (``cutmaster_delete_gaps``\ncloses it); with ``ripple`` later items move left (measured on 21.2.1.7).\nA transition item is refused unless ``allow_transitions``.  The result reads back\nwhich ids are gone.  Works on any page (measured), retrying once on the Edit page.",
+      "description": "Delete timeline items by unique id (Resolve 'Timeline.DeleteClips').\n\nNot the media pool delete (``cutmaster_delete_clips``).  All ids must resolve or\nnothing is deleted; a locked track is refused.  ``DeleteClips`` removes exactly\nthe items given, so linked audio or video is left behind unless ``include_linked``\nadds it.  Without ``ripple`` the cut leaves a gap (``cutmaster_delete_gaps``\ncloses it); with ``ripple`` later items move left (measured on 21.2.1.7).\nA transition item is refused unless ``allow_transitions``.  The result reads back\nwhich ids are gone.  Works on any page (measured), retrying once on the Edit page.\nWith ``archive`` the timeline is first duplicated into the ``Archive`` bin as\n``<name>_archived_vNN`` (a failed copy stops the call before anything is deleted).",
       "name": "cutmaster_delete_timeline_clips",
       "output_schema": {
         "properties": {
@@ -5622,6 +6125,11 @@
           "allow_transitions": {
             "default": false,
             "description": "Allow a transition item among the ids.",
+            "type": "boolean"
+          },
+          "archive": {
+            "default": false,
+            "description": "Duplicate the timeline into the Archive bin before deleting.",
             "type": "boolean"
           },
           "include_linked": {
@@ -5964,6 +6472,91 @@
     },
     {
       "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Render several outputs of one timeline in sequence with a per-clip Super Scale, then restore it.\n\nEach output is ``{name, format, codec, width, height, quality?, superscale?, audio_codec?,\nfrom_preset?}`` (superscale 1-4, 1 = none). Per output: Super Scale is set on clips narrower\nthan the output width and to 1 on the rest (read back), one job is queued, rendered, waited for\nand verified, then the next. Every clip's values are written to a ledger file in output_dir\nbefore the first change; they are always put back (even on failure), the project saved, jobs\nnever started deleted, and the page, render mode and current timeline restored. A stall,\ntimeout, failure or failed verification stops the sequence and returns what finished. Super\nScale is a clip property: other timelines using the same clips are listed. If the call is\nkilled, run cutmaster_restore_clip_overrides.",
+      "name": "cutmaster_deliver_outputs",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_node_scan": {
+            "default": false,
+            "description": "Run the Magic Mask scan below Resolve 21 as well.",
+            "type": "boolean"
+          },
+          "deadline_seconds": {
+            "default": 3600.0,
+            "description": "Whole-sequence limit; 0 = none.",
+            "type": "number"
+          },
+          "output_dir": {
+            "description": "Folder for the files and the ledger (created if missing).",
+            "type": "string"
+          },
+          "outputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "List of output objects (or JSON)."
+          },
+          "overwrite": {
+            "default": false,
+            "description": "Allow an output name that already has a file in output_dir.",
+            "type": "boolean"
+          },
+          "stall_seconds": {
+            "default": 120.0,
+            "description": "No progress for this long stops the sequence (default 120).",
+            "type": "number"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline name or unique id (default the current one).",
+            "type": "string"
+          },
+          "wait": {
+            "default": true,
+            "description": "Must be True: the overrides stay in place until each render finishes.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "outputs",
+          "output_dir"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Deliver outputs"
+    },
+    {
+      "annotations": {
         "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
@@ -6091,6 +6684,11 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "archive": {
+            "default": false,
+            "description": "Duplicate the timeline into the Archive bin (``<name>_archived_vNN``) first.",
+            "type": "boolean"
+          },
           "timeline": {
             "default": "",
             "description": "Timeline name or unique id to operate on. Empty = current timeline.",
@@ -13201,7 +13799,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Read the text of a title or Text+ clip: ``{tool, text, animated, modifier}``.",
+      "description": "Read the text of a title or Text+ clip: ``{tool, text, animated, modifier}``.\n\nA title placed by ``cutmaster_place_title_on_track`` is read from its inner timeline\n(``shared: true``: one text for every placement of that pool item).",
       "name": "cutmaster_get_title_text",
       "output_schema": {
         "properties": {
@@ -13763,6 +14361,105 @@
         "safety:write"
       ],
       "title": "Grab still"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Try a look LUT on a source frame, check it for damage, and back it off toward identity until it is clean.\n\nPushes ``source_path`` through the LUT with ffmpeg and runs ``cutmaster_assess_grade`` on it;\non a flag, blends the LUT toward identity (strength x ``decay``, never below ``floor``) and\ntries again, up to ``max_tries``. Returns ``accepted`` with the first clean attempt, or\n``needs_human``: a flagged result is never called acceptable. By default it only returns the\nmanifest. With ``dry_run=False`` an accepted LUT is installed under ``<master>/MCP/`` and\nset on ``node_index`` of the clip, read back, and the node's previous LUT is returned. A\nstrength below 1 needs a 3D .cube with a 0 to 1 input range. Needs the ``[qc]`` extra and ffmpeg.",
+      "name": "cutmaster_grade_loop",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "decay": {
+            "default": 0.8,
+            "description": "Strength multiplier after a flagged attempt (0 to 1, exclusive).",
+            "type": "number"
+          },
+          "dry_run": {
+            "default": true,
+            "description": "True (default) writes nothing to Resolve.",
+            "type": "boolean"
+          },
+          "floor": {
+            "default": 0.5,
+            "description": "Lowest strength to try.",
+            "type": "number"
+          },
+          "item_index": {
+            "default": 1,
+            "description": "1-based item position on the track (dry_run=False only).",
+            "type": "integer"
+          },
+          "lut_path": {
+            "description": "The look LUT (absolute path).",
+            "type": "string"
+          },
+          "max_tries": {
+            "default": 3,
+            "description": "Attempts, 1 to 10.",
+            "type": "integer"
+          },
+          "node_index": {
+            "default": 1,
+            "description": "1-based node that receives the LUT (dry_run=False only).",
+            "type": "integer"
+          },
+          "out_dir": {
+            "default": "",
+            "description": "Where attenuated copies go (default a dated folder under resolve-exports/grade-qc).",
+            "type": "string"
+          },
+          "source_path": {
+            "description": "Image of the ungraded frame the look will be seen on.",
+            "type": "string"
+          },
+          "timeline_item_id": {
+            "default": "",
+            "description": "Unique id of the clip (dry_run=False only; wins over track/index).",
+            "type": "string"
+          },
+          "track_index": {
+            "default": 1,
+            "description": "1-based track index (dry_run=False only).",
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "description": "Track type (dry_run=False only).",
+            "type": "string"
+          },
+          "working_space": {
+            "default": "rec709",
+            "description": "Declared encoding of the frame: rec709, srgb, bt709, display_p3 or rec1886.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_path",
+          "lut_path"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Grade loop"
     },
     {
       "annotations": {
@@ -14488,6 +15185,95 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "description": "Import an FCP7 XML or FCPXML turnover that Resolve's plain import would silently drop.\n\nResolve's scripting import returns nothing for an XML with a clip whose media file is\nmissing, a generator without a path, or an audio channel-count block; it also names the\ntimeline from inside the file.  This tool reads the XML first, imports a cleaned copy\n(offending clip items removed, the original untouched, FCPXML spine items replaced by\ngaps) under the name you give, and then checks that the files the XML points at are the\nfiles linked on the imported timeline.  Refuses a Premiere project, the never-saved\nUntitled Project, an existing timeline name and (unless ``allow_blocking``) a file\nResolve cannot import.  AAF, EDL, OTIO and DRT skip the XML step.  The caller's current\ntimeline is restored unless ``make_current``.  Needs the 21.x scripting API.",
+      "name": "cutmaster_import_timeline_checked",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_blocking": {
+            "default": false,
+            "description": "Import even when the XML has a problem the cleaner cannot repair.",
+            "type": "boolean"
+          },
+          "import_source_clips": {
+            "default": true,
+            "description": "Import the sequence's source clips into the media pool.",
+            "type": "boolean"
+          },
+          "make_current": {
+            "default": false,
+            "description": "Leave the imported timeline current.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": ".xml, .fcpxml, an FCPXML bundle folder, or any file ``cutmaster_import_timeline_file`` takes.",
+            "type": "string"
+          },
+          "sanitize": {
+            "default": true,
+            "description": "Remove clip items with missing media and generators from the imported copy.",
+            "type": "boolean"
+          },
+          "set_project_settings": {
+            "default": false,
+            "description": "Let Resolve change the project's frame rate and resolution (21.2.1+).",
+            "type": "boolean"
+          },
+          "source_clips_folders": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Media pool bins (names or ids) searched when ``import_source_clips`` is False."
+          },
+          "source_clips_path": {
+            "default": "",
+            "description": "Folder searched for source media.",
+            "type": "string"
+          },
+          "timeline_name": {
+            "default": "",
+            "description": "Name for the imported timeline; empty = the name inside the file.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Import timeline checked"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Import a timeline from a file (AAF, EDL, XML, FCPXML, DRT, OTIO).\n\nWhen the import fails with ``import_source_clips`` on (the normal state of an AAF\nor XML turnover whose source paths do not resolve), retry with\n``import_source_clips=False``: Resolve then links to clips in\n``source_clips_folders`` when given, otherwise lands offline, and\n``cutmaster_relink_offline_clips`` relinks them.  A ``.otio`` failure is not a\nmissing-media problem: Resolve accepts OTIO only in its own document shape.\nMeasured on 21.2.1.7: an FCP7 XML exported from this project's own media came back\nas nothing with source clips on and imported with ``import_source_clips=False``;\n``timeline_name`` is honoured for XML, FCPXML (a ``.fcpxmld`` bundle returned the\nexisting timeline of that name instead: pass the ``Info.fcpxml`` inside it), OTIO,\nAAF and EDL, and ignored for DRT.\nKnown importer limits: EDL/XML transitions may render inert, B-L dissolves in an\nEDL are dropped, and an XMEML ``<file>`` holding an ``<audio><channelcount>``\nblock aborts the import silently.  Resolve merges media across imports by a\ncoarse identity, so verify per-item paths after importing into a non-empty\nproject.  The caller's current timeline is restored unless ``make_current``.",
       "name": "cutmaster_import_timeline_file",
       "output_schema": {
@@ -14594,6 +15380,11 @@
             "description": "Create the target bin if it doesn't exist.",
             "type": "boolean"
           },
+          "dry_run": {
+            "default": false,
+            "description": "Report the plan (files found, files the filter skips, bins that would be created,\n     metadata that would be written) and change nothing; Resolve is only read.",
+            "type": "boolean"
+          },
           "media_types": {
             "default": "all",
             "description": "Filter \u2014 'all', 'video', 'audio', or 'image' (applies to a single file too).",
@@ -14644,7 +15435,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Import media and auto-organise into bins based on folder structure.\n\nCreates bins mirroring the source directory structure and imports each\nfolder's media into its corresponding bin.  Bins that already exist are\nreused (``AddSubFolder`` would add a duplicate), so running the same ingest\ntwice does not double the bins.  If a bin cannot be created the directory is\nskipped and named in ``errors``; its files never land in a parent bin.  The\ncurrent bin is restored afterwards.\n\nReturns ``{bins_created: [paths], imported_per_bin: {path: count},\ntotal_imported, errors, ...}``.",
+      "description": "Import media and auto-organise into bins based on folder structure.\n\nCreates bins mirroring the source directory structure and imports each\nfolder's media into its corresponding bin.  Bins that already exist are\nreused (``AddSubFolder`` would add a duplicate), so running the same ingest\ntwice does not double the bins.  If a bin cannot be created the directory is\nskipped and named in ``errors``; its files never land in a parent bin.  The\ncurrent bin is restored afterwards.\n\nReturns ``{bins_created: [paths], imported_per_bin: {path: count},\ntotal_imported, errors, ...}``.  ``dry_run`` returns the same plan as\n``{would_create_bins, would_import_per_bin, total_would_import, skipped, ...}`` and\nchanges nothing (Resolve is only read).",
       "name": "cutmaster_ingest_with_bins",
       "output_schema": {
         "properties": {
@@ -14665,6 +15456,11 @@
             "default": "subfolder",
             "description": "Organisation strategy \u2014 only 'subfolder' (bins matching the\n    source folder structure) is supported.",
             "type": "string"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "Report the plan without creating bins or importing.",
+            "type": "boolean"
           },
           "source_path": {
             "description": "Root folder to scan.",
@@ -15794,6 +16590,42 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "description": "List the named delivery targets (ProRes, DNxHR, H.264/H.265 web, vertical, square, sequences).\n\nEach target names a format, codec candidates, raster, audio, a QC spec and a loudness\nstandard. With ``resolve_live`` the build's own format and codec lists are consulted and each\ntarget is marked ``available`` (true, false with a reason, or null when Resolve is not\nreachable). The matrix is a first filter: a pair is proved only when it is set. Platform\nnames (youtube, tiktok, master, vfx, avid ...) and the quick_deliver shorthands are aliases.",
+      "name": "cutmaster_list_delivery_targets",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "resolve_live": {
+            "default": true,
+            "description": "Check each target against this build's formats and codecs.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "List delivery targets"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "List the Extras Download Manager packages (optional AI models and tools; needs 21.2).\n\nEach entry is ``{name, description, status, progress, downloadSize, installedSize}``;\n``status`` is ``installed``, ``downloading``, ``installing`` or ``notInstalled`` and\n``progress`` runs 0.0-1.0 for that phase. AI calls (extended transcription models,\nslate analysis, IntelliSearch, speech generation) fail or answer with an error string\nwhen their package is missing; this says which are installed.",
       "name": "cutmaster_list_extras_packages",
       "output_schema": {
@@ -16020,6 +16852,36 @@
         "safety:read"
       ],
       "title": "List layout presets"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List the named loudness targets (LUFS, tolerance, true-peak ceiling) used by the loudness QC and delivery tools.\n\nEach entry has ``key``, ``name``, ``target_lufs``, ``tolerance_lu``, ``max_true_peak_dbtp``,\n``gradeable`` (False for a dialogue-gated standard: no verdict can be given from a\nfull-programme value), ``note``, ``resolve_mode`` (the matching\n``cutmaster_get_normalize_audio_modes`` name) and ``resolve_sends_target`` (True when that\nmode takes ``target_loudness`` so the standard's ``target_lufs`` has to be passed). The\nnumbers are upstream's; a custom target is always allowed.",
+      "name": "cutmaster_list_loudness_standards",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "List loudness standards"
     },
     {
       "annotations": {
@@ -16995,7 +17857,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Match the current frame's color to a reference image using AI.\n\nCompares the current frame to a reference and suggests CDL values\nto make them match. Optionally applies the correction to node 1 of the clip\nunder the playhead (replacing that node's CDL), unless track_index/item_index\nname another clip. Sends 2 images (the frame and the reference) to the Google\nGemini API.",
+      "description": "Match the current frame's color to a reference image using AI.\n\nCompares the current frame to a reference and suggests CDL values\nto make them match. Optionally applies the correction to node 1 of the clip\nunder the playhead (replacing that node's CDL), unless track_index/item_index\nname another clip. Sends 2 images (the frame and the reference) to the Google\nGemini API. With the qc extra, an end-point match is computed first without a model\n(``plan``) and the model is asked only for the residual (``residual``); ``cdl_parsed`` is\nthe two combined and ``deterministic_pass`` says if it ran. An applied write is checked by\nexporting the frame again (``verification``:\n``previous_cdl``, ``readback_cdl``, ``visible_change``); nothing is reverted for you.",
       "name": "cutmaster_match_to_reference",
       "output_schema": {
         "properties": {
@@ -17060,6 +17922,357 @@
         "safety:write"
       ],
       "title": "Match to reference"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read mean R, G, B, R minus B, mean luma and the shadow and highlight ends off one frame, optionally inside a mask.\n\nFor checking a colour change with numbers: measure a frame before and after a grade change.\nMeans are 0..1 and 0..255; luma uses Rec.709 weights on code values; the shadow and highlight\nends are the 1st and 99th luma percentile. With ``mask_path`` (an image, non-zero pixels are\ninside) the mask's pixel count and the same numbers inside it are added. Display-referred\nframes only: a log frame is refused. Needs the ``[qc]`` extra (numpy) and ffmpeg.",
+      "name": "cutmaster_measure_frame",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "image_path": {
+            "description": "Image to measure.",
+            "type": "string"
+          },
+          "mask_path": {
+            "default": "",
+            "description": "Optional mask image; one of another size is resampled to the frame's.",
+            "type": "string"
+          },
+          "working_space": {
+            "default": "rec709",
+            "description": "Declared encoding of the frame: rec709, srgb, bt709, display_p3 or rec1886.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "image_path"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Measure frame"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Measure the take's own level (RMS dB) under each placed sound effect, and flag a take that already carries the sound.\n\nFor each event the take and the effect's stem are read over ``[at, at + window]`` as a mono\nmean of their channels with ffmpeg ``astats``. ``flag`` means the take is within ``flag_db``\nof the effect, so the take has its own version of the sound. Silence reads ``null`` and never\nflags. Never calls Resolve.",
+      "name": "cutmaster_measure_level_under_events",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "List of ``{name, at_seconds, stem_path?, signature?}``; ``signature`` is passed through."
+          },
+          "flag_db": {
+            "default": 6.0,
+            "description": "How close to the effect the take has to be to flag.",
+            "type": "number"
+          },
+          "take_path": {
+            "description": "Absolute path of the take's audio.",
+            "type": "string"
+          },
+          "window_seconds": {
+            "default": 0.1,
+            "description": "Length of the window read at each event.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "take_path",
+          "events"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Measure level under events"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Measure the loudness (LUFS, LRA, true peak) of an audio or video file or a render, with ffmpeg ebur128, and check it against a target.\n\nReads the file's audio only; never calls Resolve, so it works with Resolve closed. Pass the\noutput path of a render to check what ships. Measured with\n``ebur128=peak=true:framelog=quiet`` on one audio stream (the first unless ``stream`` says\notherwise, or all of them with ``merge_streams``); ``true_peak_dbtp`` is the inter-sample\npeak. A dialogue-gated standard returns the measurement and a note but no verdict.\nFor a clip still inside a timeline use ``cutmaster_analyze_audio_levels``: that is Resolve's\nanalysis of one item as placed and is not interchangeable with this measurement of a mix.",
+      "name": "cutmaster_measure_loudness",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "end_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "End of the window; omit for the end of the file."
+          },
+          "max_true_peak_dbtp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "True-peak ceiling in dBTP (default: the standard's)."
+          },
+          "merge_streams": {
+            "default": false,
+            "description": "Mix every audio stream (one mono stream per channel files).",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Absolute path (``~`` is expanded) of an existing file.",
+            "type": "string"
+          },
+          "standard": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A key from ``cutmaster_list_loudness_standards`` to grade against."
+          },
+          "start_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Start of the window; omit for the beginning."
+          },
+          "stream": {
+            "default": 0,
+            "description": "Audio stream to measure, counted from 0.",
+            "type": "integer"
+          },
+          "target_lufs": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Custom target; overrides the standard's."
+          },
+          "tolerance_lu": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Allowed deviation in LU (default: the standard's, else 1.0)."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Measure loudness"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Measure loudness (LUFS) by named section of a file with ffmpeg, and flag a close that sits too far under the body.\n\nOne ``ebur128`` run per section, plus the whole file. With ``close`` named, ``close_flag`` is\n``{gap_lu, threshold}`` when the loudest other section is more than ``flag_lu`` LU above it.\nA section under 0.4 s cannot be measured (``None`` with a reason); one under 1 s is rough.\nNever calls Resolve.",
+      "name": "cutmaster_measure_loudness_sections",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "close": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Name of the section to compare with the rest (the closing line)."
+          },
+          "flag_lu": {
+            "default": 2.0,
+            "description": "Gap in LU above which the close is flagged.",
+            "type": "number"
+          },
+          "max_true_peak_dbtp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "True-peak ceiling in dBTP."
+          },
+          "path": {
+            "description": "Absolute path of an existing file.",
+            "type": "string"
+          },
+          "sections": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "List of ``{name, start_seconds, end_seconds}``; names are unique."
+          },
+          "standard": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional key from ``cutmaster_list_loudness_standards``."
+          },
+          "target_lufs": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional custom target."
+          },
+          "tolerance_lu": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Allowed deviation in LU."
+          }
+        },
+        "required": [
+          "path",
+          "sections"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Measure loudness sections"
     },
     {
       "annotations": {
@@ -17615,6 +18828,682 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "description": "Sort media pool clips into bins by a property or metadata value (``Resolution``, ``FPS``, ``Scene``).\n\nOne bin per distinct value of the ``by`` key, under the parent bin; a clip already in its bin stays.\nThe value is the clip property of that name, else the metadata field.  Every clip and bin is\nresolved and planned before anything moves, so a miss changes nothing; each move is read back; the\ncurrent bin is restored.  Clips with no value stay where they are unless ``unmatched_bin`` names\na bin for them.  ``dry_run`` returns the plan.  Bins are reused, never duplicated.",
+      "name": "cutmaster_organize_clips",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "bin_path": {
+            "default": "",
+            "description": "Source bin path, as an alternative to ``folder_id``.",
+            "type": "string"
+          },
+          "by": {
+            "description": "Property or metadata key to group by (e.g. ``Resolution``, ``FPS``, ``Type``, ``Scene``).",
+            "type": "string"
+          },
+          "clip_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Sort these clips instead of a bin."
+          },
+          "create_missing": {
+            "default": true,
+            "description": "Create bins that do not exist; false refuses a plan that needs one.",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "Return the plan and change nothing.",
+            "type": "boolean"
+          },
+          "folder_id": {
+            "default": "",
+            "description": "Source bin id (preferred): its own clips, not its sub-bins.  Default: the current bin.",
+            "type": "string"
+          },
+          "mapping": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "``{value: bin name}`` to name a bin differently (a ``/`` path makes nested bins)."
+          },
+          "parent_id": {
+            "default": "",
+            "description": "Bin that receives the new bins (default: the source bin; the current bin with ``clip_ids``).",
+            "type": "string"
+          },
+          "parent_path": {
+            "default": "",
+            "description": "Parent bin path, as an alternative to ``parent_id``.",
+            "type": "string"
+          },
+          "unmatched_bin": {
+            "default": "",
+            "description": "Bin name (below the parent) for clips that have no value.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "by"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Organize clips"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Place a Fusion title or generator on a chosen video track at a chosen frame, with text.\n\n``Insert*IntoTimeline`` has no track or frame and cuts V1 at the playhead, so this builds\nthe title in a new inner timeline and appends that on the track you name, leaving V1\nalone. The result gives the track and extent read back, and lists anything the append\nmoved. The placed item has no Fusion comp of its own: its text is shared by every placement\nof the same inner timeline (``share_with`` an earlier placement's id to place it again) and\nis read and written with ``cutmaster_get_title_text`` / ``cutmaster_set_title_text``.\nStructural check by default; ``verify_render`` compares a frame inside the extent before\nand after. Needs the target track to exist, be unlocked and be free; Resolve 21.0.4+.",
+      "name": "cutmaster_place_title_on_track",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "duration_frames": {
+            "default": 120,
+            "description": "How long it runs, in timeline frames (the template is extended if shorter).",
+            "type": "integer"
+          },
+          "kind": {
+            "default": "title",
+            "description": "'title' or 'generator'.",
+            "type": "string"
+          },
+          "record_frame": {
+            "default": 0,
+            "description": "Where the placement starts (see record_frame_mode).",
+            "type": "integer"
+          },
+          "record_frame_mode": {
+            "default": "relative",
+            "description": "'relative' (frames from the timeline start) or 'absolute'.",
+            "type": "string"
+          },
+          "route": {
+            "default": "auto",
+            "description": "'auto' or 'nested' (both use the nested route today).",
+            "type": "string"
+          },
+          "share_with": {
+            "default": "",
+            "description": "Unique id of an earlier placement: place the same title again (shared text).",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "description": "Text for a title (the Text+ ``StyledText``); empty keeps the template's own.",
+            "type": "string"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline id, name or index to place on; empty = the current timeline.",
+            "type": "string"
+          },
+          "title_name": {
+            "default": "",
+            "description": "Fusion title or generator template name (for example 'Title', 'Lower Third').",
+            "type": "string"
+          },
+          "track_index": {
+            "default": 2,
+            "description": "1-based video track to place on.",
+            "type": "integer"
+          },
+          "verify_render": {
+            "default": false,
+            "description": "Export a frame inside the extent before and after and compare them.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Place title on track"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Plan a rough audio mix from stem files with ffmpeg: measure loudness, set dialogue and music gains, find ducking windows. Renders nothing.\n\nMeasures every stem (ebur128), brings the dialogue sum to the target, puts the music bed\n``bed_offset_lu`` under it and finds the speech regions with ``silencedetect`` at ``gate_db``\n(padded by attack and release) as ducking windows. A stem that cannot be analysed is listed\nin ``skipped`` with the reason. A gate that finds no silence, or only silence, sets\n``duck.gate_unusable`` and no windows are invented; the fixed gate is a weak point, pass a\n``gate_db`` that suits the material. A dialogue-gated standard is never trimmed at\nprogramme level. Never calls Resolve; feed the result to ``cutmaster_render_mix``.",
+      "name": "cutmaster_plan_mix",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "attack_s": {
+            "default": 0.04,
+            "description": "Duck starts this long before speech.",
+            "type": "number"
+          },
+          "bed_offset_lu": {
+            "default": -12.0,
+            "description": "Music level relative to the dialogue, in LU.",
+            "type": "number"
+          },
+          "dialogue": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "Absolute paths of the dialogue stems (timed from 0, full length)."
+          },
+          "duck_ratio": {
+            "default": 2.0,
+            "description": "Sidechain compressor ratio (1 to 20) used by the render.",
+            "type": "number"
+          },
+          "gate_db": {
+            "default": -40.0,
+            "description": "Level under which dialogue counts as silence.",
+            "type": "number"
+          },
+          "min_silence_s": {
+            "default": 0.3,
+            "description": "Shortest silence that counts.",
+            "type": "number"
+          },
+          "music": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Absolute path of the music bed."
+          },
+          "release_s": {
+            "default": 0.45,
+            "description": "Duck lasts this long after speech.",
+            "type": "number"
+          },
+          "standard": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Key from ``cutmaster_list_loudness_standards``."
+          },
+          "target_lufs": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Custom target (overrides the standard's)."
+          }
+        },
+        "required": [
+          "dialogue"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Plan mix"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Plan a neutral pre-balance for each clip: black and white points from one frame, grouped by reel or folder, hero picked, problems flagged.\n\nPLAN ONLY, nothing is applied. Proposes lift and gain that align the channel bottoms and set\nthe end points, with a legal-level limiter; curves, saturation, qualifiers and midtone\nneutralising are forbidden by a guardrail, and clipped, crushed or cast frames are flagged for a\nperson instead of fixed. A clip that could not be measured is listed under ``unanalyzed``, not\nas balanced. Frames come from files or are exported from the current timeline (the viewer\noutput, so the clips should be in a display-referred state). Needs the ``[qc]`` extra and ffmpeg.",
+      "name": "cutmaster_plan_prebalance",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "frames": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional list of {name, image_path, duration_seconds?, setup?}, one frame per clip.\nOmit to export the middle frame of each gradeable clip on the track."
+          },
+          "max_clips": {
+            "default": 48,
+            "description": "Most clips planned from the timeline.",
+            "type": "integer"
+          },
+          "track_index": {
+            "default": 1,
+            "description": "1-based track index for the timeline route.",
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "description": "Track type for the timeline route.",
+            "type": "string"
+          },
+          "working_space": {
+            "default": "rec709",
+            "description": "Declared encoding: rec709, srgb, bt709, display_p3 or rec1886.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Plan prebalance"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Plan an end-point match of clips to an approved reference still: lift and gain per clip, a confidence band and the mean-colour Delta E before and after.\n\nPLAN ONLY, nothing is applied. Moves each clip's black and white points to the reference's under\nthe same guardrails as ``cutmaster_plan_prebalance``; it does not reproduce the reference's\ngrade, and a clip whose tonal range differs a lot from the reference is marked low confidence.\n``cdl_model`` restates each plan as ASC slope and offset, unverified in Resolve; the \"after\"\nDelta E is predicted by that arithmetic. Check a result with ``cutmaster_measure_frame``.\nNeeds the ``[qc]`` extra and ffmpeg.",
+      "name": "cutmaster_plan_reference_match",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "frames": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional list of {name, image_path}, one frame per clip. Omit to export the middle\nframe of each gradeable clip on the track."
+          },
+          "max_clips": {
+            "default": 48,
+            "description": "Most clips planned from the timeline.",
+            "type": "integer"
+          },
+          "reference_path": {
+            "description": "Image of the approved reference.",
+            "type": "string"
+          },
+          "track_index": {
+            "default": 1,
+            "description": "1-based track index for the timeline route.",
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "description": "Track type for the timeline route.",
+            "type": "string"
+          },
+          "working_space": {
+            "default": "rec709",
+            "description": "Declared encoding: rec709, srgb, bt709, display_p3 or rec1886.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reference_path"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Plan reference match"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Resolve a delivery target, pin it, queue one job and return it with its QC spec (not started).\n\nRefuses to queue when Resolve rejects the format and codec, and lists the codecs this machine\ndoes offer. Start it with cutmaster_start_render, wait with cutmaster_wait_for_render, then\ncheck the file with cutmaster_verify_deliverable.",
+      "name": "cutmaster_prepare_delivery_job",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "custom_name": {
+            "default": "",
+            "description": "File name without extension (default the timeline name).",
+            "type": "string"
+          },
+          "output_dir": {
+            "default": "",
+            "description": "Output folder (default ~/Documents/resolve-exports).",
+            "type": "string"
+          },
+          "target": {
+            "description": "Target key, platform alias or shorthand (cutmaster_list_delivery_targets).",
+            "type": "string"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline name or unique id (default the current one).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Prepare delivery job"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Queue one render job with every pin set and read back, without starting it.\n\nPins render mode Single clip, the format and codec (``format`` + ``codec`` by id or\ndisplay name, or ``preset`` for a shorthand such as h264 or a named Resolve preset), then\n``settings`` (TargetDir, CustomName, FormatWidth, FormatHeight, VideoQuality, AudioCodec,\nMarkIn/MarkOut ...; each key validated first). ``from_preset`` loads a Resolve preset first.\n``dry_run`` returns the plan (resolved ids, validated settings, problems, warnings) and\nwrites nothing to Resolve. A rejected format/codec queues nothing and lists the valid ids.\nWarns about Magic Mask nodes (never blocks). Start it with cutmaster_start_render, then\ncutmaster_wait_for_render.",
+      "name": "cutmaster_prepare_render_job",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_node_scan": {
+            "default": false,
+            "description": "Run the Magic Mask scan below Resolve 21 as well.",
+            "type": "boolean"
+          },
+          "codec": {
+            "default": "",
+            "description": "Codec id or description for that format.",
+            "type": "string"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "Return the plan only.",
+            "type": "boolean"
+          },
+          "format": {
+            "default": "",
+            "description": "Render format id or display name (mov, mp4 ...).",
+            "type": "string"
+          },
+          "from_preset": {
+            "default": "",
+            "description": "Resolve render preset to load first.",
+            "type": "string"
+          },
+          "preset": {
+            "default": "",
+            "description": "Built-in shorthand or Resolve preset name, instead of format and codec.",
+            "type": "string"
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Object or JSON of render settings; TargetDir and CustomName are taken from it."
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline name or unique id (default the current one).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Prepare render job"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read everything about a clip's grade in one call: nodes, labels, LUTs, CDLs, colour group graphs, timeline graph and versions.\n\nRead-only. Per node: label, LUT, cache mode and, where the Resolve build has them, enabled\n(21.2), colour (21.1.2) and CDL (21.2); a field the build lacks is reported as unavailable,\nnever defaulted. Also the auto-colour state, the colour group's pre and post clip graphs,\nthe timeline graph, the current grade version and the version list, and ``fingerprint``: node\ncount, labels, LUTs and CDLs to compare before and after a grade change. Graphs are read fresh\non every call.",
+      "name": "cutmaster_probe_grade",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "item_index": {
+            "default": 1,
+            "description": "1-based item position on the track. Ignored with ``timeline_item_id``.",
+            "type": "integer"
+          },
+          "layer_index": {
+            "default": 1,
+            "description": "1-based node-stack layer (1..nodeStackLayers).",
+            "type": "integer"
+          },
+          "timeline_item_id": {
+            "default": "",
+            "description": "Unique id of the clip (wins over the track/index).",
+            "type": "string"
+          },
+          "track_index": {
+            "default": 1,
+            "type": "integer"
+          },
+          "track_type": {
+            "default": "video",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Probe grade"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Pre-flight the open project before delivery: graded findings, most severe first (reads only).\n\nChecks: no project or current timeline, mixed frame rates, empty timelines, no render format,\nunmanaged colour science, offline media (cutmaster_verify_timeline_media), and delivery\nreadiness (a queued job's folder missing, a render already running, no known output folder,\nMagic Mask nodes). Returns ``{ok, counts, findings: [{rule, severity, message}]}``; ``ok`` is\ntrue when nothing is an error.",
+      "name": "cutmaster_project_lint",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_node_scan": {
+            "default": false,
+            "description": "Run the Magic Mask scan below Resolve 21 as well.",
+            "type": "boolean"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline name or unique id to judge for delivery (default the current one).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Project lint"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Create a timeline and add clips to it in one step.\n\nThis workflow:\n1. Resolves the clips (every name must resolve unless ``allow_missing``)\n2. Creates a new empty timeline (an existing name is refused)\n3. Appends the clips in order, then proves the placement from the tracks\n\nThe caller's current timeline is restored unless ``make_current``.  If the\nappend fails the new, empty timeline is left in place and the error says so.",
       "name": "cutmaster_quick_assembly",
       "output_schema": {
@@ -17743,6 +19632,116 @@
         "safety:write"
       ],
       "title": "Quick deliver"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Quick Export (YouTube, Vimeo style presets) of a timeline, with the file checked.\n\nStarts Resolve's Quick Export (non-blocking since 21.1.1) and waits up to ``wait_seconds``;\nthe answer is the new file in ``target_dir`` (ffprobe: video stream, duration against the\ntimeline), not the status, which Resolve leaves at Inactive while it writes. Upload is\nforced off unless ``allow_upload``. Only one Quick Export can run. When time runs out first\nthe result says ``next: cutmaster_quick_export_status``. Presets: cutmaster_get_quick_export_presets.",
+      "name": "cutmaster_quick_export",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_upload": {
+            "default": false,
+            "description": "Let the preset upload (default off).",
+            "type": "boolean"
+          },
+          "custom_name": {
+            "default": "",
+            "description": "Output file name without extension (default Resolve's own).",
+            "type": "string"
+          },
+          "preset": {
+            "description": "A name from cutmaster_get_quick_export_presets.",
+            "type": "string"
+          },
+          "target_dir": {
+            "description": "Output folder (created if missing).",
+            "type": "string"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline name or unique id (default the current one).",
+            "type": "string"
+          },
+          "video_quality": {
+            "default": 0,
+            "description": "0 = automatic, or a bit rate.",
+            "type": "integer"
+          },
+          "wait_seconds": {
+            "default": 30.0,
+            "description": "How long to wait in this call (0 to 600).",
+            "type": "number"
+          }
+        },
+        "required": [
+          "preset",
+          "target_dir"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Quick export"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Follow a Quick Export started by cutmaster_quick_export (or in Resolve's own UI).\n\nReads ``GetRenderWithQuickExportStatus`` (Resolve 21.1.1+) and the export folder recorded when\nthe export started. ``state`` is progressing, stalled, completed, failed or idle; a\n``Render Complete`` status without a new non-empty file is failed. With no export recorded\n(a fresh process, an export started in the UI) only the status is returned and no folder is\nchecked.",
+      "name": "cutmaster_quick_export_status",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "stall_seconds": {
+            "default": 120.0,
+            "description": "No change for this long is stalled (default 120).",
+            "type": "number"
+          },
+          "wait_seconds": {
+            "default": 0.0,
+            "description": "Poll inside the call for up to this long (max 30).",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Quick export status"
     },
     {
       "annotations": {
@@ -18044,6 +20043,53 @@
         "safety:write"
       ],
       "title": "Refresh bins"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Refresh a clip whose file was re-rendered: Resolve keeps playing its cached copy of it.\n\nUse after re-rendering a stem, voiceover or graphic over the same file path.  No Resolve call\nrefreshes such a clip reliably (``ReplaceClip``, ``ReplaceClipPreserveSubClip``, unlink and\nrelink, delete and re-import each worked in one run and showed the old frame in another;\nmeasured on 21.2.1.7), so this copies the file to ``<name>_vNN.<ext>`` beside it (never over\na file) and imports the copy into the same bin as a new clip.  Copies the whole file.  The\nold clip stays and **timeline items are not swapped** (no API does that); use the new clip\nid when placing the media again.  Returns ``{refreshed, method, in_place, before, after,\ncopy}``; ``before`` and ``after`` carry id, name, file path, duration and bin.",
+      "name": "cutmaster_refresh_clip",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "clip_id": {
+            "default": "",
+            "description": "Clip unique id (preferred).",
+            "type": "string"
+          },
+          "fallback": {
+            "default": "versioned_import",
+            "description": "``versioned_import`` (the only route; kept so a measured in-place call can be added).",
+            "type": "string"
+          },
+          "path": {
+            "default": "",
+            "description": "Or the file path the clip points at (as in its ``File Path`` property).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Refresh clip"
     },
     {
       "annotations": {
@@ -18492,6 +20538,11 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "background": {
+            "default": false,
+            "description": "Run as a background job and return a ``job_id`` at once\n(``cutmaster_job_status`` gives the result); Resolve is still busy meanwhile.",
+            "type": "boolean"
+          },
           "confirm": {
             "default": false,
             "description": "Required: this renders media and blocks Resolve.",
@@ -19055,6 +21106,63 @@
     },
     {
       "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Render a mix plan to WAV stems and a reference mix with ffmpeg, and report the loudness it achieved, measured on the file.\n\nWrites a new folder: gained dialogue stems, the music bed ducked by a sidechain keyed to\nthe dialogue, ``reference-mix.wav`` and ``levels.json``. One programme offset, measured\nfrom a first pass of the premix, is applied to every stem (none for a dialogue-gated\nstandard), then a limiter; the final file is measured again and graded against the\ntarget, so an over-ceiling true peak shows as ``true_peak_over`` instead of being hidden.\nRefuses a folder that already holds files and the folder of a source stem: a loaded file\nis cached by Resolve, so write a new versioned folder each time. Never calls Resolve.",
+      "name": "cutmaster_render_mix",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "limiter_ceiling": {
+            "default": 0.85,
+            "description": "Linear limiter ceiling, 0.0625 to 1 (0.85 is -1.4 dBFS sample peak).",
+            "type": "number"
+          },
+          "out_dir": {
+            "description": "A new folder (absolute path).",
+            "type": "string"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "The object ``cutmaster_plan_mix`` returned."
+          }
+        },
+        "required": [
+          "plan",
+          "out_dir"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Render mix"
+    },
+    {
+      "annotations": {
         "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
@@ -19329,6 +21437,49 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "description": "Turn a delivery target name or alias into concrete render settings and a QC spec.\n\nReturns ``{format_id, codec_id, settings, qc_spec, loudness_standard, available}`` ready for\ncutmaster_prepare_render_job or an entry of cutmaster_deliver_outputs. An unknown name lists\nthe nearest ones; a target this build cannot render says why.",
+      "name": "cutmaster_resolve_delivery_target",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Target key, platform alias (youtube, tiktok, master ...) or quick_deliver shorthand.",
+            "type": "string"
+          },
+          "resolve_live": {
+            "default": true,
+            "description": "Pick the codec this build actually offers.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Resolve delivery target"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Map a timeline time (seconds) to the source clip + source frame playing then.",
       "name": "cutmaster_resolve_timeline_time_to_source",
       "output_schema": {
@@ -19370,6 +21521,48 @@
         "safety:read"
       ],
       "title": "Resolve timeline time to source"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Put clips' Super Scale back from a delivery ledger left by a killed cutmaster_deliver_outputs.\n\nGive the ledger file (``.cutmaster-overrides-<timeline id>.json``) or the folder it is in.\nEach recorded clip is found by media pool unique id (then by file path), its Super Scale,\nsharpness and noise reduction written back (2x Enhanced through the four-argument form) and\nread back; the project is saved and the ledger removed once every found clip is restored.\nReports clips no longer in the project.",
+      "name": "cutmaster_restore_clip_overrides",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "ledger_path": {
+            "default": "",
+            "description": "The ledger file.",
+            "type": "string"
+          },
+          "output_dir": {
+            "default": "",
+            "description": "Folder holding one or more ledgers (every one is restored).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Restore clip overrides"
     },
     {
       "annotations": {
@@ -23980,7 +26173,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Set the text of a title or Text+ clip through its Fusion comp, and read it back.\n\nFinds the Text+ tool (``Template`` on inserted titles, else the first\n``TextPlus``) and writes ``StyledText`` (``\\n`` is a new line). ``SetProperty``\ncannot do this: Text+ rejects every key. Refused when the text is animated\n(Follower or keyed): it is not disconnected. Never under a lock; one undo\nstep. Built-in generators have no comp and cannot be set this way.",
+      "description": "Set the text of a title or Text+ clip through its Fusion comp, and read it back.\n\nFinds the Text+ tool (``Template`` on inserted titles, else the first\n``TextPlus``) and writes ``StyledText`` (``\\n`` is a new line). ``SetProperty``\ncannot do this: Text+ rejects every key. Refused when the text is animated\n(Follower or keyed): it is not disconnected. Never under a lock; one undo\nstep. Built-in generators have no comp and cannot be set this way. A title placed by\n``cutmaster_place_title_on_track`` has no comp of its own: its text is written in the\ninner timeline and is shared by every placement of that media pool item.",
       "name": "cutmaster_set_title_text",
       "output_schema": {
         "properties": {
@@ -24639,7 +26832,7 @@
           },
           "lut_gain": {
             "default": 0.2,
-            "description": "Key Output Gain for node 6 (0.0\u20131.0). Default 0.20, which is what the\n      node template carries. The API cannot set it, so any other value is\n      reported as not applied, with the Key-tab instruction.",
+            "description": "Strength of the look on node 6 (0.0\u20131.0). Default 0.20, which is the Key\n      Output Gain the node template carries. The API cannot set that gain, so any\n      other value up to 0.20 is approximated by blending a .cube look toward\n      identity and applying that copy (``lut_gain_route`` \"attenuated_lut\"); the\n      blend is not proven equal to the Key-tab gain, so ``lut_gain_applied`` stays\n      false and the Key-tab instruction is repeated. A larger value, or a look that\n      is not a .cube, keeps the template gain and says so.",
             "type": "number"
           },
           "set_color_management": {
@@ -24703,6 +26896,11 @@
             "default": 1,
             "description": "1-based item position on the track (prefer ``timeline_item_id``).",
             "type": "integer"
+          },
+          "status_only": {
+            "default": false,
+            "description": "Start nothing: read the project's Smart Reframe status again (after\n``{done: false}``).  ``Complete`` means idle, not \"this item is done\".",
+            "type": "boolean"
           },
           "timeline_item_id": {
             "default": "",
@@ -24776,12 +26974,53 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read every item on every track of a timeline into one JSON snapshot, changing nothing.\n\nEach item row has the track, unique id, name, kind (a transition is never read as a clip),\nstart and end (timeline-absolute and relative, end exclusive), left offset, source start\ntimecode, clip frame rate, media path and state (online, missing, unlinked...), reel name,\nopacity and effect names.  ``not_captured`` names the fields this build or timeline could\nnot give.  The snapshot feeds ``cutmaster_conform_lint`` and can be kept to compare a\ntimeline before and after someone else edits it.",
+      "name": "cutmaster_snapshot_timeline",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "include_effects": {
+            "default": true,
+            "description": "Also list each item's effects (one call per item and category, 21.1.2+).",
+            "type": "boolean"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline name or unique id; empty = the current timeline.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Snapshot timeline"
+    },
+    {
+      "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Stabilize a timeline item (Resolve Studio).\n\nRuns Resolve's stabilization analysis on the clip using whatever\nstabilization settings are currently set on the item's inspector\n(StabilizationMode, CameraLock, Zoom, Smooth, Strength, etc.).\nResolve does **not** expose those tuning parameters via scripting on\nthis version \u2014 users adjust them in the inspector before triggering.\n\nBlocks the calling thread for the full clip duration (the call is not\nasynchronous, unlike Smart Reframe). No scripting-side cancellation.",
+      "description": "Stabilize a timeline item (Resolve Studio).\n\nRuns Resolve's stabilization analysis on the clip using whatever\nstabilization settings are currently set on the item's inspector\n(StabilizationMode, CameraLock, Zoom, Smooth, Strength, etc.).\nResolve does **not** expose those tuning parameters via scripting on\nthis version \u2014 users adjust them in the inspector before triggering.\n\nBlocks the calling thread for the full clip duration (the call is not\nasynchronous, unlike Smart Reframe). No scripting-side cancellation.\n``background=true`` runs it on a job thread instead: it returns a ``job_id`` at once and\n``cutmaster_job_status`` gives the result (the Resolve bridge is still busy meanwhile).",
       "name": "cutmaster_stabilize",
       "output_schema": {
         "properties": {
@@ -24798,6 +27037,11 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "background": {
+            "default": false,
+            "description": "Run as a background job and return its id.",
+            "type": "boolean"
+          },
           "item_index": {
             "default": 1,
             "description": "1-based item position on the track (prefer ``timeline_item_id``).",
@@ -25054,7 +27298,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Get AI editorial feedback on a timeline.\n\nAnalyzes the timeline structure (clip order, durations, pacing)\nand provides editorial suggestions. Does not analyze visual content\nunless combined with frame analysis.\nSends clip names, durations and marker notes to the Google Gemini API.",
+      "description": "Get AI editorial feedback on a timeline.\n\nAnalyzes the timeline structure (clip order, durations, pacing)\nand provides editorial suggestions. Does not analyze visual content\nunless combined with frame analysis. Pacing is measured in code first\n(monotony, breaks with no marker near them, cuts per minute) and given to\nthe model as \"Measured, not judged\"; the result carries it as ``rhythm``.\nSends clip names, durations and marker notes to the Google Gemini API.",
       "name": "cutmaster_timeline_critique",
       "output_schema": {
         "properties": {
@@ -25122,6 +27366,11 @@
             "default": "",
             "description": "Name of the media-pool clip (ambiguous names are an error).",
             "type": "string"
+          },
+          "status_only": {
+            "default": false,
+            "description": "Start nothing: read the project's transcription status again (and the\nclip's own state when a clip is given).  Use it after ``{done: false}``.",
+            "type": "boolean"
           },
           "transcribe_as_nested_clip": {
             "anyOf": [
@@ -25193,6 +27442,11 @@
             "default": "",
             "description": "Bin name or path ('' = the root bin).",
             "type": "string"
+          },
+          "status_only": {
+            "default": false,
+            "description": "Start nothing: read the project's transcription status again and each clip's\nown state.  Use it after ``{done: false}``.",
+            "type": "boolean"
           },
           "transcribe_as_nested_clip": {
             "anyOf": [
@@ -25859,6 +28113,77 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "description": "Check a finished file against a delivery target or an explicit spec, field by field (report only).\n\nffprobe reads container, video codec, raster, frame rate, audio codec, channels, sample rate and\nduration; only the fields the spec names are asserted (Resolve has no bitrate key). Loudness is\nmeasured by cutmaster_measure_loudness's engine with the target's standard and added\n(integrated LUFS, true peak, within tolerance; a dialogue-gated standard is measured but not\ngraded). Never clears a deliverable: ``gate`` is ``review``. A field that cannot be read fails\nwith ``actual: null``. Single files only: use cutmaster_verify_render_output for a sequence.",
+      "name": "cutmaster_verify_deliverable",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "check_loudness": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Measure loudness (default: when the target carries a loudness standard)."
+          },
+          "path": {
+            "description": "The rendered file.",
+            "type": "string"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Extra or overriding fields: {video:{codec,width,height,fps}, audio:{codec,channels,\nsampleRate}, container, durationSeconds, durationTolSeconds, filenameRegex}."
+          },
+          "target": {
+            "default": "",
+            "description": "A delivery target key or alias (cutmaster_list_delivery_targets).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Verify deliverable"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Check that a completed render job wrote a real file: a job at 100% can hold a stub.\n\nChecks the file exists and is not empty, ffprobe finds the video and audio streams that\nwere exported, the duration matches the job's marks, and the marks fit the timeline's\nitems (content before the timeline start makes Resolve rewrite the marks to one frame\nthat still shows Complete). Image sequences and IMF/DCP folders: files are counted.\nRefuses a job that is not completed. Loudness is not measured.",
       "name": "cutmaster_verify_render_output",
       "output_schema": {
@@ -25962,7 +28287,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Check continuity from the cut list of video track 1 (structure only, no pictures).\n\nSends the clip names and durations on each cut of V1 to Gemini and asks it to flag\nback-to-back repeats, very short clips, out-of-order naming and unusual durations.\nTransitions are not treated as clips. It does NOT look at any frame; to see the\nframes either side of each cut, use `cutmaster_review_cuts`.\nSends clip names and durations to the Google Gemini API.",
+      "description": "Look at the frames either side of each cut on a video track and flag continuity concerns.\n\nCuts are clips that meet on the track. Arithmetic checks run in code and never reach the\nmodel: the same clip back to back, clips under 12 frames, durations far from the median.\nThe picture check builds one contact sheet per 8 cuts (Resolve's labelled grid on 21.2+,\nelse ffmpeg tiles with a legend) and sends it to Gemini in one call per sheet; each cut comes\nback as none, jump, continuity, mismatch or flash with the evidence seen and a confidence.\nEvidence and flags only, never an edit. ``dry_run`` counts the cuts, sheets and images and\nnames the model without exporting a frame or calling it. Sends contact sheets of the\ntimeline to the Google Gemini API.",
       "name": "cutmaster_visual_continuity_check",
       "output_schema": {
         "properties": {
@@ -25979,10 +28304,25 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "dry_run": {
+            "default": false,
+            "description": "Report the plan and the deterministic findings only; no frames, no model call.",
+            "type": "boolean"
+          },
+          "max_cuts": {
+            "default": 16,
+            "description": "Most cuts to review in this call (1 to 64); ``not_reviewed`` says how many remain.",
+            "type": "integer"
+          },
           "timeline": {
             "default": "",
             "description": "Timeline id, name or 1-based index. Empty = the current timeline.",
             "type": "string"
+          },
+          "track": {
+            "default": 1,
+            "description": "Video track the cuts come from.",
+            "type": "integer"
           }
         },
         "type": "object"
@@ -26050,6 +28390,108 @@
         "safety:write"
       ],
       "title": "Voice isolation"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Wait for render jobs by status, with stall detection and an output check.\n\nPolls every few seconds for up to ``wait_seconds`` (max 600), reading each job's\npercentage and error and the output folder (never the localised status text, never\n``IsRenderingInProgress`` alone). Per job returns ``{state, completion, error,\noutput_file, size, duration, verified, problems}``. A finished job's file is checked\nwith ffprobe (verify=True). ``loudness_standard`` (a key of the loudness table) or\n``target_lufs`` also measures the finished file. When jobs are still rendering the\nresult says ``next: \"call again\"``: a long render is a series of short calls.",
+      "name": "cutmaster_wait_for_render",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Override the duration the marks imply."
+          },
+          "expected_frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Override the frame count the job's marks imply."
+          },
+          "job_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "JobId strings (empty = every job not yet complete)."
+          },
+          "loudness_standard": {
+            "default": "",
+            "description": "Key of the loudness standards table, measured on finished files.",
+            "type": "string"
+          },
+          "stall_seconds": {
+            "default": 120.0,
+            "description": "No change for this long means stalled (default 120, min 10).",
+            "type": "number"
+          },
+          "target_lufs": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Explicit integrated-loudness target instead of a standard."
+          },
+          "verify": {
+            "default": true,
+            "description": "Check the finished file (exists, streams, duration).",
+            "type": "boolean"
+          },
+          "wait_seconds": {
+            "default": 30.0,
+            "description": "How long this call may wait (0 to 600).",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Wait for render"
     }
   ]
 }

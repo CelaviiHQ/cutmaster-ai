@@ -1123,6 +1123,7 @@ def cutmaster_create_compound_clip(
     name: str = "",
     start_timecode: str = "",
     timeline: str = "",
+    archive: bool = False,
 ) -> str:
     """Create a compound clip from timeline items (replaces the source items).
 
@@ -1130,7 +1131,9 @@ def cutmaster_create_compound_clip(
     track.  Warning: a compound clip drops a title's Fusion comp (its Fusion comp
     count goes from 1 to 0); nest a title instead of compounding it.
     ``TimelineItem.DecomposeInPlace`` is the documented inverse, but whether it
-    brings a title's Fusion comp back is unmeasured.
+    brings a title's Fusion comp back is unmeasured.  With ``archive`` the timeline is
+    first duplicated into the ``Archive`` bin as ``<name>_archived_vNN`` (a failed copy
+    stops the call before anything changes).
 
     Args:
         track_type: Track type of the items.
@@ -1140,10 +1143,12 @@ def cutmaster_create_compound_clip(
         name: Compound clip name; empty = Resolve's default.
         start_timecode: Start timecode of the compound, e.g. '01:00:00:00'.
         timeline: Timeline name or unique id; empty = the current timeline.
+        archive: Duplicate the timeline into the Archive bin before changing it.
     """
-    _, project, _ = _boilerplate()
+    _, project, mp = _boilerplate()
     with _timeline_scope(project, timeline) as tl:
         selected = _items_for_clip(tl, track_type, track_index, item_indices, item_ids)
+        archived = archive_first(project, mp, tl, "create_compound_clip") if archive else None
         opts = {}
         if name:
             opts["name"] = name
@@ -1161,6 +1166,8 @@ def cutmaster_create_compound_clip(
                 "a compound clip severs a title's Fusion comp (Text+ editability is lost)",
             ],
         }
+        if archived:
+            info["archive"] = archived
     return json.dumps(_ser(info), indent=2)
 
 
@@ -1305,6 +1312,28 @@ def _refuse_locked(tl, items, what: str) -> None:
         )
 
 
+def archive_first(project, mp, tl, tool: str) -> dict:
+    """Duplicate ``tl`` into the ``Archive`` bin before a tool changes it (L3-W-007).
+
+    One call per run, through ``safety.versioning.archive_timeline`` (``<name>_archived_vNN``, a
+    number past every existing one; the caller's timeline and bin are put back).  A failed
+    archive raises ``WriteNotApplied`` (code ``ARCHIVE_FAILED``) *before anything is written*:
+    a caller who asked for the safety copy never gets a silent change without it.  Returns the
+    archive's ``{archived, name, id, reason}``; a non-empty ``reason`` with ``archived`` true
+    means the copy exists but was left outside the Archive bin.
+    """
+    from ..safety.versioning import archive_timeline
+
+    res = archive_timeline(project, mp, tl, note=f"before {tool}")
+    if not res.get("archived"):
+        raise WriteNotApplied(
+            f"the archive copy before {tool} failed ({res.get('reason') or 'no reason given'}); "
+            "nothing was changed. Pass archive=False to go on without it",
+            code="ARCHIVE_FAILED",
+        )
+    return res
+
+
 def _covered(tl, kind: str, index: int, start: int, end: int, ignore: set[str]) -> list[dict]:
     """Items on a track (not in ``ignore``) whose span overlaps ``[start, end)``."""
     out = []
@@ -1368,6 +1397,7 @@ def cutmaster_delete_timeline_clips(
     include_linked: bool = True,
     allow_transitions: bool = False,
     timeline: str = "",
+    archive: bool = False,
 ) -> str:
     """Delete timeline items by unique id (Resolve 'Timeline.DeleteClips').
 
@@ -1378,6 +1408,8 @@ def cutmaster_delete_timeline_clips(
     closes it); with ``ripple`` later items move left (measured on 21.2.1.7).
     A transition item is refused unless ``allow_transitions``.  The result reads back
     which ids are gone.  Works on any page (measured), retrying once on the Edit page.
+    With ``archive`` the timeline is first duplicated into the ``Archive`` bin as
+    ``<name>_archived_vNN`` (a failed copy stops the call before anything is deleted).
 
     Args:
         item_ids: Unique ids of the items to delete (see cutmaster_list_timeline_items).
@@ -1385,8 +1417,9 @@ def cutmaster_delete_timeline_clips(
         include_linked: Also delete each item's linked items.
         allow_transitions: Allow a transition item among the ids.
         timeline: Timeline name or unique id; empty = the current timeline.
+        archive: Duplicate the timeline into the Archive bin before deleting.
     """
-    resolve, project, _ = _boilerplate()
+    resolve, project, mp = _boilerplate()
     with _timeline_scope(project, timeline) as tl:
         items = addressing.resolve_items(tl, list(item_ids))
         chosen = {it.GetUniqueId(): it for it in items}
@@ -1406,6 +1439,7 @@ def cutmaster_delete_timeline_clips(
                         linked_added.append(uid)
         targets = list(chosen.values())
         _refuse_locked(tl, targets, "delete")
+        archived = archive_first(project, mp, tl, "delete_timeline_clips") if archive else None
         before = _starts(tl)
         ok = tl.DeleteClips(targets, bool(ripple))
         gone = not (_present_ids(tl) & set(chosen))
@@ -1421,22 +1455,22 @@ def cutmaster_delete_timeline_clips(
             f"the timeline: {left}"
         )
     shifted = sum(1 for uid, v in after.items() if uid in before and before[uid][2] != v[2])
-    return json.dumps(
-        {
-            "deleted": sorted(chosen),
-            "requested": len(item_ids),
-            "linked_added": linked_added,
-            "ripple": bool(ripple),
-            "items_shifted": shifted,
-            "verified": True,
-        },
-        indent=2,
-    )
+    out = {
+        "deleted": sorted(chosen),
+        "requested": len(item_ids),
+        "linked_added": linked_added,
+        "ripple": bool(ripple),
+        "items_shifted": shifted,
+        "verified": True,
+    }
+    if archived:
+        out["archive"] = archived
+    return json.dumps(out, indent=2)
 
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_delete_gaps(timeline: str = "") -> str:
+def cutmaster_delete_gaps(timeline: str = "", archive: bool = False) -> str:
     """Close every gap on the timeline by rippling content left (Resolve 21.1.2+).
 
     Measured on 21.2.1.7: a gap is a span where no *unlocked* track holds an item,
@@ -1444,12 +1478,15 @@ def cutmaster_delete_gaps(timeline: str = "") -> str:
     not move.  Items on different tracks keep their sync only if the gap was empty on
     all unlocked tracks, so a clip on V2 can slide against V1 when V1 is locked.  The
     result lists the gaps closed and how many items moved.  Applies to the current
-    timeline (a non-current handle returns False).
+    timeline (a non-current handle returns False).  With ``archive`` the timeline is first
+    duplicated into the ``Archive`` bin as ``<name>_archived_vNN`` (only when there is a gap
+    to close; a failed copy stops the call before anything moves).
 
     Args:
         timeline: Timeline name or unique id; empty = the current timeline.
+        archive: Duplicate the timeline into the Archive bin before closing gaps.
     """
-    _, project, _ = _boilerplate()
+    _, project, mp = _boilerplate()
     with _timeline_scope(project, timeline) as tl:
         _requires_method(tl, "DeleteGaps", "21.1.2")
         before_gaps = _union_gaps(tl)
@@ -1468,6 +1505,7 @@ def cutmaster_delete_gaps(timeline: str = "") -> str:
                     "locked_tracks_left_alone": locked,
                 }
             )
+        archived = archive_first(project, mp, tl, "delete_gaps") if archive else None
         before = _starts(tl)
         ok = tl.DeleteGaps()
         after_gaps = _union_gaps(tl)
@@ -1477,16 +1515,16 @@ def cutmaster_delete_gaps(timeline: str = "") -> str:
             f"DeleteGaps returned {ok!r}; gaps still open: {after_gaps or 'none (call refused)'}"
         )
     shifted = sum(1 for uid, v in after.items() if uid in before and before[uid][2] != v[2])
-    return json.dumps(
-        {
-            "gaps_closed": before_gaps,
-            "frames_removed": sum(g["frames"] for g in before_gaps),
-            "items_shifted": shifted,
-            "locked_tracks_left_alone": locked,
-            "verified": True,
-        },
-        indent=2,
-    )
+    out = {
+        "gaps_closed": before_gaps,
+        "frames_removed": sum(g["frames"] for g in before_gaps),
+        "items_shifted": shifted,
+        "locked_tracks_left_alone": locked,
+        "verified": True,
+    }
+    if archived:
+        out["archive"] = archived
+    return json.dumps(out, indent=2)
 
 
 @mcp.tool

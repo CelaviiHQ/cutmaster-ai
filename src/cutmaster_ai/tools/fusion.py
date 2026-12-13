@@ -36,6 +36,7 @@ from ..errors import (
     TimelineNotFound,
     WriteNotApplied,
     _requires_method,
+    api_has,
     safe_resolve_call,
 )
 from ..readback import verify_by_readback
@@ -1502,6 +1503,85 @@ def _title_state(tool) -> dict:
     }
 
 
+SHARED_TEXT_NOTE = (
+    "This item is a nested-timeline placement (cutmaster_place_title_on_track): its title lives "
+    "in the inner timeline, so the text is shared by every placement of that media pool item."
+)
+
+
+def nested_title_comp(item):
+    """The first title comp inside the inner timeline of a nested-timeline placement.
+
+    A placement made through a nested timeline has no Fusion comp of its own
+    (``GetFusionCompCount()`` is 0); its media pool item is a Timeline and
+    ``MediaPoolItem.GetTimeline()`` (21.0.4+) returns that inner timeline.  A compound clip's
+    pool item gives None: its titles cannot be reached.
+    """
+    mp = item.GetMediaPoolItem()
+    inner = mp.GetTimeline() if mp is not None and api_has(mp, "GetTimeline") else None
+    if inner is None:
+        raise ResolveError(
+            f"Item '{item.GetName()}' has no Fusion comps of its own, and text cannot be edited "
+            "through a compound clip (a nested timeline placement is editable; a compound clip "
+            "hides its titles from scripting).",
+            code="TEXT_NOT_REACHABLE",
+            category="refused",
+        )
+    for inner_item in inner.GetItemListInTrack("video", 1) or []:
+        if int(inner_item.GetFusionCompCount() or 0) > 0:
+            comp = inner_item.GetFusionCompByIndex(1)
+            if comp is not None:
+                return comp
+    raise AddressNotFound(
+        f"The inner timeline of '{item.GetName()}' holds no title with a Fusion comp on V1."
+    )
+
+
+def title_target(
+    project,
+    track_type,
+    track_index,
+    item_index,
+    comp_index,
+    timeline_item_id,
+    timeline,
+    *,
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
+):
+    """``(comp, shared)`` for the title tools.
+
+    The item's own comp (a title placed by route A, or inserted on V1), else the inner
+    timeline's comp of a nested placement (``shared`` is then True: one text for every
+    placement of that pool item, L5-W-002).
+    """
+    if (scope or "item").strip().lower() == "item":
+        item = locate_item(
+            project,
+            track_type,
+            track_index,
+            item_index,
+            timeline_item_id=timeline_item_id,
+            timeline=timeline,
+        )
+        if int(item.GetFusionCompCount() or 0) <= 0:
+            return nested_title_comp(item), True
+    _, comp = comp_target(
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
+    )
+    return comp, False
+
+
 @mcp.tool
 @safe_resolve_call
 def cutmaster_set_title_text(
@@ -1523,7 +1603,9 @@ def cutmaster_set_title_text(
     ``TextPlus``) and writes ``StyledText`` (``\\n`` is a new line). ``SetProperty``
     cannot do this: Text+ rejects every key. Refused when the text is animated
     (Follower or keyed): it is not disconnected. Never under a lock; one undo
-    step. Built-in generators have no comp and cannot be set this way.
+    step. Built-in generators have no comp and cannot be set this way. A title placed by
+    ``cutmaster_place_title_on_track`` has no comp of its own: its text is written in the
+    inner timeline and is shared by every placement of that media pool item.
 
     Args:
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
@@ -1533,7 +1615,7 @@ def cutmaster_set_title_text(
         comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
-    _, comp = comp_target(
+    comp, shared = title_target(
         project,
         track_type,
         track_index,
@@ -1556,7 +1638,8 @@ def cutmaster_set_title_text(
         )
     with undo_group(comp, "CutMaster set title text"):
         result = write_input(tool, "StyledText", text)
-    return json.dumps(_ser({**result, "previous": state["text"]}), indent=2)
+    extra = {"shared": True, "note": SHARED_TEXT_NOTE} if shared else {}
+    return json.dumps(_ser({**result, "previous": state["text"], **extra}), indent=2)
 
 
 @mcp.tool
@@ -1575,6 +1658,9 @@ def cutmaster_get_title_text(
 ) -> str:
     """Read the text of a title or Text+ clip: ``{tool, text, animated, modifier}``.
 
+    A title placed by ``cutmaster_place_title_on_track`` is read from its inner timeline
+    (``shared: true``: one text for every placement of that pool item).
+
     Args:
         item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         tool_name: Text+ tool name; empty finds it.
@@ -1582,7 +1668,7 @@ def cutmaster_get_title_text(
         comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
-    _, comp = comp_target(
+    comp, shared = title_target(
         project,
         track_type,
         track_index,
@@ -1594,7 +1680,10 @@ def cutmaster_get_title_text(
         scope=scope,
         effect_index=effect_index,
     )
-    return json.dumps(_ser(_title_state(find_title_tool(comp, tool_name))), indent=2)
+    state = _title_state(find_title_tool(comp, tool_name))
+    if shared:
+        state = {**state, "shared": True, "note": SHARED_TEXT_NOTE}
+    return json.dumps(_ser(state), indent=2)
 
 
 # One entry per comp for which cutmaster_fusion_undo opened a group.

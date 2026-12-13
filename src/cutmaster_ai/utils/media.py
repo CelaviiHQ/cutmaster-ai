@@ -26,6 +26,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -397,6 +398,7 @@ def export_current_frame(
     roi: Sequence[float] | None = None,
     max_dimension: int = 0,
     quality: int | None = None,
+    route: str = "auto",
 ) -> dict:
     """Export one frame of the current timeline to an image file.
 
@@ -415,6 +417,8 @@ def export_current_frame(
         roi: ``(x, y, width, height)`` as fractions 0-1 of the frame.
         max_dimension: Longer edge in pixels; 0 keeps the size.
         quality: JPEG quality 1-100.
+        route: ``auto`` (route A, then B) or ``still`` (route B only; the second opinion when
+            an exported frame is suspected stale or missing a grade).
 
     Returns:
         ``path``, ``format``, ``route``, ``timecode``, ``timeline``, ``timeline_id``, ``frame`` (absolute, when
@@ -428,6 +432,8 @@ def export_current_frame(
     ext = _normalise_format(format)
     roi = _check_roi(roi)
     _check_limits(max_dimension, quality)
+    if route not in ("auto", "still"):
+        raise ValueError(f"route must be 'auto' or 'still'; got {route!r}")
 
     resolve, project, _ = _boilerplate()
     tl = project.GetCurrentTimeline()
@@ -437,7 +443,7 @@ def export_current_frame(
     staging = _make_staging_dir(output_dir)
     path = os.path.join(staging, f"frame.{ext}")
     try:
-        result = _export(resolve, project, tl, path, ext, frame, roi, max_dimension, quality)
+        result = _export(resolve, project, tl, path, ext, frame, roi, max_dimension, quality, route)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -445,13 +451,17 @@ def export_current_frame(
     return result
 
 
-def _export(resolve, project, tl, path, ext, frame, roi, max_dimension, quality) -> dict:
+def _export(
+    resolve, project, tl, path, ext, frame, roi, max_dimension, quality, route="auto"
+) -> dict:
     native_error: str | None = None
     result: dict | None = None
     absolute: int | None = frame
     timecode: str | None = None
 
-    if api_has(tl, "ExportFrame"):
+    if route == "still":
+        native_error = "route B (ExportCurrentFrameAsStill) was asked for"
+    elif api_has(tl, "ExportFrame"):
         timecode = _playhead_timecode(tl) if frame is None else None
         located = _frame_offset(tl, frame, timecode)
         if located is None:
@@ -1121,6 +1131,100 @@ def extract_file_frame(
         "height": h,
         "route": "ffmpeg_file",
     }
+
+
+# ---------------------------------------------------------------------------
+# Frame evidence (L7-W-002)
+# ---------------------------------------------------------------------------
+#
+# Structural readback cannot see render-level failures: an offline-placed title passes every
+# readback and renders nothing, and a CDL cannot be read back on builds before 21.2.  These
+# two functions look at exported frame files (no Resolve call, no numpy) so any lane's proof
+# step can ask "is the frame black?" and "did the frame change?".
+
+#: ffmpeg's ``psnr`` prints ``average:inf`` for two identical pictures.
+_PSNR_AVERAGE = re.compile(r"PSNR[^\n]*?average:(inf|[0-9.]+)")
+
+
+def _frame_file(path: str) -> str:
+    """``path`` as a real file ffmpeg may be given, or a clear error."""
+    option_err = proc.option_like_path_error(path)
+    if option_err:
+        raise ValueError(option_err)
+    real = os.path.realpath(os.path.expanduser(str(path)))
+    if not os.path.isfile(real):
+        raise FileNotFoundError(f"no such file: {path}")
+    return real
+
+
+def _ffmpeg_capture(args: list[str], what: str):
+    """Run ffmpeg and return the finished ``ProcResult``; a failure raises ``FrameExportError``."""
+    ffmpeg = proc.which_tool("ffmpeg")
+    if not ffmpeg:
+        raise FrameExportError(
+            f"ffmpeg is needed for the {what} and was not found; install it (brew install ffmpeg)."
+        )
+    res = proc.safe_run(proc.ffmpeg_cmd(*args, ffmpeg=ffmpeg), timeout=60)
+    if not res.ok:
+        raise FrameExportError(
+            f"ffmpeg could not make the {what}: {(res.stderr or res.error or '').strip()[-400:]}"
+        )
+    return res
+
+
+def frame_luma(path: str) -> dict:
+    """Luma of an image file on a 0-255 scale: ``{y_min, y_avg, y_max}``.
+
+    The picture is converted to full-range grey first, so a black frame reads 0 and a white
+    one 255 whatever the file's own range (ffmpeg's limited-range black is 16).  The first
+    frame of a video file is read.  A frame that renders nothing (an offline title over
+    black) has ``y_max`` of 0.
+    """
+    real = _frame_file(path)
+    res = _ffmpeg_capture(
+        [
+            "-v", "error", "-i", real, "-frames:v", "1",
+            "-vf", "scale=in_range=full:out_range=full,format=gray,signalstats,"
+            "metadata=mode=print:file=-",
+            "-f", "null", "-",
+        ],
+        "luma reading",
+    )  # fmt: skip
+    found: dict[str, float] = {}
+    for line in res.stdout.splitlines():
+        key, _, value = line.strip().partition("=")
+        if key.startswith("lavfi.signalstats.Y") and key[19:] in ("MIN", "AVG", "MAX"):
+            try:
+                found[key[19:]] = float(value)
+            except ValueError:
+                pass
+    if len(found) != 3:
+        raise FrameExportError(f"ffmpeg gave no luma statistics for {path}")
+    return {
+        "y_min": int(found["MIN"]),
+        "y_avg": round(found["AVG"], 3),
+        "y_max": int(found["MAX"]),
+    }
+
+
+def frame_diff(a: str, b: str) -> dict:
+    """How far two image files of the same size are apart: ``{psnr, identical}``.
+
+    ``identical`` is true only when every pixel matches (``psnr`` is then ``None``: the ratio
+    is infinite).  Otherwise ``psnr`` is the average PSNR in dB, so lower means more change
+    (a lossy re-encode of the same picture stays above about 40).  Files of different sizes
+    cannot be compared and raise ``FrameExportError``.
+    """
+    res = _ffmpeg_capture(
+        ["-i", _frame_file(a), "-i", _frame_file(b), "-lavfi", "psnr", "-f", "null", "-"],
+        "frame comparison",
+    )
+    match = _PSNR_AVERAGE.search(res.stderr)
+    if not match:
+        raise FrameExportError("ffmpeg gave no PSNR for the two frames")
+    if match.group(1) == "inf":
+        return {"psnr": None, "identical": True}
+    return {"psnr": round(float(match.group(1)), 3), "identical": False}
 
 
 def save_sheet(sheet: dict, legend: dict, output_dir: str = "") -> dict:

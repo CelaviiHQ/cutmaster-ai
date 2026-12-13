@@ -350,6 +350,9 @@ DEFAULTS: dict[str, str] = {
     "vision": "gemini-3.1-flash-lite",
     "color_assist": "gemini-3.1-flash-lite",
     "critique": "gemini-3.1-flash-lite",
+    # One call per contact sheet of cuts (``cutmaster_visual_continuity_check``).
+    # Override with CUTMASTER_CONTINUITY_MODEL.
+    "continuity": "gemini-3.1-flash-lite",
     # Image-output model for look references (L7-O-011): the API lists it as "Nano Banana 3".
     # Override with CUTMASTER_LOOK_REFERENCE_MODEL; ``models.list()`` is the source of truth.
     "look_reference": "gemini-nano-banana-3",

@@ -60,7 +60,7 @@ def test_quick_deliver_pins_everything_and_restores_the_users_state(world, proje
     out = _out(D.cutmaster_quick_deliver("h264", str(tmp_path), "cut", "1280x720"))
     assert out["state"] == "rendering" and out["job_id"] == "job-1"
     assert out["output_dir"] == str(tmp_path) and out["expected_file"] == str(tmp_path / "cut.mp4")
-    assert out["timeline"] == "T1" and out["next"] == "cutmaster_render_status"
+    assert out["timeline"] == "T1" and out["next"] == "cutmaster_wait_for_render"
     assert project.started == ["job-1"]
     entry = project.jobs[0]
     assert entry["RenderMode"] == "Single clip" and (

@@ -1,11 +1,20 @@
 {
-  "_comment": "Budget for tools/list per surface (L0-S-003 to S-006), set 2026-12-12 with about 3% headroom over the measured size: full 478 tools / 547,977 B, slim 475 / 300,555 B, search 35 / 15,779 B, core 32 / 14,592 B. `tools` and `bytes` at the top are the `full` surface (the registry as registered). Real Claude tokens differ from bytes/4; see research/16 and docs/tool-surface.md. Raise a number deliberately when a phase adds tools; the orchestrator regenerates at the gate.",
-  "phase": "3",
-  "tools": 490,
-  "bytes": 565000,
+  "_comment": "Budget for tools/list per surface, re-measured at the Phase 4 gate (2026-12-12) with about 3% headroom: full 511 tools / 612,644 B, slim 508 / 332,864 B, search 35 / 15,779 B, core 32 / 14,592 B. `tools` and `bytes` at the top are the `full` surface. Real Claude tokens differ from bytes/4; see research/16 and docs/tool-surface.md. Raise a number deliberately when a phase adds tools.",
+  "phase": "4",
+  "tools": 525,
+  "bytes": 631000,
   "surfaces": {
-    "slim": { "tools": 487, "bytes": 310000 },
-    "search": { "tools": 40, "bytes": 16500 },
-    "core": { "tools": 40, "bytes": 15500 }
+    "slim": {
+      "tools": 522,
+      "bytes": 343000
+    },
+    "search": {
+      "tools": 40,
+      "bytes": 16500
+    },
+    "core": {
+      "tools": 40,
+      "bytes": 15500
+    }
   }
 }

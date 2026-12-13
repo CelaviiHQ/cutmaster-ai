@@ -90,6 +90,9 @@ NOT_TIMELINE_SCOPED = {
     "cutmaster_assembly_from_bin",
     "cutmaster_conform_timeline",
     "cutmaster_relink_offline_clips",
+    # Phase 4: the build makes its own timeline; the checked import creates one
+    "cutmaster_build_timeline_from_plan",
+    "cutmaster_import_timeline_checked",
     # Phase 3: effects list is Resolve-wide; the pool-clip marker family addresses a pool clip;
     # the job status reads the project's last subtitle / scene-cut job
     "cutmaster_list_available_effects",
