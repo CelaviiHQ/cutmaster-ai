@@ -271,6 +271,8 @@ async def _transcribe_per_clip(
     stt_provider: str | None = None,
     *,
     audio_track: int | None = None,
+    stt_model: str | None = None,
+    stt_language: str | None = None,
 ) -> list[dict] | None:
     """v2-6: run STT per timeline audio item, stitch the results.
 
@@ -329,6 +331,9 @@ async def _transcribe_per_clip(
     from ..stt import DEFAULT_PROVIDER
 
     effective_provider = (stt_provider or DEFAULT_PROVIDER).lower()
+    # The model and language the provider will use, named: they are part of each clip's cache
+    # signature, so an env change (``CUTMASTER_DEEPGRAM_LANGUAGE``) must change the key.
+    model, language = _effective_stt(effective_provider, stt_model, stt_language)
     await emit(
         run,
         stage="stt",
@@ -342,6 +347,8 @@ async def _transcribe_per_clip(
             transcribe_per_clip(
                 specs,
                 provider=effective_provider,
+                model=model,
+                language=language,
             ),
             STT_TIMEOUT_S,
             f"per-clip STT ({effective_provider})",
@@ -372,6 +379,124 @@ async def _transcribe_per_clip(
         },
     )
     return stitched
+
+
+def _effective_stt(
+    provider: str, model: str | None, language: str | None
+) -> tuple[str | None, str | None]:
+    """``(model, language)`` the provider would use: the caller's choice, else its default."""
+    from ..stt import registry  # lazy
+
+    return (
+        model or registry.default_model(provider),
+        language or registry.default_language(provider),
+    )
+
+
+async def _transcribe_multitrack(
+    tl,
+    run,
+    emit,
+    tracks: list[int],
+    *,
+    per_clip: bool = False,
+    mix: bool = False,
+    stt_provider: str | None = None,
+    stt_model: str | None = None,
+    stt_language: str | None = None,
+) -> list[dict] | None:
+    """L8-E-038: transcribe several dialogue tracks and merge them by timeline time.
+
+    One call into ``stt.multitrack.transcribe_timeline_tracks`` (Resolve is read once at its
+    start, ffmpeg and speech-to-text hold no handle). Each word carries its ``track`` and the
+    speaker is the track's place in ``tracks`` (``S1`` for the first), not a diarization
+    guess; ``mix`` mixes the tracks down and transcribes once. Word times stay timeline times.
+    A track that had nothing to read is reported ``unverified``, never dropped silently.
+    """
+    from ..stt import DEFAULT_PROVIDER  # lazy
+    from ..stt.multitrack import transcribe_timeline_tracks
+
+    effective_provider = (stt_provider or DEFAULT_PROVIDER).lower()
+    model, language = _effective_stt(effective_provider, stt_model, stt_language)
+    names = ", ".join(f"A{t}" for t in tracks)
+    await emit(
+        run,
+        stage="audio_extract",
+        status="started",
+        message=f"Reading {len(tracks)} audio tracks ({names}) via ffmpeg",
+    )
+    await emit(
+        run,
+        stage="stt",
+        status="started",
+        message=f"Transcribing {len(tracks)} tracks ({effective_provider})",
+        data={"provider": effective_provider, "tracks": tracks},
+    )
+    try:
+        result = await with_timeout(
+            asyncio.to_thread(
+                transcribe_timeline_tracks,
+                tl,
+                tracks,
+                None,
+                mode="mix" if mix else "separate",
+                per_clip=per_clip,
+                provider=effective_provider,
+                model=model,
+                language=language,
+            ),
+            STT_TIMEOUT_S,
+            f"multi-track STT ({effective_provider})",
+        )
+    except Exception as exc:
+        await emit(run, stage="audio_extract", status="failed", message=f"track read failed: {exc}")
+        await emit(run, stage="stt", status="failed", message=f"multi-track STT failed: {exc}")
+        return None
+
+    words = result["words"]
+    left_out = {int(t): why for t, why in (result.get("left_out") or {}).items()}
+    stats = result.get("stats") or {}
+    run["transcript"] = words
+    run["multitrack"] = {
+        "mode": result["mode"],
+        "per_clip": result["per_clip"],
+        "tracks": [
+            {k: row.get(k) for k in ("track", "name", "speaker_id", "words")}
+            for row in result["tracks"]
+        ],
+        "left_out": {str(t): why for t, why in left_out.items()},
+        "cross_track_duplicates": stats.get("cross_track_duplicates", 0),
+    }
+    cuts.add_unverified(
+        run,
+        [
+            cuts.Unverified(what=f"audio track A{t}", why=f"not transcribed: {why}")
+            for t, why in left_out.items()
+        ],
+    )
+    state.save(run)
+    await emit(
+        run,
+        stage="audio_extract",
+        status="complete",
+        message=f"Read {len(result['tracks'])} track(s)"
+        + (f"; {len(left_out)} left out (see unverified)" if left_out else ""),
+        data={"tracks": tracks, "left_out": run["multitrack"]["left_out"]},
+    )
+    await emit(
+        run,
+        stage="stt",
+        status="complete",
+        message=f"Transcribed {len(words)} words across {len(result['tracks'])} track(s) "
+        f"via {effective_provider}",
+        data={
+            "word_count": len(words),
+            "provider": effective_provider,
+            "tracks": tracks,
+            "cross_track_duplicates": run["multitrack"]["cross_track_duplicates"],
+        },
+    )
+    return words
 
 
 async def _reconcile_speakers(
@@ -515,6 +640,8 @@ async def _transcribe(
     run,
     emit,
     stt_provider: str | None = None,
+    stt_model: str | None = None,
+    stt_language: str | None = None,
 ) -> list[dict] | None:
     from ..stt import DEFAULT_PROVIDER, transcribe_audio  # lazy
 
@@ -532,8 +659,10 @@ async def _transcribe(
             asyncio.to_thread(
                 transcribe_audio,
                 wav_path,
-                None,
+                stt_model,
                 effective_provider,
+                # only when the caller chose one: the provider's own default applies otherwise
+                **({"language": stt_language} if stt_language else {}),
             ),
             STT_TIMEOUT_S,
             f"STT ({effective_provider})",
@@ -906,6 +1035,10 @@ async def run_analyze(
     layer_audio_enabled: bool = False,
     video_track: int | None = None,
     audio_track: int | None = None,
+    audio_tracks: list[int] | None = None,
+    mix_tracks: bool = False,
+    stt_model: str | None = None,
+    stt_language: str | None = None,
 ) -> None:
     """Top-level analyze orchestrator.
 
@@ -918,7 +1051,14 @@ async def run_analyze(
     ``_boilerplate()`` + ``_find_timeline_by_name`` + ``_record_source_identity`` (the
     timeline's id and fingerprint) + ``_record_estimate`` (its item counts) + ``pick_video_track`` / ``pick_audio_tracks``; ``_read_vfr_sources``; the item listing inside
     ``extract_timeline_audio`` (``read_audio_sources``); and
-    ``shot_tagger.build_video_item_specs``.
+    ``shot_tagger.build_video_item_specs``; with ``audio_tracks`` the track and item reads at
+    the start of ``stt.multitrack.transcribe_timeline_tracks`` (``read_audio_tracks``,
+    ``build_clip_audio_specs``, ``_track_name``).
+
+    ``audio_tracks`` (two or more 1-based audio tracks, L8-E-038): each is transcribed on its
+    own and the words are merged by timeline time with a ``track`` label and the track's speaker
+    id (``mix_tracks`` mixes them down and transcribes once). One entry is the same as
+    ``audio_track``. ``stt_model`` / ``stt_language`` override the provider's defaults.
     """
     run = state.load(run_id)
     if run is None:
@@ -978,8 +1118,12 @@ async def run_analyze(
             await state.emit(run, stage="done", status="failed", message="halted")
             return
 
+        tracks = list(dict.fromkeys(int(t) for t in audio_tracks or []))
+        multitrack = len(tracks) >= 2
+        if len(tracks) == 1 and not audio_track:
+            audio_track = tracks[0]
         try:
-            picked_audio = audio_track or pick_audio_tracks(tl)[0]
+            picked_audio = tracks[0] if multitrack else audio_track or pick_audio_tracks(tl)[0]
         except NoDialogueTrackError as exc:
             await state.emit(
                 run,
@@ -998,6 +1142,8 @@ async def run_analyze(
 
         run["video_track"] = int(picked_video)
         run["audio_track"] = int(picked_audio)
+        if multitrack:
+            run["audio_tracks"] = tracks
         _record_estimate(
             run,
             tl,
@@ -1005,9 +1151,15 @@ async def run_analyze(
                 "layer_c_enabled": layer_c_enabled,
                 "layer_audio_enabled": layer_audio_enabled,
                 "stt_provider": stt_provider,
+                "stt_model": stt_model,
                 "per_clip_stt": per_clip_stt,
             },
         )
+        if multitrack and isinstance(run.get("estimate"), dict):
+            run["estimate"].setdefault("assumptions", []).append(
+                f"stt: priced for one audio track; {len(tracks)} tracks are transcribed, "
+                f"so about {len(tracks)}x that audio is billed"
+            )
         state.save(run)
         log.info(
             "run_analyze: using V%d + A%d for run %s",
@@ -1047,7 +1199,31 @@ async def run_analyze(
                 shot_tag_task.cancel()
             await state.emit(run, stage="done", status="failed", message=msg)
 
-        if per_clip_stt:
+        if multitrack:
+            # L8-E-038: one transcript from several dialogue tracks. The speaker is the track
+            # (the mic), so the speaker-count reconciliation does not apply.
+            words = await _transcribe_multitrack(
+                tl,
+                run,
+                state.emit,
+                tracks,
+                per_clip=per_clip_stt,
+                mix=mix_tracks,
+                stt_provider=stt_provider,
+                stt_model=stt_model,
+                stt_language=stt_language,
+            )
+            if words is None:
+                await _abort_chain("multitrack_stt_failed", "halted on multi-track STT")
+                return
+            if expected_speakers:
+                run["speaker_reconciliation"] = {
+                    "expected_speakers": expected_speakers,
+                    "strategy": "by_track",
+                    "reasoning": "multi-track transcript: each track is one speaker (S1, S2, ...)",
+                }
+                state.save(run)
+        elif per_clip_stt:
             # v2-6: skip the global concat, run STT per timeline item, and
             # attach clip_index + clip_metadata to every word.
             words = await _transcribe_per_clip(
@@ -1056,6 +1232,8 @@ async def run_analyze(
                 state.emit,
                 stt_provider=stt_provider,
                 audio_track=picked_audio,
+                stt_model=stt_model,
+                stt_language=stt_language,
             )
             if words is None:
                 await _abort_chain("per_clip_stt_failed", "halted on per-clip STT")
@@ -1086,6 +1264,8 @@ async def run_analyze(
                 run,
                 state.emit,
                 stt_provider=stt_provider,
+                stt_model=stt_model,
+                stt_language=stt_language,
             )
             if words is None:
                 await _abort_chain("stt_failed", "halted on STT")
@@ -1122,7 +1302,21 @@ async def run_analyze(
                 tagged_all, stats = collected
                 scrubbed = await _shot_tag_attach(tagged_all, stats, scrubbed, run, state.emit)
 
-        if layer_audio_enabled:
+        if layer_audio_enabled and multitrack:
+            # The silence gate and the cue envelope are measured on one track's audio; words
+            # spoken on another track would read as silence. Say so instead of guessing.
+            cuts.add_unverified(
+                run,
+                [
+                    cuts.Unverified(
+                        what="audio cues",
+                        why="not computed for a multi-track transcript (the gate is measured "
+                        "on one track)",
+                    )
+                ],
+            )
+            state.save(run)
+        elif layer_audio_enabled:
             state.raise_if_cancelled(run_id)
             await _audio_cues_stage(tl, scrubbed, run, state.emit, audio_track=picked_audio)
 

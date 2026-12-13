@@ -193,6 +193,27 @@ class AnalyzeRequest(BaseModel):
             "dialogue-labelled tracks, else lowest non-music non-empty)."
         ),
     )
+    audio_tracks: list[int] | None = Field(
+        default=None,
+        description=(
+            "L8-E-038: two or more 1-based audio tracks to transcribe (host on A1, guest on A2). "
+            "Each is transcribed on its own and the words are merged by timeline time, labelled "
+            "with the track and a speaker id per track. One entry is the same as "
+            "``audio_track``. Audio cues are not computed for a multi-track transcript."
+        ),
+    )
+    mix_tracks: bool = Field(
+        default=False,
+        description="With ``audio_tracks``: mix them down and transcribe once instead.",
+    )
+    stt_model: str | None = Field(
+        default=None, description="Override the speech-to-text provider's default model."
+    )
+    stt_language: str | None = Field(
+        default=None,
+        description="Language code for providers that take one (Deepgram); default is the "
+        "provider's own (CUTMASTER_DEEPGRAM_LANGUAGE).",
+    )
     # v4 Phase 4.4: panel resolves master + matrix + overrides client-side
     # and sends the final booleans here. ``sensory_master_enabled`` is
     # round-tripped for parity with UserSettings but isn't consulted by

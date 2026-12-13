@@ -49,6 +49,9 @@ class ProviderSpec:
     unavailable_reason: Callable[[], str] | None = None
     #: ``() -> str | None``: the model used when the caller passes none (for the usage record).
     default_model: Callable[[], str | None] | None = None
+    #: ``() -> str | None``: the language used when the caller passes none (``None``: the engine
+    #: takes no language). Named so a cache can be keyed on it.
+    default_language: Callable[[], str | None] | None = None
 
 
 _registry: dict[str, ProviderSpec] = {}
@@ -130,6 +133,17 @@ def default_model(name: str) -> str | None:
         return None
 
 
+def default_language(name: str) -> str | None:
+    """The language ``name`` uses when none is given, or None (unknown, or it takes none)."""
+    spec = _registry.get((name or "").lower())
+    if spec is None or spec.default_language is None:
+        return None
+    try:
+        return spec.default_language()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Built-ins: Gemini and Deepgram. Every call goes through the provider module's attribute so a
 # patched ``deepgram.transcribe`` or ``gemini.is_configured`` is honoured.
@@ -190,6 +204,10 @@ def _deepgram_default_model() -> str | None:
     return getattr(_mod("deepgram"), "DEFAULT_MODEL", None)
 
 
+def _deepgram_default_language() -> str | None:
+    return getattr(_mod("deepgram"), "DEFAULT_LANGUAGE", None)
+
+
 def _register_builtins() -> None:
     register(
         ProviderSpec(
@@ -212,6 +230,7 @@ def _register_builtins() -> None:
             install_hint="Set DEEPGRAM_API_KEY; no SDK is needed.",
             unavailable_reason=_deepgram_reason,
             default_model=_deepgram_default_model,
+            default_language=_deepgram_default_language,
         ),
         replace=True,
     )

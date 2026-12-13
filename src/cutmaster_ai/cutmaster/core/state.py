@@ -419,6 +419,12 @@ _CLONE_FIELDS = (
     "scrubbed",
     "story_analysis",
     "speaker_reconciliation",
+    # Which timeline the transcript was made from, and what it looked like (L8-E-005). The
+    # clone's words are that timeline's, so a clone of a run whose source has since been
+    # re-cut is stale too (/build-plan flags it, /execute refuses unless acknowledged); only a
+    # fresh analyze records a new fingerprint.
+    "source_timeline_id",
+    "source_fingerprint",
     # Persisted Configure choices (mirrored up from plan.user_settings on
     # /build-plan) so a clone lands with the editor's last settings intact.
     "user_settings",

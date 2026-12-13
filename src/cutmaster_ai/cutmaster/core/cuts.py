@@ -253,7 +253,9 @@ def snap_run_plan(
 ) -> list[dict]:
     """Score every boundary of a plan against the run's audio evidence (L8-E-012).
 
-    Reads ``run["scrubbed"]`` (words), ``run["audio_gate"]``, ``run["silences"]`` and
+    Reads the words (``run["transcript"]``, the raw transcript with the fillers still in, so a
+    snap cannot run into a word the scrubber took out of the cut; ``run["scrubbed"]`` when there
+    is none), ``run["audio_gate"]``, ``run["silences"]`` and
     ``run["envelope"]`` (written by the audio-cues stage), calls
     ``analysis.cut_snap.snap_plan_boundaries`` and stores its records (stage ``cut_snap``) and
     ``unverified`` items on the run. Returns ``offsets`` for
@@ -271,7 +273,7 @@ def snap_run_plan(
             gate = None
     result = snap_plan_boundaries(
         list(segments),
-        run.get("scrubbed") or [],
+        run.get("transcript") or run.get("scrubbed") or [],
         fps=fps,
         silences=[tuple(s) for s in run.get("silences") or []] or None,
         envelope=[tuple(e) for e in run.get("envelope") or []] or None,

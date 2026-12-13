@@ -95,9 +95,9 @@ def open_source_timeline(run: dict) -> tuple[Any, Any]:
     """``(project, timeline)`` for the run's source timeline.  Call it under the gate.
 
     Prefers the timeline id L8 records at analyze (``source_timeline_id``) and falls back to the
-    name.  A source fingerprint check, when L8's
-    ``check_source_fingerprint`` exists, is stored on ``run["_source_check"]`` (in memory only)
-    for the plan's ``source_unchanged`` flag.  Raises ``HTTPException`` 503 when Resolve cannot be
+    name.  The executor's ``check_source_fingerprint`` (warn-only here, the block is at
+    ``/execute``) is stored on ``run["_source_check"]`` (in memory only) for the plan's
+    ``source_unchanged`` flag.  Raises ``HTTPException`` 503 when Resolve cannot be
     reached and 400 when the timeline is gone.
     """
     from ....cutmaster.core import execute as execute_mod
@@ -116,9 +116,7 @@ def open_source_timeline(run: dict) -> tuple[Any, Any]:
     try:
         if timeline_id:
             # L8-E-005: the id wins, the name is the fallback, two same-name timelines raise.
-            from ....cutmaster.resolve_ops.timeline_fingerprint import find_timeline
-
-            tl = find_timeline(project, timeline_id, run["timeline_name"])
+            tl = pipeline._find_timeline(project, timeline_id, run["timeline_name"])
         else:
             tl = pipeline._find_timeline_by_name(project, run["timeline_name"])
     except (ResolveBusy, ResolveHung):
@@ -131,10 +129,9 @@ def open_source_timeline(run: dict) -> tuple[Any, Any]:
             detail=f"timeline '{run['timeline_name']}' not found (was it renamed?)",
         )
 
-    check = getattr(execute_mod, "check_source_fingerprint", None)
-    if callable(check) and run.get("source_fingerprint"):
+    if run.get("source_fingerprint"):
         try:
-            warning = check(run, project, strict=False)
+            warning = execute_mod.check_source_fingerprint(run, project, strict=False)
             run["_source_check"] = {
                 "unchanged": not warning,
                 "warning": str(warning) if warning else None,

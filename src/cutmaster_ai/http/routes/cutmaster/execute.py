@@ -7,13 +7,18 @@ import time
 
 from fastapi import APIRouter, HTTPException
 
-from ....cutmaster.core import execute as execute_mod
 from ....cutmaster.core import state
-from ....cutmaster.core.execute import ExecuteCancelled, ExecuteError, execute_plan
+from ....cutmaster.core.execute import (
+    ExecuteCancelled,
+    ExecuteError,
+    PlanChangedSinceReview,
+    SourceTimelineChanged,
+    execute_plan,
+    plan_fingerprint,
+)
 from ....errors import ResolveBusy, ResolveHung
 from ....logging_setup import with_run_id
-from ._gate import READ_TIMEOUT_S, gated_thread
-from ._helpers import plan_fingerprint
+from ._gate import gated_thread
 from ._models import (
     ClearShotMetadataRequest,
     DeleteAllCutsRequest,
@@ -26,45 +31,6 @@ from ._models import (
 log = logging.getLogger("cutmaster-ai.http.cutmaster")
 
 router = APIRouter()
-
-
-def _is_named(exc: BaseException, name: str) -> bool:
-    """True when ``exc`` or a base class is called ``name``.
-
-    L8 defines ``SourceTimelineChanged`` and ``PlanChangedSinceReview`` in ``core/execute.py``;
-    matching by name keeps this route working before and after they land.
-    """
-    return any(c.__name__ == name for c in type(exc).__mro__)
-
-
-async def _refuse_if_source_changed(run: dict) -> None:
-    """409 ``SOURCE_TIMELINE_CHANGED`` when the source timeline no longer matches analysis.
-
-    Uses L8's ``check_source_fingerprint(run, project, strict=True)`` when it exists and the
-    run recorded a fingerprint at analyze (older runs have none and are not checked).
-    """
-    check = getattr(execute_mod, "check_source_fingerprint", None)
-    if not callable(check) or not run.get("source_fingerprint"):
-        return
-
-    def _do() -> None:
-        from ....resolve import _boilerplate  # lazy
-
-        _, project, _ = _boilerplate()
-        check(run, project, strict=True)
-
-    try:
-        await gated_thread("panel:execute-check", _do, gate_timeout=READ_TIMEOUT_S)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        if _is_named(exc, "SourceTimelineChanged"):
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "SOURCE_TIMELINE_CHANGED", "message": str(exc)},
-            ) from exc
-        # Advisory: execute_plan makes its own checks and reports its own failure.
-        log.warning("source fingerprint check failed for run %s: %s", run.get("run_id"), exc)
 
 
 @router.post("/execute")
@@ -101,11 +67,6 @@ async def _execute_impl(body: ExecuteRequest) -> dict:
                     "plan_fingerprint": current,
                 },
             )
-
-    # Stale source timeline (L9-E-002): the Director's word-to-frame mapping points at the
-    # timeline as analyzed; "Build anyway" resends with acknowledge_stale.
-    if not body.acknowledge_stale:
-        await _refuse_if_source_changed(run)
 
     # Clip Hunter: swap resolved_segments to the selected candidate before
     # execute runs. execute_plan reads run["plan"]["resolved_segments"] as
@@ -183,6 +144,14 @@ async def _execute_impl(body: ExecuteRequest) -> dict:
             name_suffix,
             custom_name,
             _cancel_check,
+            # Stale source timeline (L9-E-002): the Director's word-to-frame mapping points at the
+            # timeline as analyzed. The executor compares the fingerprint inside the same hold
+            # that builds, before anything changes; "Build anyway" resends with acknowledge_stale.
+            # ``approved_plan_fingerprint`` is not passed: the check above compares the editor's
+            # value with the one /build-plan stamped, and a re-grade (/critique) adds to the plan
+            # without re-stamping, so the executor's recomputed hash would refuse a plan nobody
+            # changed.
+            strict_source=not body.acknowledge_stale,
             exclusive=True,
         )
     except ExecuteCancelled as exc:
@@ -212,12 +181,12 @@ async def _execute_impl(body: ExecuteRequest) -> dict:
     except ExecuteError as exc:
         # Clear the in-progress marker so the run can be retried.
         await state.update(body.run_id, lambda d: d.pop("execute", None))
-        if _is_named(exc, "SourceTimelineChanged"):
+        if isinstance(exc, SourceTimelineChanged):
             raise HTTPException(
                 status_code=409,
                 detail={"code": "SOURCE_TIMELINE_CHANGED", "message": str(exc)},
             )
-        if _is_named(exc, "PlanChangedSinceReview"):
+        if isinstance(exc, PlanChangedSinceReview):
             raise HTTPException(
                 status_code=409,
                 detail={"code": "PLAN_CHANGED", "message": str(exc)},

@@ -26,8 +26,8 @@ from ....cutmaster.analysis.tightener import (
     plan_tighten,
     tightener_stats,
 )
+from ....cutmaster.core import cuts, pipeline, state
 from ....cutmaster.core import director as director_mod
-from ....cutmaster.core import pipeline, state
 from ....cutmaster.core.director import (
     CutSegment,
     DirectorPlan,
@@ -63,6 +63,7 @@ from ....cutmaster.data.presets import (
     preset_mode_compatible,
     preset_mode_incompatibility_reason,
 )
+from ....cutmaster.media.frame_math import _timeline_fps
 from ....cutmaster.resolve_ops.assembled import (
     build_take_entries,
     read_items_on_track,
@@ -81,7 +82,6 @@ from ._helpers import (
     _dump_director_prompt,
     _require_scrubbed,
     attach_review_data,
-    store_stage_evidence,
 )
 from ._models import BuildPlanRequest
 from ._sensory_gates import (
@@ -1159,6 +1159,23 @@ def _emit_rework_completed(
     )
 
 
+#: What a build writes on the run record besides the plan (``core/cuts.py``); stage names are
+#: the ``evidence["stage"]`` each build stage tags its records with.
+RUN_EVIDENCE_KEYS = ("cut_records", "unverified", "skipped")
+BUILD_STAGES = ("director", "tighten", "cut_snap")
+
+
+def _director_settings(settings: dict, run: dict) -> dict:
+    """``settings`` plus the take fluency evidence analyze computed from the raw transcript.
+
+    Only the Director sees it (``director._take_groups_block`` reads ``take_evidence``); the plan's
+    own ``user_settings`` stay as the editor sent them, and the evidence rides on the plan under
+    ``take_evidence`` for the Review screen.
+    """
+    evidence = run.get("take_evidence")
+    return {**settings, "take_evidence": evidence} if evidence else settings
+
+
 async def _persist_plan(run_id: str, plan: dict, run: dict | None = None) -> None:
     """Atomically write ``run['plan']`` and mirror user_settings up one level.
 
@@ -1176,6 +1193,11 @@ async def _persist_plan(run_id: str, plan: dict, run: dict | None = None) -> Non
         settings = plan.get("user_settings")
         if settings is not None:
             d["user_settings"] = settings
+        # The build's own records (director picks, boundary snaps, tightener pauses) live on the
+        # run too: ``core/report.py`` and ``GET /plan-report`` read the run, not the plan.
+        for key in RUN_EVIDENCE_KEYS:
+            if run is not None and key in run:
+                d[key] = run[key]
 
     await state.update(run_id, _apply)
 
@@ -1283,6 +1305,10 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         body.preset,
         body.run_id,
     )
+    # A rebuild replaces what the last build's stages said about its plan (a switch from one
+    # preset to another must not carry the old plan's director picks into the new one).
+    for stage in BUILD_STAGES:
+        cuts.set_stage_records(run, stage, [])
     # Emit started AFTER validation guards so a 400 from an incompatible
     # preset+mode combo (common when the editor presses browser-back and
     # rebuilds with stale settings) doesn't leave a stuck `started` event
@@ -1732,9 +1758,9 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         # plan to the Review screen.  Tightness and the dead-air threshold come from tight_params.
         tightened = plan_tighten(takes, params=tight_params)
         segments = tightened.segments
-        store_stage_evidence(
-            run, "tighten", tightened.cut_records, tightened.unverified, tightened.skipped
-        )
+        cuts.set_stage_records(run, "tighten", cuts.records_from_dicts(tightened.cut_records))
+        cuts.add_unverified(run, [cuts.Unverified(**u) for u in tightened.unverified])
+        cuts.add_skipped(run, [cuts.Skipped(**s) for s in tightened.skipped])
         if not segments:
             raise HTTPException(
                 status_code=400,
@@ -2120,9 +2146,10 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         chapters = (cached_analysis.get("analysis") or {}).get("chapters") or []
         if chapters:
             settings_dict = {**settings_dict, "chapters": chapters}
+        director_settings = _director_settings(settings_dict, run)
         _dump_director_prompt(
             body.run_id,
-            director_mod._prompt(preset, scrubbed, settings_dict),
+            director_mod._prompt(preset, scrubbed, director_settings),
         )
 
         # Resolve tl up front so the Marker + segment resolver can consume
@@ -2134,7 +2161,7 @@ async def build_plan(body: BuildPlanRequest) -> dict:
             plan, boundary_result = await _director_or_validated(
                 mode=mode,
                 cut_intent=_cut_intent_for(body, resolved_axes),
-                settings=settings_dict,
+                settings=director_settings,
                 base_call=lambda settings: with_timeout(
                     asyncio.to_thread(
                         build_cut_plan, scrubbed, preset, settings, resolved=resolved_axes
@@ -2163,7 +2190,7 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         # use the catch-all single-pass critic at the bottom of this
         # handler — wired in a follow-up bite.
         async def _rebuild_raw_dump(feedback: dict, *, iteration_index: int):
-            eff = {**settings_dict, "_critic_feedback": feedback}
+            eff = {**director_settings, "_critic_feedback": feedback}
             # Dump the augmented prompt so editors can review what the
             # model was told to fix on this iteration. Lands at
             # ``<run_id>.director_prompt.<N>.txt`` next to the first-pass
@@ -2211,6 +2238,7 @@ async def build_plan(body: BuildPlanRequest) -> dict:
     # as "Director (N attempts, M issues)" so the editor can see when the
     # validator loop went all the way to best-effort instead of converging.
     director_telemetry = _attempt_telemetry(plan)
+    cuts.set_stage_records(run, "director", cuts.records_from_director(plan.selected_clips))
     await state.emit(
         run,
         stage="build_director",
@@ -2267,6 +2295,21 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         status="started",
         message="Mapping segments to Resolve source frames",
     )
+    # Cut points: each boundary is scored against the run's audio evidence and moved, at most
+    # inside the gap it sits in, by ``resolve_segments`` (L8-E-012). The Director's own
+    # ``selected_clips`` stay verbatim word edges; the offsets and their reasons ride in
+    # ``cut_records`` (stage ``cut_snap``) and ``unverified``.
+    try:
+        tl_fps = await gated_thread("panel:build-plan", _timeline_fps, tl)
+        snap_offsets = cuts.snap_run_plan(run, plan.selected_clips, tl_fps)
+    except (HTTPException, asyncio.CancelledError):
+        raise
+    except Exception as exc:  # aim, never decide: a failed snap leaves the verbatim cut
+        log.warning("cut snap failed for run %s: %s", body.run_id, exc)
+        cuts.add_unverified(
+            run, [cuts.Unverified(what="cut_snap", why=f"could not score cut points: {exc}")]
+        )
+        snap_offsets = None
     try:
         resolved = await gated_thread(
             "panel:build-plan",
@@ -2274,6 +2317,7 @@ async def build_plan(body: BuildPlanRequest) -> dict:
             tl,
             plan.selected_clips,
             video_track=video_track_idx,
+            offsets=snap_offsets,
         )
     except ValueError as exc:
         await state.emit(

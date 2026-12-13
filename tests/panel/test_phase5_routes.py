@@ -21,13 +21,19 @@ pytest.importorskip("httpx")
 
 from _panel_client import make_client  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from tests.cutmaster.test_execute_accounting import _analysed, world  # noqa: E402, F401
 
 from cutmaster_ai import resolve_gate  # noqa: E402
 from cutmaster_ai.cutmaster.analysis.marker_agent import MarkerPlan  # noqa: E402
+from cutmaster_ai.cutmaster.core import cuts as cuts_mod  # noqa: E402
 from cutmaster_ai.cutmaster.core import execute as execute_mod  # noqa: E402
 from cutmaster_ai.cutmaster.core import state  # noqa: E402
 from cutmaster_ai.cutmaster.core.director import CutSegment, DirectorPlan  # noqa: E402
-from cutmaster_ai.cutmaster.core.execute import ExecuteError  # noqa: E402
+from cutmaster_ai.cutmaster.core.execute import (  # noqa: E402
+    ExecuteError,
+    PlanChangedSinceReview,
+    SourceTimelineChanged,
+)
 from cutmaster_ai.http.routes import cutmaster as routes  # noqa: E402
 from cutmaster_ai.http.routes.cutmaster._helpers import plan_fingerprint  # noqa: E402
 
@@ -148,41 +154,57 @@ def test_execute_without_accounting_leaves_history_entry_unchanged(client, monke
 # ---------------------------------------------------------------------------
 
 
-class SourceTimelineChanged(ExecuteError):  # the name L8 gives its class; matched by name
-    pass
-
-
-def test_execute_blocks_on_changed_source_then_builds_when_acknowledged(client, monkeypatch):
+def test_execute_hands_the_stale_source_policy_to_the_executor(client, monkeypatch):
+    """/execute no longer pre-checks in a separate hold: the executor compares the fingerprint in
+    the hold that builds, strictly unless the editor chose "Build anyway"."""
     run = _with_plan(_make_run(source_fingerprint="abc123"))
-    calls = {"check": 0, "execute": 0}
+    seen: list[dict] = []
 
-    def check(_run, _project, strict=False):
-        calls["check"] += 1
-        assert strict is True
-        raise SourceTimelineChanged("source timeline changed since analysis")
-
-    def fake_execute(*_a, **_k):
-        calls["execute"] += 1
+    def fake_execute(*_a, **kw):
+        seen.append(kw)
+        if kw.get("strict_source"):
+            raise SourceTimelineChanged("source timeline changed since analysis")
         return _fake_result()
 
-    import cutmaster_ai.resolve as resolve_mod
-
-    monkeypatch.setattr(
-        resolve_mod, "_boilerplate", lambda: (MagicMock(), MagicMock(), MagicMock())
-    )
-    monkeypatch.setattr(execute_mod, "check_source_fingerprint", check, raising=False)
     monkeypatch.setattr(routes.execute, "execute_plan", fake_execute)
 
     r = client.post("/cutmaster/execute", json={"run_id": run["run_id"]})
     assert r.status_code == 409
-    detail = r.json()["detail"]
-    assert detail["code"] == "SOURCE_TIMELINE_CHANGED"
-    assert calls == {"check": 1, "execute": 0}
+    assert r.json()["detail"]["code"] == "SOURCE_TIMELINE_CHANGED"
     assert "execute" not in state.load(run["run_id"])  # no stuck "running" marker
 
     r = client.post("/cutmaster/execute", json={"run_id": run["run_id"], "acknowledge_stale": True})
     assert r.status_code == 200, r.text
-    assert calls == {"check": 1, "execute": 1}
+    assert [kw["strict_source"] for kw in seen] == [True, False]
+    # The panel's own hash check is the one against /build-plan's stamp: the executor is not
+    # asked to re-hash a plan a re-grade has added to since.
+    assert all("approved_plan_fingerprint" not in kw for kw in seen)
+
+
+def test_the_real_executor_refuses_a_re_cut_source_before_building(client, world):  # noqa: F811
+    """The 409 comes from ``execute_plan`` itself against a fake project, not from a stub."""
+    project, pool, src, _ = world
+    analysed = _analysed(src)
+    run = state.new_run("Src", preset="vlog")
+    run.update(
+        status="done",
+        plan=analysed["plan"],
+        source_timeline_id=analysed["source_timeline_id"],
+        source_fingerprint=analysed["source_fingerprint"],
+    )
+    state.save(run)
+    src.tracks["video"][0][0]._end = 86440  # the editor trimmed a clip after analyze
+
+    r = client.post("/cutmaster/execute", json={"run_id": run["run_id"]})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "SOURCE_TIMELINE_CHANGED"
+    assert pool.created == [] and pool.appends == []  # refused before anything changed
+    assert "execute" not in state.load(run["run_id"])
+
+    r = client.post("/cutmaster/execute", json={"run_id": run["run_id"], "acknowledge_stale": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["accounting"]["source_check"] == "changed"
+    assert pool.created  # built, with the warning on the accounting
 
 
 def test_execute_maps_executor_refusal_to_409(client, monkeypatch):
@@ -197,6 +219,13 @@ def test_execute_maps_executor_refusal_to_409(client, monkeypatch):
     assert r.json()["detail"]["code"] == "SOURCE_TIMELINE_CHANGED"
     assert "execute" not in state.load(run["run_id"])
 
+    def changed(*_a, **_k):
+        raise PlanChangedSinceReview("the plan changed since it was reviewed")
+
+    monkeypatch.setattr(routes.execute, "execute_plan", changed)
+    r = client.post("/cutmaster/execute", json={"run_id": run["run_id"]})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "PLAN_CHANGED"
+
 
 def test_execute_unrelated_executor_error_is_still_400(client, monkeypatch):
     run = _with_plan(_make_run())
@@ -210,14 +239,14 @@ def test_execute_unrelated_executor_error_is_still_400(client, monkeypatch):
     assert "not found" in r.text
 
 
-def test_run_without_fingerprint_is_not_checked(client, monkeypatch):
-    run = _with_plan(_make_run())  # analysed before L8 recorded a fingerprint
-
-    def forbidden(*_a, **_k):
-        raise AssertionError("no fingerprint recorded: nothing to compare")
-
-    monkeypatch.setattr(execute_mod, "check_source_fingerprint", forbidden, raising=False)
-    monkeypatch.setattr(routes.execute, "execute_plan", lambda *_a, **_k: _fake_result())
+def test_run_without_fingerprint_is_not_checked(client, world):  # noqa: F811
+    """A run analysed before fingerprints has nothing to compare: the real executor builds."""
+    project, pool, src, _ = world
+    analysed = _analysed(src)
+    run = state.new_run("Src", preset="vlog")
+    run.update(status="done", plan=analysed["plan"])  # no source_fingerprint, no id
+    state.save(run)
+    src.tracks["video"][0][0]._end = 86440
     assert client.post("/cutmaster/execute", json={"run_id": run["run_id"]}).status_code == 200
 
 
@@ -345,22 +374,144 @@ def test_build_plan_carries_l8_evidence_and_source_check(client, monkeypatch):
         "/cutmaster/build-plan",
         json={"run_id": run["run_id"], "preset": "vlog", "user_settings": {}},
     ).json()
-    for key, value in evidence.items():
-        assert plan[key] == value
+    # What analyze wrote rides on the plan; the build adds its own director records after it.
+    assert plan["cut_records"][: len(evidence["cut_records"])] == evidence["cut_records"]
+    assert {c["evidence"].get("stage") for c in plan["cut_records"][1:]} <= {"director", "cut_snap"}
+    assert plan["unverified"][0] == evidence["unverified"][0]
+    for key in ("skipped", "take_evidence"):
+        assert plan[key] == evidence[key]
     assert plan["source_unchanged"] is False
     assert plan["source_warning"] == "source timeline changed"
-    assert state.load(run["run_id"])["plan"]["cut_records"] == evidence["cut_records"]
+    assert state.load(run["run_id"])["plan"]["cut_records"] == plan["cut_records"]
 
 
-def test_build_plan_without_l8_data_keeps_the_old_shape(client, monkeypatch):
+def test_build_plan_without_analyze_evidence_only_carries_the_builds_own(client, monkeypatch):
     run = _make_run()
     _fake_build_environment(monkeypatch)
     plan = client.post(
         "/cutmaster/build-plan",
         json={"run_id": run["run_id"], "preset": "vlog", "user_settings": {}},
     ).json()
-    for key in ("cut_records", "unverified", "skipped", "take_evidence", "source_unchanged"):
+    for key in ("skipped", "take_evidence", "source_unchanged"):
         assert key not in plan
+    assert {c["evidence"]["stage"] for c in plan["cut_records"]} <= {"director", "cut_snap"}
+    # With no audio evidence the snapper says so: not analysed is not clean.
+    assert [u["what"] for u in plan["unverified"]] == ["cut_snap"]
+
+
+# ---------------------------------------------------------------------------
+# L8-E-006 / E-012 / E-014 seams: the build writes director records, snaps, feeds the Director
+# ---------------------------------------------------------------------------
+
+
+def _spy_build(monkeypatch, clips=None):
+    """_fake_build_environment plus spies on the Director's settings and ``resolve_segments``."""
+    _fake_build_environment(monkeypatch, clips)
+    seen: dict = {}
+    plan = DirectorPlan(
+        hook_index=0,
+        selected_clips=clips or [CutSegment(start_s=0.0, end_s=0.95, reason="hook")],
+        reasoning="ok",
+    )
+
+    def build_cut_plan(_transcript, _preset, settings=None, resolved=None):
+        seen["settings"] = settings
+        return plan
+
+    def resolve_segments(_tl, _segs, **kw):
+        seen["offsets"] = kw.get("offsets")
+        return []
+
+    monkeypatch.setattr(routes.build, "build_cut_plan", build_cut_plan)
+    monkeypatch.setattr(routes.build, "resolve_segments", resolve_segments)
+    monkeypatch.setattr(routes.build, "_timeline_fps", lambda _tl: 24.0)
+    return seen
+
+
+def _picks(doc: dict) -> list[dict]:
+    """The Director's picks among a plan's or run's cut records (boundary snaps are kind
+    ``director`` too, with action ``trim`` and their own stage)."""
+    return [c for c in doc["cut_records"] if c["evidence"].get("stage") == "director"]
+
+
+def _post_build(client, run, preset="vlog", **settings):
+    r = client.post(
+        "/cutmaster/build-plan",
+        json={"run_id": run["run_id"], "preset": preset, "user_settings": settings},
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_build_plan_writes_director_records_on_plan_and_run(client, monkeypatch):
+    run = _make_run()
+    _spy_build(monkeypatch)
+    plan = _post_build(client, run)
+    (rec,) = _picks(plan)
+    assert rec["action"] == "keep" and rec["confidence"] is None
+    assert rec["span"] == [0.0, 0.95] and rec["rationale"] == "hook"
+    # the report and GET /plan-report read the run, so the records are there too
+    stored = state.load(run["run_id"])
+    assert _picks(stored) == [rec]
+    # a rebuild replaces them instead of doubling
+    again = _post_build(client, run)
+    assert len(_picks(again)) == 1
+
+
+def test_a_rebuild_with_another_preset_drops_the_old_plans_stage_records(client, monkeypatch):
+    run = _make_run()
+    run["transcript"] = [dict(w) for w in _WORDS]
+    state.save(run)
+    _spy_build(monkeypatch)
+    _tightener_env(monkeypatch)
+    first = _post_build(client, run)
+    assert _picks(first)
+    tight = _post_build(client, run, preset="tightener")
+    assert "director" not in {c["evidence"].get("stage") for c in tight.get("cut_records", [])}
+
+
+def test_build_plan_snaps_cut_points_through_resolve_segments(client, monkeypatch):
+    run = _make_run()
+    seen = _spy_build(monkeypatch)
+    plan = _post_build(client, run)
+    (row,) = seen["offsets"]  # one row per segment, from cut_snap.snap_plan_boundaries
+    assert row["index"] == 0 and {"start", "end"} <= set(row)
+    assert "offset_frames" in row["start"]
+    # The Director's own picks stay verbatim word edges
+    assert plan["director"]["selected_clips"][0]["start_s"] == 0.0
+    assert plan["director"]["selected_clips"][0]["end_s"] == 0.95
+
+
+def test_a_failing_snap_leaves_the_verbatim_cut_and_says_so(client, monkeypatch):
+    run = _make_run()
+    seen = _spy_build(monkeypatch)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("no envelope")
+
+    monkeypatch.setattr(routes.build.cuts, "snap_run_plan", boom)
+    plan = _post_build(client, run)
+    assert seen["offsets"] is None
+    assert any(u["what"] == "cut_snap" and "no envelope" in u["why"] for u in plan["unverified"]), (
+        plan["unverified"]
+    )
+
+
+def test_the_director_sees_take_evidence_but_the_plans_settings_do_not_carry_it(
+    client, monkeypatch
+):
+    evidence = [{"group": 1, "clip_indexes": [0, 1], "takes": {}, "caveat": "c"}]
+    run = _make_run(take_evidence=evidence)
+    seen = _spy_build(monkeypatch)
+    plan = _post_build(client, run)
+    assert seen["settings"]["take_evidence"] == evidence
+    assert "take_evidence" not in plan["user_settings"]
+    assert plan["take_evidence"] == evidence  # the Review screen's "why this take"
+    # no evidence on the run: the Director's settings are the editor's, untouched
+    bare = _make_run()
+    seen = _spy_build(monkeypatch)
+    _post_build(client, bare)
+    assert "take_evidence" not in seen["settings"]
 
 
 # ---------------------------------------------------------------------------
@@ -954,6 +1105,79 @@ def test_estimate_without_cost_data_is_null_not_zero(client, monkeypatch):
     assert body["cost_estimate"] is None and body["frames"] == 5
 
 
+def test_estimate_route_maps_the_real_estimators_totals(client, monkeypatch):
+    """The real ``estimate_for_run`` (timeline counts stubbed): the route's flat numbers are the
+    estimator's ``totals``, ``tokens_estimate`` is input plus output."""
+    from cutmaster_ai.cutmaster.core import estimate as estimate_mod
+
+    monkeypatch.setattr(
+        estimate_mod,
+        "read_timeline_stats",
+        lambda *_a, **_k: {"item_count": 4, "duration_s": 40.0, "audio_seconds": 120.0},
+    )
+    import cutmaster_ai.resolve as resolve_mod
+
+    monkeypatch.setattr(
+        resolve_mod, "_boilerplate", lambda: (MagicMock(), MagicMock(), MagicMock())
+    )
+    import cutmaster_ai.cutmaster.core.pipeline as pipeline_mod
+
+    monkeypatch.setattr(pipeline_mod, "_find_timeline_by_name", lambda _p, _n: MagicMock())
+    r = client.post(
+        "/cutmaster/analyze/estimate",
+        json={
+            "timeline_name": "T1",
+            "preset": "vlog",
+            "layer_c_enabled": True,
+            "layer_audio_enabled": False,
+            "stt_provider": "deepgram",
+            "audio_tracks": [1, 2],
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    names = {layer["name"]: layer for layer in body["layers"]}
+    assert names["shot_tags"]["frames"] > 0 and body["frames"] == sum(
+        layer["frames"] for layer in body["layers"]
+    )
+    assert body["tokens_estimate"] == sum(
+        layer["input_tokens_est"] + layer["output_tokens_est"] for layer in body["layers"]
+    )
+    assert names["stt"]["audio_seconds"] == pytest.approx(120.0)
+    assert body["cost_estimate"] is not None and body["needs_confirm"] is True
+    assert any("2 tracks are transcribed" in a for a in body["assumptions"])
+
+
+def test_analyze_passes_tracks_and_stt_choices_to_the_pipeline(client, monkeypatch):
+    seen = {}
+
+    async def fake_run_analyze(**kw):
+        seen.update(kw)
+
+    monkeypatch.setattr(routes.analyze, "run_analyze", fake_run_analyze)
+    r = client.post(
+        "/cutmaster/analyze",
+        json={
+            "timeline_name": "T1",
+            "preset": "vlog",
+            "audio_tracks": [1, 2],
+            "mix_tracks": True,
+            "stt_model": "nova-3",
+            "stt_language": "de",
+        },
+    )
+    assert r.status_code == 200, r.text
+    # the task runs on the app's loop; let it finish before reading what it saw
+    import time
+
+    for _ in range(50):
+        if seen:
+            break
+        time.sleep(0.02)
+    assert seen["audio_tracks"] == [1, 2] and seen["mix_tracks"] is True
+    assert seen["stt_model"] == "nova-3" and seen["stt_language"] == "de"
+
+
 def test_estimate_unavailable_and_failing_estimator(client, monkeypatch):
     monkeypatch.setitem(sys.modules, "cutmaster_ai.cutmaster.core.estimate", None)
     r = client.post("/cutmaster/analyze/estimate", json={"timeline_name": "T1", "preset": "vlog"})
@@ -1161,3 +1385,27 @@ def test_tightener_build_stores_the_pause_evidence_on_the_plan(client, monkeypat
         json={"run_id": run["run_id"], "preset": "tightener", "user_settings": {}},
     ).json()
     assert len(again["cut_records"]) == len(plan["cut_records"])
+
+
+def test_tightener_records_reach_the_run_record_the_report_reads(client, monkeypatch):
+    """One path for the tightener's records: ``cuts.set_stage_records`` on the run, saved with
+    the plan, so ``GET /plan-report`` (which reads the run) lists the pauses it removed."""
+    run = _make_run()
+    run["transcript"] = [
+        {"word": "Hello", "start_time": 0.0, "end_time": 0.4, "speaker_id": "S1"},
+        {"word": "world.", "start_time": 0.4, "end_time": 1.0, "speaker_id": "S1"},
+        {"word": "Second", "start_time": 3.0, "end_time": 3.4, "speaker_id": "S1"},
+        {"word": "take.", "start_time": 3.4, "end_time": 3.8, "speaker_id": "S1"},
+    ]
+    state.save(run)
+    _tightener_env(monkeypatch)
+    plan = _post_build(client, run, preset="tightener")
+    stored = state.load(run["run_id"])
+    assert stored["cut_records"] == plan["cut_records"]
+    assert [r for r in stored["cut_records"] if r["kind"] == "pause"]
+    for rec in stored["cut_records"]:
+        cuts_mod.CutRecord.from_dict(rec)  # the typed shape ``core/report.py`` reads
+    report = client.get(f"/cutmaster/plan-report/{run['run_id']}", params={"format": "json"})
+    assert report.status_code == 200, report.text
+    changes = report.json()["sections"]["what_changes"]
+    assert any(row["kind"] == "pause" for row in changes), changes

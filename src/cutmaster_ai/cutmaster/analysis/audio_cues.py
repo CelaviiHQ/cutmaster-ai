@@ -46,6 +46,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..core import cache_sig
 from ..data.tightness import tightness_settings
 from ..media import tools
 from ..media.silence_gate import GateResult, calibrate_gate, spans_below_gate
@@ -117,6 +118,15 @@ def _cache_key(wav_path: Path, signature: str = "") -> str:
     return hashlib.sha1(key_material.encode("utf-8")).hexdigest()
 
 
+def _cache_meta(wav_path: Path, signature: str = "") -> dict:
+    """What a cue entry made now depends on (``core.cache_sig``, L8-E-024): the gate parameters
+    (``gate_signature``) and the WAV's size and mtime. Stored beside the cues; a read whose meta
+    differs is a miss that logs why (``gate_changed``, ``source_modified``, ``version_changed``)."""
+    return cache_sig.build_meta(
+        "audio_cues", gate=signature or None, **cache_sig.source_parts(wav_path)
+    )
+
+
 def _cache_path(wav_path: Path, signature: str = "") -> Path:
     return CACHE_ROOT / _cache_key(wav_path, signature) / "cues.json"
 
@@ -132,6 +142,8 @@ def _load_payload(wav_path: Path, signature: str = "") -> dict | None:
         return None
     if not isinstance(payload, dict) or not isinstance(payload.get("cues"), list):
         return None
+    if cache_sig.check(payload.get("meta"), _cache_meta(wav_path, signature), "audio cues"):
+        return None
     return payload
 
 
@@ -146,7 +158,12 @@ def _save_cached(
     path = _cache_path(wav_path, signature)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        payload = {"wav_path": str(wav_path), "cues": cues, "schema": CACHE_SCHEMA}
+        payload = {
+            "wav_path": str(wav_path),
+            "cues": cues,
+            "schema": CACHE_SCHEMA,
+            "meta": _cache_meta(wav_path, signature),
+        }
         payload.update(extra or {})
         path.write_text(json.dumps(payload))
     except OSError as exc:

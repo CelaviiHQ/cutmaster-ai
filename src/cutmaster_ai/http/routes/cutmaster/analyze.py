@@ -89,6 +89,10 @@ async def analyze(body: AnalyzeRequest) -> AnalyzeResponse:
                 layer_audio_enabled=layer_audio_resolved,
                 video_track=body.video_track,
                 audio_track=body.audio_track,
+                audio_tracks=body.audio_tracks,
+                mix_tracks=body.mix_tracks,
+                stt_model=body.stt_model,
+                stt_language=body.stt_language,
             )
 
     task = asyncio.create_task(_run_with_ctx(run["run_id"]))
@@ -189,6 +193,7 @@ async def analyze_estimate(body: AnalyzeRequest) -> dict:
             "video_track": body.video_track,
             "audio_track": body.audio_track,
             "stt_provider": body.stt_provider,
+            "stt_model": body.stt_model,
             "per_clip_stt": body.per_clip_stt,
             "layer_c_enabled": layer_c,
             "layer_audio_enabled": layer_audio,
@@ -206,6 +211,13 @@ async def analyze_estimate(body: AnalyzeRequest) -> dict:
         raise HTTPException(status_code=500, detail=f"estimate failed: {exc}") from exc
 
     out = normalise_estimate(raw if isinstance(raw, dict) else {})
+    n_tracks = len(set(body.audio_tracks or []))
+    if n_tracks >= 2:
+        out["assumptions"] = [
+            *out["assumptions"],
+            f"stt: priced for one audio track; {n_tracks} tracks are transcribed, "
+            f"so about {n_tracks}x that audio is billed",
+        ]
     layers_on = bool(layer_c or layer_audio)
     threshold = _confirm_threshold_frames()
     out.update(

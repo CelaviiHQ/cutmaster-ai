@@ -23,7 +23,25 @@ def main():
             "No argument starts the MCP server on stdio."
         )
         return
+    _install_usage_sink()
     mcp.run()
+
+
+def _install_usage_sink() -> None:
+    """Count this server's model and speech-to-text calls in the ``ai_usage`` table (L9-E-009).
+
+    The panel installs the same sink in its own process; both write one SQLite file. The sink
+    opens the database on its first record and logs once, then goes quiet, when it cannot, so
+    a server without a writable home directory is unaffected. Only the stdlib is imported here.
+    """
+    try:
+        from .migrations.usage import install_usage_sink
+
+        install_usage_sink(source="mcp")
+    except Exception:  # noqa: BLE001 - metering must never stop the server from starting
+        import logging
+
+        logging.getLogger("cutmaster-ai").warning("usage metering not installed", exc_info=True)
 
 
 # Tool modules — importing registers @mcp.tool decorators.
