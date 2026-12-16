@@ -1,0 +1,385 @@
+{
+ "analyze": {
+  "audio_gate": {
+   "gate_db": -52.9,
+   "guard_post_frames": 4,
+   "guard_pre_frames": 2,
+   "marginal": false,
+   "peak_db": -33.1,
+   "reason": "",
+   "trough_db": -82.6,
+   "usable": true
+  },
+  "scrub_counts": {
+   "dead_air": 0,
+   "filler": 0,
+   "kept": 120,
+   "original": 147,
+   "restart": 27
+  },
+  "silence_span_total_s": 42.7,
+  "silence_spans": 28,
+  "silence_tails": 3,
+  "tightness": "tight",
+  "unverified": []
+ },
+ "cases": {
+  "tightener": {
+   "cut_intent": "surgical_tighten",
+   "cut_records": {
+    "by_action": {
+     "remove": 19
+    },
+    "by_confidence": {
+     "high": 12,
+     "medium": 7
+    },
+    "by_kind": {
+     "false_start": 1,
+     "pause": 14,
+     "restart": 4
+    },
+    "count": 19,
+    "removed_span_s_by_kind": {
+     "false_start": 0.88,
+     "pause": 41.19,
+     "restart": 11.2
+    },
+    "spans": [
+     [
+      "restart",
+      16.71,
+      19.11
+     ],
+     [
+      "false_start",
+      32.95,
+      33.83
+     ],
+     [
+      "restart",
+      51.34,
+      54.3
+     ],
+     [
+      "restart",
+      72.24,
+      74.56
+     ],
+     [
+      "restart",
+      76.62,
+      80.15
+     ],
+     [
+      "pause",
+      6.48,
+      7.92
+     ],
+     [
+      "pause",
+      8.72,
+      20.23
+     ],
+     [
+      "pause",
+      24.39,
+      25.75
+     ],
+     [
+      "pause",
+      30.95,
+      33.83
+     ],
+     [
+      "pause",
+      37.75,
+      39.75
+     ],
+     [
+      "pause",
+      42.15,
+      42.87
+     ],
+     [
+      "pause",
+      44.63,
+      50.05
+     ],
+     [
+      "pause",
+      51.34,
+      54.77
+     ],
+     [
+      "pause",
+      55.9,
+      57.41
+     ],
+     [
+      "pause",
+      61.09,
+      63.04
+     ],
+     [
+      "pause",
+      71.68,
+      76.22
+     ],
+     [
+      "pause",
+      76.62,
+      80.14
+     ],
+     [
+      "pause",
+      83.19,
+      83.75
+     ],
+     [
+      "pause",
+      84.7,
+      85.03
+     ]
+    ]
+   },
+   "expected": {
+    "accounting": {
+     "audio_mirrored": 0,
+     "durable": true,
+     "duration": {
+      "delta": 0,
+      "placed_frames": 1126,
+      "planned_frames": 1126,
+      "tolerance_frames": 15,
+      "within_tolerance": true
+     },
+     "gaps": 0,
+     "overlaps": 0,
+     "pieces_mismatched": 0,
+     "source_unchanged": true,
+     "tracks": {
+      "audio": {
+       "delta": 0,
+       "placed": 15,
+       "planned": 15
+      },
+      "video": {
+       "delta": 0,
+       "placed": 15,
+       "planned": 15
+      }
+     },
+     "verified": true
+    },
+    "appended": 15,
+    "format_verified": true,
+    "handles": {
+     "checked": 15,
+     "findings": 1,
+     "unverified": 0
+    },
+    "markers_added": 0,
+    "markers_skipped": 0,
+    "plan_fingerprint": "7b16857705de1a28"
+   },
+   "markers": [],
+   "preset": "tightener",
+   "segment_total_s": 47.03,
+   "segments": 15,
+   "timeline_mode": "assembled"
+  },
+  "vlog_raw_dump": {
+   "cut_intent": null,
+   "cut_records": {
+    "by_action": {
+     "keep": 5,
+     "remove": 5,
+     "trim": 9
+    },
+    "by_confidence": {
+     "None": 5,
+     "high": 2,
+     "medium": 12
+    },
+    "by_kind": {
+     "director": 14,
+     "false_start": 1,
+     "restart": 4
+    },
+    "count": 19,
+    "removed_span_s_by_kind": {
+     "director": 38.74,
+     "false_start": 0.88,
+     "restart": 11.2
+    },
+    "spans": [
+     [
+      "restart",
+      16.71,
+      19.11
+     ],
+     [
+      "false_start",
+      32.95,
+      33.83
+     ],
+     [
+      "restart",
+      51.34,
+      54.3
+     ],
+     [
+      "restart",
+      72.24,
+      74.56
+     ],
+     [
+      "restart",
+      76.62,
+      80.15
+     ],
+     [
+      "director",
+      63.04,
+      71.68
+     ],
+     [
+      "director",
+      0.32,
+      8.72
+     ],
+     [
+      "director",
+      33.83,
+      44.63
+     ],
+     [
+      "director",
+      50.05,
+      55.9
+     ],
+     [
+      "director",
+      85.03,
+      88.55
+     ],
+     [
+      "director",
+      62.94,
+      63.04
+     ],
+     [
+      "director",
+      71.68,
+      71.86
+     ],
+     [
+      "director",
+      0.21,
+      0.32
+     ],
+     [
+      "director",
+      8.72,
+      8.93
+     ],
+     [
+      "director",
+      44.63,
+      44.84
+     ],
+     [
+      "director",
+      49.97,
+      50.05
+     ],
+     [
+      "director",
+      55.9,
+      56.1
+     ],
+     [
+      "director",
+      84.88,
+      85.03
+     ],
+     [
+      "director",
+      88.55,
+      88.84
+     ]
+    ]
+   },
+   "director_is_llm": true,
+   "expected": {
+    "accounting": {
+     "audio_mirrored": 0,
+     "durable": true,
+     "duration": {
+      "delta": 0,
+      "placed_frames": 929,
+      "planned_frames": 929,
+      "tolerance_frames": 5,
+      "within_tolerance": true
+     },
+     "gaps": 0,
+     "overlaps": 0,
+     "pieces_mismatched": 0,
+     "source_unchanged": true,
+     "tracks": {
+      "audio": {
+       "delta": 0,
+       "placed": 5,
+       "planned": 5
+      },
+      "video": {
+       "delta": 0,
+       "placed": 5,
+       "planned": 5
+      }
+     },
+     "verified": true
+    },
+    "appended": 5,
+    "format_verified": true,
+    "handles": {
+     "checked": 5,
+     "findings": 1,
+     "unverified": 0
+    },
+    "markers_added": 3,
+    "markers_skipped": 0,
+    "plan_fingerprint": "f232596fb39d7db5"
+   },
+   "markers": [
+    {
+     "at_s": 64.48,
+     "color": "Blue",
+     "duration_frames": 1
+    },
+    {
+     "at_s": 35.11,
+     "color": "Blue",
+     "duration_frames": 1
+    },
+    {
+     "at_s": 86.06,
+     "color": "Blue",
+     "duration_frames": 1
+    }
+   ],
+   "preset": "vlog",
+   "segment_total_s": 37.2,
+   "segments": 5,
+   "timeline_mode": "raw_dump"
+  }
+ },
+ "description": "Live baseline for the L8-E-029 regression gate, replacing the Ep02 comparison (Ep02 camera media is gone). A real analyze, build-plan and execute through the panel on Resolve 21.2.1.7 (CutMaster-v7-Test, 2026-12-16) of one real talking-head take (a 90.8 s DJI recording of the channel intro: black picture, real speech with retakes, on a 23.976 fps timeline). Counts, timings and fixed strings only: no transcript words, reasons, marker notes or media names. Deepgram's word count varied by one between runs of the same audio (147 and 148), so counts are a baseline to within that; the vlog case uses the Gemini Director, so only its shape (accounting, marker count, cut_record kinds) is a baseline, not its picks.",
+ "source": {
+  "duration_s": 90.84,
+  "media": "black picture + AAC audio, one clip",
+  "timeline_fps": 23.976,
+  "words": 147
+ }
+}

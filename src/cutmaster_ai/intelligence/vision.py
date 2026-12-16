@@ -396,6 +396,23 @@ def _sheet_reply(sheet: dict, legend: dict, ext: str) -> list:
     return [_image(saved["path"], ext), _json(full)]
 
 
+def _unopened_note(project, tl) -> dict:
+    """Legend note for a timeline that is not the current one.
+
+    Measured on 21.2.1.7 (storemingle-ad-1): ``ExportThumbnails`` and ``ExportFrame`` on a timeline
+    that has not been opened since the project loaded return an all-black frame with success, and
+    the same call works once the timeline has been current. The tool cannot see which case it is,
+    so it says so.
+    """
+    if media._same_timeline(project.GetCurrentTimeline(), tl):
+        return {}
+    return {
+        "note": "this timeline is not the current one; if every cell is black, Resolve has not "
+        "loaded it since the project opened: make it current once (cutmaster_set_current_timeline) "
+        "and run this again"
+    }
+
+
 def _frame_range(first: int, last: int, step: int) -> list[int]:
     if any(isinstance(v, bool) or not isinstance(v, int) for v in (first, last, step)):
         raise ValueError("first, last and step must be integers")
@@ -518,6 +535,7 @@ def cutmaster_contact_sheet(
         "step": step,
         "crop": pixels,
         **extra,
+        **_unopened_note(project, tl),
     }
     return _sheet_reply(sheet, legend, ext)
 
@@ -656,4 +674,5 @@ def cutmaster_review_cuts(
         tl, frames, pixels=pixels, size=size, cols=2 * k, width=width, ext=ext, labels=labels
     )
     legend.update(extra, crop=pixels, rows_are_cuts=sheet["route"] == "ffmpeg")
+    legend.update(_unopened_note(project, tl))
     return _sheet_reply(sheet, legend, ext)

@@ -609,6 +609,24 @@ def test_contact_sheet_native_route(env):
     assert tl.calls == []  # no per-frame exports
 
 
+def test_contact_sheet_of_a_non_current_timeline_carries_the_unopened_note(env):
+    tl, project, _, _ = env
+    other = ExportTimeline(uid="tl2", name="T2")
+    project.GetTimelineCount = lambda: 2
+    project.GetTimelineByIndex = lambda i: [tl, other][i - 1]
+    project.GetCurrentTimeline = lambda: tl
+    _res(other)
+    _thumbs(other, columns=3)
+    legend = json.loads(
+        vision.cutmaster_contact_sheet(first=START, last=START + 5, timeline="tl2")[1]
+    )
+    assert "cutmaster_set_current_timeline" in legend["note"]
+    _res(tl)
+    _thumbs(tl, columns=3)
+    legend = json.loads(vision.cutmaster_contact_sheet(first=START, last=START + 5)[1])
+    assert "note" not in legend
+
+
 def test_contact_sheet_with_a_crop_skips_the_native_grid(env, monkeypatch):
     tl, _, _, _ = env
     _res(tl)
