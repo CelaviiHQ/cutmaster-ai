@@ -49,7 +49,7 @@ class TestProxyModeEnum:
     def test_string_alias(self):
         assert (
             project_tools._normalise_enum(
-                "prefer_proxies", project_tools._PROXY_MODES, "proxy mode"
+                "use_proxies_when_source_missing", project_tools._PROXY_MODES, "proxy mode"
             )
             == "2"
         )

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from fastapi import HTTPException
 
 from ....cutmaster.core import state
+from ....cutmaster.core.execute import plan_fingerprint
 
 log = logging.getLogger("cutmaster-ai.http.cutmaster")
 
@@ -75,3 +77,32 @@ def _dump_director_prompt(
         legacy.write_text(prompt_text, encoding="utf-8")
 
     return str(path)
+
+
+# Keys L8 puts on the run record (cut records, the unverified and skipped lists, per-take
+# fluency evidence); /build-plan copies them onto the plan so the Review screen reads one
+# document (L9-E-005, L9-E-006).
+PLAN_EVIDENCE_KEYS = ("cut_records", "unverified", "skipped", "take_evidence")
+
+
+def attach_review_data(run_id: str, run: dict | None, plan: dict[str, Any]) -> None:
+    """Copy L8's evidence lists and the source-timeline check onto ``plan``, then fingerprint it.
+
+    ``run`` is the route's in-memory record; the stored record answers for a key the route's
+    record does not have (a stage wrote it while the route was running).  A key that is empty
+    in the route's record stays out of the plan, so a rebuild never shows a stage's old
+    evidence.  Absent keys stay absent, so old runs render as before.
+    """
+    stored = state.load(run_id) or {}
+    for key in PLAN_EVIDENCE_KEYS:
+        src = run if run is not None and key in run else stored
+        value = src.get(key)
+        if value:
+            plan[key] = value
+    check = (run or {}).get("_source_check")
+    if check:
+        if check.get("unchanged") is not None:
+            plan["source_unchanged"] = bool(check["unchanged"])
+        if check.get("warning"):
+            plan["source_warning"] = check["warning"]
+    plan["plan_fingerprint"] = plan_fingerprint(plan)

@@ -1,0 +1,425 @@
+{
+ "build": "21.2.1.7",
+ "reads": [
+  {
+   "form": "Project.GetSetting('timelineFrameRate')",
+   "canonical": "GetSettings()['timelineFrameRate']",
+   "callable": true,
+   "ok": true,
+   "value": 23.976,
+   "type": "float",
+   "same_as_canonical": true
+  },
+  {
+   "form": "Timeline.GetSetting('audioCaptureNumChannels')",
+   "canonical": "Timeline.GetSettings()['audioCaptureNumChannels']",
+   "callable": true,
+   "ok": true,
+   "value": "2",
+   "type": "str",
+   "same_as_canonical": true
+  },
+  {
+   "form": "TimelineItem.GetProperty('Pan')",
+   "canonical": "GetProperties()['Pan']",
+   "callable": true,
+   "ok": true,
+   "value": 0.0,
+   "type": "float",
+   "same_as_canonical": true
+  },
+  {
+   "form": "MediaPoolItem.GetClipProperty('Clip Name')",
+   "canonical": "GetClipProperty()['Clip Name']",
+   "callable": true,
+   "ok": true,
+   "value": "seq_[001-024].png",
+   "type": "str",
+   "same_as_canonical": true
+  },
+  {
+   "form": "GetClipProperty(None, {'skipEmpty': True})",
+   "canonical": "GetClipProperty()",
+   "callable": true,
+   "ok": true,
+   "value": {
+    "Alpha mode": "None",
+    "Audio Ch": "0",
+    "Bit Depth": "8",
+    "Clip Directory": "<repo>/tests/fixtures/scratch/seq",
+    "Clip Name": "seq_[001-024].png",
+    "Cloud Sync": "-1",
+    "Data Level": "Auto",
+    "Date Added": "Sat Dec 12 2026 17:28:49",
+    "Date Created": "Sat Dec 12 2026 16:28:14",
+    "Date Modified": "Sat Dec 12 16:28:14 2026",
+    "Drop frame": "0",
+    "Duration": "00:00:01:00",
+    "Enable Deinterlacing": "0",
+    "End": "24",
+    "End TC": "00:00:01:00",
+    "FPS": 24.0,
+    "Field Dominance": "Auto",
+    "File Name": "seq_[001-024].png",
+    "File Path": "<repo>/tests/fixtures/scratch/seq/seq_[001-024].png",
+    "Format": "PNG",
+    "Frames": "24",
+    "H-FLIP": "Off",
+    "Input Color Space": "Project",
+    "Input Gamma": "Gamma 2.4",
+    "Input Sizing Preset": "None",
+    "Online Status": "Online",
+    "PAR": "Square",
+    "Proxy": "None",
+    "Resolution": "640x360",
+    "Shot Frame Rate": "24.000",
+    "Slate TC": "00:00:00:00",
+    "Start": "1",
+    "Start TC": "00:00:00:00",
+    "SuperScale Noise Reduction": "0.5",
+    "SuperScale Sharpness": "0.5",
+    "Tag": "0",
+    "Type": "Video",
+    "Usage": "1",
+    "V-FLIP": "Off",
+    "Video Codec": "PNG",
+    "Super Scale": 1
+   },
+   "type": "dict"
+  },
+  {
+   "form": "MediaPoolItem.GetMetadata('Comments')",
+   "canonical": "GetMetadata()['Comments']",
+   "callable": true,
+   "ok": true,
+   "value": "",
+   "type": "str",
+   "refusal_shape": "''"
+  },
+  {
+   "form": "ProjectManager.GetCurrentDatabase()",
+   "canonical": "GetCurrentProjectLibrary()",
+   "callable": true,
+   "ok": true,
+   "value": {
+    "DbType": "Disk",
+    "DbName": "Local Database"
+   },
+   "canonical_value": {
+    "ProjectLibraryType": "Local",
+    "ProjectLibraryName": "Local Database"
+   },
+   "key_rename": {
+    "DbType": "ProjectLibraryType",
+    "DbName": "ProjectLibraryName"
+   },
+   "same_values_modulo_key_rename": false
+  },
+  {
+   "form": "ProjectManager.GetDatabaseList()",
+   "canonical": "GetProjectLibraryList()",
+   "callable": true,
+   "ok": true,
+   "value": [
+    {
+     "DbType": "Disk",
+     "DbName": "Local Database"
+    }
+   ],
+   "canonical_value": [
+    {
+     "ProjectLibraryType": "Local",
+     "ProjectLibraryName": "Local Database"
+    }
+   ]
+  },
+  {
+   "form": "ProjectManager.SetCurrentDatabase",
+   "callable": true,
+   "invoked": false,
+   "note": "callability only (closes the project, or index form against a real job)"
+  },
+  {
+   "form": "ProjectManager.SetCurrentProjectLibrary",
+   "callable": true,
+   "invoked": false,
+   "note": "callability only (closes the project, or index form against a real job)"
+  },
+  {
+   "form": "Project.StartRendering",
+   "callable": true,
+   "invoked": false,
+   "note": "callability only (closes the project, or index form against a real job)"
+  },
+  {
+   "form": "Project.DeleteRenderJobByIndex",
+   "callable": false,
+   "invoked": false,
+   "note": "callability only (closes the project, or index form against a real job)"
+  },
+  {
+   "form": "Project.GetRenderJobStatus",
+   "callable": true,
+   "invoked": false,
+   "note": "callability only (closes the project, or index form against a real job)"
+  }
+ ],
+ "writes": [
+  {
+   "form": "SetSetting('superScale', str)",
+   "canonical": "SetSettings({'superScale': str})",
+   "callable": true,
+   "ok": true,
+   "value": false,
+   "type": "bool",
+   "refusal_shape": "False",
+   "readback": 1,
+   "took_effect": false
+  },
+  {
+   "form": "SetSetting('superScale', int)",
+   "canonical": "SetSettings({'superScale': int})",
+   "callable": true,
+   "ok": true,
+   "value": true,
+   "type": "bool",
+   "readback": 3,
+   "took_effect": true
+  },
+  {
+   "form": "SetSettings({'superScale': '2'})",
+   "canonical": "canonical",
+   "callable": true,
+   "ok": true,
+   "value": false,
+   "type": "bool",
+   "refusal_shape": "False",
+   "readback": 3,
+   "took_effect": false
+  },
+  {
+   "form": "SetSettings({'superScale': 3}) (int value in the dict)",
+   "canonical": "canonical (str)",
+   "callable": true,
+   "ok": true,
+   "value": true,
+   "type": "bool",
+   "readback": 3,
+   "took_effect": true
+  },
+  {
+   "form": "SetSetting('superScale', 2, 0.5, 0.5)",
+   "canonical": "(README: not deprecated)",
+   "callable": true,
+   "ok": true,
+   "value": true,
+   "type": "bool",
+   "readback": [
+    2,
+    "Medium"
+   ]
+  },
+  {
+   "form": "SetMetadata('Comments', v)",
+   "canonical": "SetMetadata({'Comments': v})",
+   "callable": true,
+   "ok": true,
+   "value": true,
+   "type": "bool",
+   "readback": "g013-a",
+   "took_effect": true
+  },
+  {
+   "form": "SetMetadata({'Comments': v})",
+   "canonical": "canonical",
+   "callable": true,
+   "ok": true,
+   "value": true,
+   "type": "bool",
+   "readback": "g013-b",
+   "took_effect": true
+  },
+  {
+   "form": "SetThirdPartyMetadata('k', v)",
+   "canonical": "SetThirdPartyMetadata({'k': v})",
+   "callable": true,
+   "ok": true,
+   "value": true,
+   "type": "bool",
+   "readback": "v1",
+   "took_effect": true
+  },
+  {
+   "form": "SetThirdPartyMetadata({'k': v})",
+   "canonical": "canonical",
+   "callable": true,
+   "ok": true,
+   "value": true,
+   "type": "bool",
+   "readback": "v2",
+   "took_effect": true
+  },
+  {
+   "form": "CreateTimelineFromClips(name, [{'mediaPoolItem': c}])",
+   "canonical": "canonical",
+   "callable": true,
+   "ok": true,
+   "value": "<Timeline>"
+  },
+  {
+   "form": "(current timeline after CreateTimelineFromClips)",
+   "ok": true,
+   "value": "L0-G013-main"
+  },
+  {
+   "form": "AppendToTimeline([clip])",
+   "canonical": "AppendToTimeline([{'mediaPoolItem': c}])",
+   "callable": true,
+   "ok": true,
+   "value": "<list>",
+   "type": "list",
+   "items_added": 1
+  },
+  {
+   "form": "AppendToTimeline(clip, clip) variadic",
+   "canonical": "list of dicts",
+   "callable": true,
+   "ok": true,
+   "value": "<list>",
+   "type": "list",
+   "items_added": 2
+  },
+  {
+   "form": "AppendToTimeline(clip) bare",
+   "canonical": "list of dicts",
+   "callable": true,
+   "ok": true,
+   "value": "<list>",
+   "type": "list",
+   "items_added": 1
+  },
+  {
+   "form": "AppendToTimeline([{'mediaPoolItem': c}])",
+   "canonical": "canonical",
+   "callable": true,
+   "ok": true,
+   "value": "<list>",
+   "type": "list",
+   "items_added": 1
+  },
+  {
+   "form": "(items before the Append forms)",
+   "ok": true,
+   "value": 1
+  },
+  {
+   "form": "CreateTimelineFromClips(name, [clip])",
+   "canonical": "dict list",
+   "callable": true,
+   "ok": true,
+   "value": "<PyRemoteObject>",
+   "type": "PyRemoteObject",
+   "timeline_exists_after": true,
+   "items_in_it": 1
+  },
+  {
+   "form": "CreateTimelineFromClips(name, [{'mediaPoolItem': c}])",
+   "canonical": "dict list",
+   "callable": true,
+   "ok": true,
+   "value": "<PyRemoteObject>",
+   "type": "PyRemoteObject",
+   "timeline_exists_after": true,
+   "items_in_it": 1
+  },
+  {
+   "form": "SetProperty('Pan', 7.0)",
+   "canonical": "SetProperties({'Pan': 7.0})",
+   "callable": true,
+   "ok": true,
+   "value": true,
+   "type": "bool",
+   "readback": 7.0,
+   "took_effect": true
+  },
+  {
+   "form": "SetProperty({'Pan': 5.0})",
+   "canonical": "SetProperties({'Pan': 5.0})",
+   "callable": true,
+   "ok": true,
+   "value": true,
+   "type": "bool",
+   "readback": 5.0,
+   "took_effect": true
+  },
+  {
+   "form": "SetProperties({'Pan': 3.0})",
+   "canonical": "canonical",
+   "callable": true,
+   "ok": true,
+   "value": true,
+   "type": "bool",
+   "readback": 3.0,
+   "took_effect": true
+  },
+  {
+   "form": "SetProperties({'Pan': 2.0, 'Tilt': 4.0}) (two keys)",
+   "canonical": "canonical",
+   "callable": true,
+   "ok": true,
+   "value": true,
+   "type": "bool",
+   "readback": [
+    2.0,
+    4.0
+   ],
+   "took_effect": true
+  },
+  {
+   "form": "ImportMedia([{'FilePath': p}])",
+   "canonical": "see label",
+   "callable": true,
+   "ok": true,
+   "value": null,
+   "type": "NoneType",
+   "refusal_shape": "None",
+   "clips_added_to_bin": 0
+  },
+  {
+   "form": "ImportMedia([p])",
+   "canonical": "see label",
+   "callable": true,
+   "ok": true,
+   "value": "<list>",
+   "type": "list",
+   "clips_added_to_bin": 1
+  },
+  {
+   "form": "ImportMedia([p]) second time, same file",
+   "canonical": "see label",
+   "callable": true,
+   "ok": true,
+   "value": "<list>",
+   "type": "list",
+   "clips_added_to_bin": 0
+  },
+  {
+   "form": "AddItemListToMediaPool([{'media': p}])",
+   "canonical": "see label",
+   "callable": true,
+   "ok": true,
+   "value": "<list>",
+   "type": "list",
+   "clips_added_to_bin": 1
+  },
+  {
+   "form": "AddItemListToMediaPool([p])",
+   "canonical": "see label",
+   "callable": true,
+   "ok": true,
+   "value": "<list>",
+   "type": "list",
+   "clips_added_to_bin": 0
+  }
+ ]
+}

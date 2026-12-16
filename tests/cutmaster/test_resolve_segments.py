@@ -166,11 +166,29 @@ def test_segment_spanning_gap_produces_pieces_for_both_sides():
     assert parts[0].end_s < parts[1].start_s
 
 
-def test_compound_clip_raises_clear_error():
+def test_only_compound_item_raises_clear_error():
+    # Sole overlapping item has no MPI → no real pieces survive → raise
     item = _tl_item(86400, 86520, mp_item=None)
     tl = _timeline(24.0, 86400, [item])
-    with pytest.raises(ValueError, match="media pool item"):
+    with pytest.raises(ValueError, match="does not overlap"):
         resolve_segments(tl, [CutSegment(start_s=0.0, end_s=5.0, reason="")])
+
+
+def test_transition_item_between_clips_is_skipped_with_warning():
+    # Real clip A [86400, 86472), 3-frame Smooth Cut transition with no MPI
+    # [86472, 86475), real clip B [86475, 86547). Asking for a segment that
+    # spans all three should yield 2 pieces (A + B) and a skip warning
+    # carried on the first piece.
+    mp_a = _mp_item("UID_A", "a.mov")
+    mp_b = _mp_item("UID_B", "b.mov")
+    a = _tl_item(86400, 86472, mp_a)
+    smooth_cut = _tl_item(86472, 86475, mp_item=None)
+    smooth_cut.GetName.return_value = "Smooth Cut"
+    b = _tl_item(86475, 86547, mp_b)
+    tl = _timeline(24.0, 86400, [a, smooth_cut, b])
+    parts = resolve_segments(tl, [CutSegment(start_s=0.0, end_s=6.0, reason="")])
+    assert [p.source_item_name for p in parts] == ["a.mov", "b.mov"]
+    assert any("Smooth Cut" in w for w in parts[0].warnings)
 
 
 def test_inverted_range_raises():
@@ -248,3 +266,28 @@ def test_speed_ramped_item_warnings():
     # offset_in_item=24 timeline frames, 2x speed → 48 source frames
     assert seg.source_in_frame == 48
     assert seg.source_out_frame == 96
+
+
+# ---------------------------------------------------------------------------
+# Snapped boundaries (L8-E-012 wiring): offsets move head and tail by whole frames
+# ---------------------------------------------------------------------------
+
+
+def test_snap_offsets_move_head_and_tail_and_every_frame_agrees():
+    mp = _mp_item("UID1", "clip_A.mov")
+    item = _tl_item(start=86400, end=86640, mp_item=mp)
+    tl = _timeline(24.0, 86400, [item])
+    offsets = [{"index": 0, "start": {"offset_frames": 3}, "end": {"offset_frames": -2}}]
+
+    [seg] = resolve_segments(tl, [CutSegment(start_s=2.0, end_s=5.0)], offsets=offsets)
+    assert (seg.source_in_frame, seg.source_out_frame) == (51, 118)
+    assert (seg.timeline_start_frame, seg.timeline_end_frame) == (86451, 86518)
+    assert seg.start_s == pytest.approx(51 / 24) and seg.end_s == pytest.approx(118 / 24)
+
+
+def test_no_offsets_or_malformed_ones_change_nothing():
+    mp = _mp_item("UID1", "clip_A.mov")
+    tl = _timeline(24.0, 86400, [_tl_item(start=86400, end=86640, mp_item=mp)])
+    plain = resolve_segments(tl, [CutSegment(start_s=2.0, end_s=5.0)])
+    for offsets in (None, [], [{"index": 0}], [{"start": {"offset_frames": "x"}}]):
+        assert resolve_segments(tl, [CutSegment(start_s=2.0, end_s=5.0)], offsets=offsets) == plain

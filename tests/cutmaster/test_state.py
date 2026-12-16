@@ -81,9 +81,9 @@ async def test_emit_pushes_to_queue_and_persists(isolated_run_root):
 
 
 def test_audio_path_for_creates_parent(isolated_run_root):
-    p = state.audio_path_for("abc123")
+    p = state.audio_path_for("abcdef012345")
     assert p.parent.exists()
-    assert p.name == "abc123.wav"
+    assert p.name == "abcdef012345.wav"
 
 
 def test_state_file_is_valid_json(isolated_run_root):
@@ -195,3 +195,33 @@ async def test_cancel_run_task_cancels_running_task(isolated_run_root):
 @pytest.mark.asyncio
 async def test_cancel_run_task_missing_returns_false(isolated_run_root):
     assert state.cancel_run_task("nope") is False
+
+
+@pytest.mark.parametrize(
+    "bad", ["../../x", "a/b", "", "0123456789abc", "0123456789AB", "..", "abc123"]
+)
+def test_invalid_run_ids_rejected(isolated_run_root, bad):
+    with pytest.raises(ValueError):
+        state.run_path(bad)
+    with pytest.raises(ValueError):
+        state.delete_run(bad)
+    with pytest.raises(ValueError):
+        state.get_queue(bad)
+    with pytest.raises(ValueError):
+        state.get_lock(bad)
+    with pytest.raises(ValueError):
+        state.audio_path_for(bad)
+    assert state.load(bad) is None
+
+
+def test_traversal_does_not_read_outside_root(isolated_run_root):
+    (isolated_run_root / "secret.json").write_text('{"run_id": "x"}')
+    assert state.load("../secret") is None
+
+
+def test_fresh_run_round_trips_through_delete(isolated_run_root):
+    run = state.new_run("T1")
+    state.save(run)
+    assert state.load(run["run_id"]) is not None
+    state.delete_run(run["run_id"])
+    assert state.load(run["run_id"]) is None

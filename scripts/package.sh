@@ -22,12 +22,15 @@ VERSION="${VERSION:-0.1.0}"
 
 # Parse arguments
 OUTPUT_DIR="$PROJECT_DIR"
-for arg in "$@"; do
-    case "$arg" in
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --output)   shift; OUTPUT_DIR="${1:-.}" ;;
-        --output=*) OUTPUT_DIR="${arg#--output=}" ;;
+        --output=*) OUTPUT_DIR="${1#--output=}" ;;
     esac
+    shift
 done
+mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
 ARCHIVE_NAME="cutmaster-ai-v${VERSION}.zip"
 ARCHIVE_PATH="$OUTPUT_DIR/$ARCHIVE_NAME"
@@ -47,8 +50,10 @@ echo "  Staging files..."
 
 # Copy project files (excluding unwanted items)
 rsync -a --quiet \
+    --include='.env.example' \
     --exclude='.venv/' \
     --exclude='.env' \
+    --exclude='.env.*' \
     --exclude='__pycache__/' \
     --exclude='*.pyc' \
     --exclude='.git/' \
@@ -59,9 +64,28 @@ rsync -a --quiet \
     --exclude='dist/' \
     --exclude='build/' \
     --exclude='Implementations/' \
+    --exclude='Implementation/' \
+    --exclude='.probe/' \
+    --exclude='.playwright-mcp/' \
+    --exclude='*.zip' \
+    --exclude='.claude/settings.local.json' \
     --exclude='.DS_Store' \
     --exclude='node_modules/' \
     "$PROJECT_DIR/" "$STAGE_PROJECT/"
+
+# The committed plugin folder (plugins/cutmaster-ai) must match its sources.
+python3 "$PROJECT_DIR/scripts/gen_plugin_folder.py" --check || exit 1
+
+# Check what is about to ship: the plugin parts are there, no secrets and no private plans.
+fail=0
+for need in agents hooks skills .claude-plugin plugins/cutmaster-ai/.claude-plugin; do
+    [[ -d "$STAGE_PROJECT/$need" ]] || { echo "  ERROR: $need/ is missing from the archive"; fail=1; }
+done
+if find "$STAGE_PROJECT" \( -name '.env' -o -name '.env.*' \) ! -name '.env.example' | grep -q .; then
+    echo "  ERROR: an environment file is inside the archive"; fail=1
+fi
+[[ ! -d "$STAGE_PROJECT/Implementation" ]] || { echo "  ERROR: Implementation/ is inside the archive"; fail=1; }
+[[ $fail -eq 0 ]] || exit 1
 
 # Count what we're packaging
 FILE_COUNT=$(find "$STAGE_PROJECT" -type f | wc -l | tr -d ' ')

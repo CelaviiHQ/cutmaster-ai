@@ -1,0 +1,911 @@
+[
+ {
+  "symbol": "TimelineItem.GetCDL",
+  "api_symbol": "TimelineItem.GetCDL",
+  "object": "TimelineItem",
+  "reality": "Exists from 21.2.",
+  "recommended": "Gate with api_has and the 21.2 floor; do not remove the tool.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "gated",
+  "guard": "cutmaster_ai.errors.api_has",
+  "lane_step": [
+   "L4-R-004"
+  ],
+  "source": "doc",
+  "supersedes": [
+   "TimelineItem.SetCDL (write-only — no GetCDL anywhere)",
+   "TimelineItem.SetCDL (write-only, no GetCDL)"
+  ],
+  "floor": "21.2"
+ },
+ {
+  "symbol": "Graph.GetNodeEnabled",
+  "api_symbol": "Graph.GetNodeEnabled",
+  "object": "Graph",
+  "reality": "Exists from 21.2.",
+  "recommended": "Node listings report enabled on 21.2+; gate it.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "gated",
+  "guard": "cutmaster_ai.errors.api_has",
+  "lane_step": [
+   "L4-R-003"
+  ],
+  "source": "doc",
+  "supersedes": [
+   "Graph.SetNodeEnabled (write-only — no GetNodeEnabled)"
+  ],
+  "floor": "21.2"
+ },
+ {
+  "symbol": "Graph.SetNodeLabel",
+  "api_symbol": "Graph.SetNodeLabel",
+  "object": "Graph",
+  "reality": "Exists from 21.1.2 (with GetNodeColor and SetNodeColor).",
+  "recommended": "Gate it; label nodes on 21.1.2+.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "gated",
+  "guard": "cutmaster_ai.errors.api_has",
+  "lane_step": [
+   "L4-R-003",
+   "L4-R-037"
+  ],
+  "source": "doc",
+  "floor": "21.1.2"
+ },
+ {
+  "symbol": "Graph.AddNode",
+  "api_symbol": "Graph.AddNode",
+  "object": "Graph",
+  "reality": "Absent on every build.",
+  "recommended": "Template route (lane L4).",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L4-R-034"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Graph.SetNodeKeyOutputGain",
+  "api_symbol": "Graph.SetNodeKeyOutputGain",
+  "object": "Graph",
+  "reality": "Absent on every build.",
+  "recommended": "None.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L4-R-003"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Project.GetRenderSettings",
+  "api_symbol": "Project.GetRenderSettings",
+  "object": "Project",
+  "reality": "Absent on every build.",
+  "recommended": "Read settings back from a queued job.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L1-R-022"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Timeline.ApplyGradeFromDRX",
+  "api_symbol": "Timeline.ApplyGradeFromDRX",
+  "object": "Timeline",
+  "reality": "Absent on Timeline; only Graph.ApplyGradeFromDRX exists.",
+  "recommended": "Use the timeline Graph.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L4-R-010"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.AddKeyframe",
+  "api_symbol": "TimelineItem.AddKeyframe",
+  "object": "TimelineItem",
+  "reality": "Absent: Edit-page keyframes remain unavailable.",
+  "recommended": "None; the v5 deferral stands.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L3-O-002"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.GetKeyframes",
+  "api_symbol": "TimelineItem.GetKeyframes",
+  "object": "TimelineItem",
+  "reality": "Absent: Edit-page keyframes remain unavailable.",
+  "recommended": "None.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L3-O-002"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Project.SaveProject",
+  "api_symbol": "Project.SaveProject",
+  "object": "Project",
+  "reality": "Absent on Project: the method is on ProjectManager.",
+  "recommended": "Call ProjectManager.SaveProject.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "cutmaster_ai.readback.save_project_if_safe",
+  "lane_step": [
+   "L1-R-001"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Project.GetTimelineByName",
+  "api_symbol": "Project.GetTimelineByName",
+  "object": "Project",
+  "reality": "Absent: look timelines up by index or unique id.",
+  "recommended": "Iterate GetTimelineByIndex or use GetTimelineFromUniqueId (21.2.1).",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L3-R-002"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.EnableVoiceIsolationState",
+  "api_symbol": "TimelineItem.EnableVoiceIsolationState",
+  "object": "TimelineItem",
+  "reality": "Absent from the 21.2.1 stub; named only in the 20.1 changelog.",
+  "recommended": "Use SetVoiceIsolationState.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "absent",
+  "guard": "doc",
+  "lane_step": [
+   "L6-P-003"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "MediaPoolItem.TranscribeAudio",
+  "api_symbol": "MediaPoolItem.TranscribeAudio",
+  "object": "MediaPoolItem",
+  "reality": "Non-blocking from 21.1.1: returns before the work is done.",
+  "recommended": "Start through utils.jobwait.run_and_wait and poll Project.GetTranscribeAudioStatus.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.1.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.utils.jobwait.run_and_wait",
+  "lane_step": [
+   "L0-F-050"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Folder.TranscribeAudio",
+  "api_symbol": "Folder.TranscribeAudio",
+  "object": "Folder",
+  "reality": "Non-blocking from 21.1.1: returns before the work is done.",
+  "recommended": "Start through utils.jobwait.run_and_wait and poll Project.GetTranscribeAudioStatus.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.1.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.utils.jobwait.run_and_wait",
+  "lane_step": [
+   "L0-F-050"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "MediaPoolItem.AnalyzeForSlate",
+  "api_symbol": "MediaPoolItem.AnalyzeForSlate",
+  "object": "MediaPoolItem",
+  "reality": "Non-blocking from 21.1.1: returns before the work is done.",
+  "recommended": "Start through utils.jobwait.run_and_wait and poll Project.GetAnalyzeForSlateStatus.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.1.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.utils.jobwait.run_and_wait",
+  "lane_step": [
+   "L0-F-050"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Folder.AnalyzeForSlate",
+  "api_symbol": "Folder.AnalyzeForSlate",
+  "object": "Folder",
+  "reality": "Non-blocking from 21.1.1: returns before the work is done.",
+  "recommended": "Start through utils.jobwait.run_and_wait and poll Project.GetAnalyzeForSlateStatus.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.1.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.utils.jobwait.run_and_wait",
+  "lane_step": [
+   "L0-F-050"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Timeline.CreateSubtitlesFromAudio",
+  "api_symbol": "Timeline.CreateSubtitlesFromAudio",
+  "object": "Timeline",
+  "reality": "Non-blocking from 21.1.1: returns before the work is done.",
+  "recommended": "Start through utils.jobwait.run_and_wait and poll Project.GetCreateSubtitlesFromAudioStatus.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.1.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.utils.jobwait.run_and_wait",
+  "lane_step": [
+   "L0-F-050"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Timeline.DetectSceneCuts",
+  "api_symbol": "Timeline.DetectSceneCuts",
+  "object": "Timeline",
+  "reality": "Non-blocking from 21.1.1: returns before the work is done.",
+  "recommended": "Start through utils.jobwait.run_and_wait and poll Project.GetDetectSceneCutsStatus.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.1.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.utils.jobwait.run_and_wait",
+  "lane_step": [
+   "L0-F-050"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.SmartReframe",
+  "api_symbol": "TimelineItem.SmartReframe",
+  "object": "TimelineItem",
+  "reality": "Non-blocking from 21.1.1: returns before the work is done.",
+  "recommended": "Start through utils.jobwait.run_and_wait and poll Project.GetSmartReframeStatus.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.1.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.utils.jobwait.run_and_wait",
+  "lane_step": [
+   "L0-F-050"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Project.RenderWithQuickExport",
+  "api_symbol": "Project.RenderWithQuickExport",
+  "object": "Project",
+  "reality": "Non-blocking from 21.1.1: returns before the work is done.",
+  "recommended": "Start through utils.jobwait.run_and_wait and poll Project.GetRenderWithQuickExportStatus.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.1.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.utils.jobwait.run_and_wait",
+  "lane_step": [
+   "L0-F-050"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Graph.ApplyGradeFromDRX(invalidates)",
+  "api_symbol": "Graph.ApplyGradeFromDRX",
+  "object": "Graph",
+  "reality": "After a successful call the Graph it was called on is invalid; every call on it returns None except another ApplyGradeFromDRX.",
+  "recommended": "Re-fetch the graph with GetNodeGraph().",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "doc",
+  "lane_step": [
+   "L4-R-010"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.GetLeftOffset(fusion)",
+  "api_symbol": "TimelineItem.GetLeftOffset",
+  "object": "TimelineItem",
+  "reality": "Fails for Fusion comps, generators and adjustment clips (21.2.1).",
+  "recommended": "Use SetStart / SetEnd, and classify the item first.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.classify_item",
+  "lane_step": [
+   "L0-F-017"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.SetLeftOffset(fusion)",
+  "api_symbol": "TimelineItem.SetLeftOffset",
+  "object": "TimelineItem",
+  "reality": "Fails for Fusion comps, generators and adjustment clips (21.2.1).",
+  "recommended": "Use SetStart / SetEnd, and classify the item first.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.classify_item",
+  "lane_step": [
+   "L0-F-017"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.GetRightOffset(fusion)",
+  "api_symbol": "TimelineItem.GetRightOffset",
+  "object": "TimelineItem",
+  "reality": "Fails for Fusion comps, generators and adjustment clips (21.2.1).",
+  "recommended": "Use SetStart / SetEnd, and classify the item first.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.classify_item",
+  "lane_step": [
+   "L0-F-017"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.SetRightOffset(fusion)",
+  "api_symbol": "TimelineItem.SetRightOffset",
+  "object": "TimelineItem",
+  "reality": "Fails for Fusion comps, generators and adjustment clips (21.2.1).",
+  "recommended": "Use SetStart / SetEnd, and classify the item first.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.classify_item",
+  "lane_step": [
+   "L0-F-017"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Timeline.GetSelectedClips(transitions)",
+  "api_symbol": "Timeline.GetSelectedClips",
+  "object": "Timeline",
+  "reality": "Returns selected transitions from 21.2.1.",
+  "recommended": "Classify each returned item before treating it as a clip.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.addressing.classify_item",
+  "lane_step": [
+   "L0-F-016"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.SetFades(persist)",
+  "api_symbol": "TimelineItem.SetFades",
+  "object": "TimelineItem",
+  "reality": "Changes were not saved with the project before 21.2.1.",
+  "recommended": "Re-apply fades after reload on older builds.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "doc",
+  "lane_step": [
+   "L0-F-051"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Timeline.DuplicateTimeline(name conflict)",
+  "api_symbol": "Timeline.DuplicateTimeline",
+  "object": "Timeline",
+  "reality": "A conflicting timeline name opens a blocking modal below 21.2.1.",
+  "recommended": "Scan existing suffixes and pick the next free name on every build.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.safety.versioning.next_archive_name",
+  "lane_step": [
+   "L0-F-015",
+   "L0-F-046"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Resolve.GetKeyframeMode(page)",
+  "api_symbol": "Resolve.GetKeyframeMode",
+  "object": "Resolve",
+  "reality": "GetKeyframeMode / SetKeyframeMode were page-dependent before 21.1.2.",
+  "recommended": "Open the page first on older builds.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.1.2",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "doc",
+  "lane_step": [
+   "L1-R-034"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "ProjectManager.ArchiveProject(21.1.2)",
+  "api_symbol": "ProjectManager.ArchiveProject",
+  "object": "ProjectManager",
+  "reality": "Blackmagic says issues were addressed in 21.1.2; upstream measured the crash on 21.1.0.14.",
+  "recommended": "Keep the safe default until re-probed on 21.2.1.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.1.2",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "doc",
+  "lane_step": [
+   "L1-R-002"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Project.SetSettings(perfProxyMediaMode)",
+  "api_symbol": "Project.SetSettings",
+  "object": "Project",
+  "reality": "0 disabled, 1 when available, 2 when source not available; videoMonitorUseRec601For422SDI and perfProxyMediaOn are no longer supported.",
+  "recommended": "Use perfProxyMediaMode and the matrix-override setting names.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "doc",
+  "lane_step": [
+   "L1-R-015"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "MediaPool.ImportTimelineFromFile(setProjectSettings)",
+  "api_symbol": "MediaPool.ImportTimelineFromFile",
+  "object": "MediaPool",
+  "reality": "importOptions.setProjectSettings defaults to True: an import changes project settings unless told otherwise.",
+  "recommended": "Pass setProjectSettings=False unless the change is wanted.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "doc",
+  "lane_step": [
+   "L3-W-004"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Project.GetSetting(name)",
+  "api_symbol": "Project.GetSetting",
+  "object": "Project",
+  "reality": "Deprecated calling convention; still present. Canonical form: GetSettings() then index.",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.get_setting",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Timeline.GetSetting(name)",
+  "api_symbol": "Timeline.GetSetting",
+  "object": "Timeline",
+  "reality": "Deprecated calling convention; still present. Canonical form: GetSettings() then index.",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.get_setting",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Project.SetSetting(name, value)",
+  "api_symbol": "Project.SetSetting",
+  "object": "Project",
+  "reality": "Deprecated calling convention; still present. Canonical form: SetSettings({name: value}); the 4-argument superScale form is not deprecated.",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.set_settings",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Timeline.SetSetting(name, value)",
+  "api_symbol": "Timeline.SetSetting",
+  "object": "Timeline",
+  "reality": "Deprecated calling convention; still present. Canonical form: SetSettings({name: value}).",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.set_settings",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.GetProperty(key)",
+  "api_symbol": "TimelineItem.GetProperty",
+  "object": "TimelineItem",
+  "reality": "Deprecated calling convention; still present. Canonical form: GetProperties() then index.",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.get_property",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.SetProperty(key, value)",
+  "api_symbol": "TimelineItem.SetProperty",
+  "object": "TimelineItem",
+  "reality": "Deprecated calling convention; still present. Canonical form: SetProperties({key: value}).",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.set_properties",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "MediaPoolItem.GetClipProperty(name)",
+  "api_symbol": "MediaPoolItem.GetClipProperty",
+  "object": "MediaPoolItem",
+  "reality": "Deprecated calling convention; still present. Canonical form: GetClipProperty() then index (skipEmpty on 21.2.1).",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.get_clip_property",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "MediaPoolItem.GetMetadata(key)",
+  "api_symbol": "MediaPoolItem.GetMetadata",
+  "object": "MediaPoolItem",
+  "reality": "Deprecated calling convention; still present. Canonical form: GetMetadata() then index.",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.get_metadata",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "MediaPoolItem.SetMetadata(key, value)",
+  "api_symbol": "MediaPoolItem.SetMetadata",
+  "object": "MediaPoolItem",
+  "reality": "Deprecated calling convention; still present. Canonical form: SetMetadata({key: value}).",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.set_metadata",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "MediaPoolItem.SetThirdPartyMetadata(key, value)",
+  "api_symbol": "MediaPoolItem.SetThirdPartyMetadata",
+  "object": "MediaPoolItem",
+  "reality": "Deprecated calling convention; still present. Canonical form: SetThirdPartyMetadata({key: value}).",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.set_third_party_metadata",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "MediaPool.AppendToTimeline(list)",
+  "api_symbol": "MediaPool.AppendToTimeline",
+  "object": "MediaPool",
+  "reality": "Deprecated calling convention; still present. Canonical form: AppendToTimeline([{'mediaPoolItem': c}]).",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.append_to_timeline",
+  "lane_step": [
+   "L0-F-048",
+   "L0-F-049"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "MediaPool.CreateTimelineFromClips(list)",
+  "api_symbol": "MediaPool.CreateTimelineFromClips",
+  "object": "MediaPool",
+  "reality": "Deprecated calling convention; still present. Canonical form: CreateTimelineFromClips(name, [{'mediaPoolItem': c}]).",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.create_timeline_from_clips",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "MediaPool.ImportMedia(paths)",
+  "api_symbol": "MediaPool.ImportMedia",
+  "object": "MediaPool",
+  "reality": "Deprecated calling convention; still present. Canonical form: ImportMedia([{'FilePath': p}]).",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.import_media",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "MediaStorage.AddItemListToMediaPool(paths)",
+  "api_symbol": "MediaStorage.AddItemListToMediaPool",
+  "object": "MediaStorage",
+  "reality": "Deprecated calling convention; still present. Canonical form: AddItemListToMediaPool([{'media': p}]).",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.add_item_list_to_media_pool",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "ProjectManager.GetCurrentDatabase",
+  "api_symbol": "ProjectManager.GetCurrentDatabase",
+  "object": "ProjectManager",
+  "reality": "Deprecated calling convention; still present. Canonical form: GetCurrentProjectLibrary (21.2.1).",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.current_project_library",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "ProjectManager.GetDatabaseList",
+  "api_symbol": "ProjectManager.GetDatabaseList",
+  "object": "ProjectManager",
+  "reality": "Deprecated calling convention; still present. Canonical form: GetProjectLibraryList (21.2.1).",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.project_library_list",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "ProjectManager.SetCurrentDatabase",
+  "api_symbol": "ProjectManager.SetCurrentDatabase",
+  "object": "ProjectManager",
+  "reality": "Deprecated calling convention; still present. Canonical form: SetCurrentProjectLibrary (21.2.1).",
+  "recommended": "Call through compat; the stub types only the canonical form.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "cutmaster_ai.compat.set_current_project_library",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.GetNumNodes",
+  "api_symbol": "TimelineItem.GetNumNodes",
+  "object": "TimelineItem",
+  "reality": "Deprecated on the item in favour of Graph.GetNumNodes.",
+  "recommended": "Call it on the Graph; our code already does.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "doc",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.SetLUT",
+  "api_symbol": "TimelineItem.SetLUT",
+  "object": "TimelineItem",
+  "reality": "Deprecated on the item in favour of Graph.SetLUT.",
+  "recommended": "Call it on the Graph; our code already does.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "doc",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.GetLUT",
+  "api_symbol": "TimelineItem.GetLUT",
+  "object": "TimelineItem",
+  "reality": "Deprecated on the item in favour of Graph.GetLUT.",
+  "recommended": "Call it on the Graph; our code already does.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "doc",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "TimelineItem.GetNodeLabel",
+  "api_symbol": "TimelineItem.GetNodeLabel",
+  "object": "TimelineItem",
+  "reality": "Deprecated on the item in favour of Graph.GetNodeLabel.",
+  "recommended": "Call it on the Graph; our code already does.",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "deprecated",
+  "guard": "doc",
+  "lane_step": [
+   "L0-F-048"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Project.StartRendering(indices)",
+  "api_symbol": "Project.StartRendering",
+  "object": "Project",
+  "reality": "Index arguments are no longer supported. Use job id strings.",
+  "recommended": "Pass job ids (GetRenderJobList).",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "unsupported",
+  "guard": "doc",
+  "lane_step": [
+   "L0-F-028"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Project.DeleteRenderJobByIndex",
+  "api_symbol": "Project.DeleteRenderJobByIndex",
+  "object": "Project",
+  "reality": "No longer supported. Use job id strings.",
+  "recommended": "Pass job ids (GetRenderJobList).",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "unsupported",
+  "guard": "doc",
+  "lane_step": [
+   "L0-F-028"
+  ],
+  "source": "doc"
+ },
+ {
+  "symbol": "Project.GetRenderJobStatus(idx)",
+  "api_symbol": "Project.GetRenderJobStatus",
+  "object": "Project",
+  "reality": "The index form is no longer supported. Use job id strings.",
+  "recommended": "Pass job ids (GetRenderJobList).",
+  "evidence": "DOC 21.2.1",
+  "build": "21.2.1",
+  "scope": "api",
+  "status": "unsupported",
+  "guard": "doc",
+  "lane_step": [
+   "L0-F-028"
+  ],
+  "source": "doc"
+ }
+]

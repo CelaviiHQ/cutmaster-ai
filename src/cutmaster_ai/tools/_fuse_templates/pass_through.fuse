@@ -18,17 +18,17 @@ FuRegisterClass("{{CLASS_ID}}", CT_Tool, {
 })
 
 function Create()
-    self.Input = self:AddInput("Input", "Input", {
+    InImage = self:AddInput("Input", "Input", {
         LINKID_DataType = "Image",
         LINK_Main       = 1,
     })
-    self.Output = self:AddOutput("Output", "Output", {
+    OutImage = self:AddOutput("Output", "Output", {
         LINKID_DataType = "Image",
         LINK_Main       = 1,
     })
 end
 
 function Process(req)
-    local img = self.Input:GetValue(req)
-    self.Output:Set(req, img)
+    local img = InImage:GetValue(req)
+    OutImage:Set(req, img)
 end

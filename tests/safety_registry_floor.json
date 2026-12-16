@@ -1,0 +1,266 @@
+{
+ "cutmaster_apply_grade_from_drx": {
+  "rating": "high",
+  "snapshot": "timeline",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_archive_project": {
+  "rating": "critical",
+  "snapshot": "none",
+  "confirm": true,
+  "trap": "ProjectManager.ArchiveProject"
+ },
+ "cutmaster_clear_clip_transcription": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_clear_item_flags": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_close_project": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_conform_timeline": {
+  "rating": "high",
+  "snapshot": "project",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_copy_grade_to_all": {
+  "rating": "high",
+  "snapshot": "timeline",
+  "confirm": true,
+  "trap": "TimelineItem.CopyGrades"
+ },
+ "cutmaster_copy_grades": {
+  "rating": "high",
+  "snapshot": "timeline",
+  "confirm": true,
+  "trap": "TimelineItem.CopyGrades"
+ },
+ "cutmaster_delete_all_render_jobs": {
+  "rating": "high",
+  "snapshot": "none",
+  "confirm": true,
+  "trap": null
+ },
+ "cutmaster_delete_bins": {
+  "rating": "high",
+  "snapshot": "project",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_clips": {
+  "rating": "high",
+  "snapshot": "project",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_color_group": {
+  "rating": "high",
+  "snapshot": "timeline",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_fusion_comp": {
+  "rating": "high",
+  "snapshot": "timeline",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_gaps": {
+  "rating": "high",
+  "snapshot": "timeline",
+  "confirm": true,
+  "trap": null
+ },
+ "cutmaster_delete_item_marker_at_frame": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_item_markers_by_color": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_layout_preset": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_project": {
+  "rating": "critical",
+  "snapshot": "none",
+  "confirm": true,
+  "trap": null
+ },
+ "cutmaster_delete_project_folder": {
+  "rating": "high",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_render_job": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_stills": {
+  "rating": "high",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_timeline_clips": {
+  "rating": "high",
+  "snapshot": "timeline",
+  "confirm": true,
+  "trap": null
+ },
+ "cutmaster_delete_timeline_marker_at_frame": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_timeline_markers_by_color": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_timelines": {
+  "rating": "high",
+  "snapshot": "project",
+  "confirm": true,
+  "trap": null
+ },
+ "cutmaster_delete_track": {
+  "rating": "high",
+  "snapshot": "timeline",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_delete_version": {
+  "rating": "high",
+  "snapshot": "timeline",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_execute_lua": {
+  "rating": "critical",
+  "snapshot": "none",
+  "confirm": true,
+  "trap": null
+ },
+ "cutmaster_execute_python": {
+  "rating": "critical",
+  "snapshot": "none",
+  "confirm": true,
+  "trap": null
+ },
+ "cutmaster_finalize_take": {
+  "rating": "high",
+  "snapshot": "timeline",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_fusion_delete_tool": {
+  "rating": "high",
+  "snapshot": "timeline",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_import_project": {
+  "rating": "high",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_load_version": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_relink_clips": {
+  "rating": "high",
+  "snapshot": "project",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_relink_offline_clips": {
+  "rating": "high",
+  "snapshot": "project",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_remove_dctl": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_remove_fuse": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_replace_clip": {
+  "rating": "high",
+  "snapshot": "project",
+  "confirm": true,
+  "trap": null
+ },
+ "cutmaster_reset_clip_grade": {
+  "rating": "high",
+  "snapshot": "timeline",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_restore_project": {
+  "rating": "critical",
+  "snapshot": "none",
+  "confirm": true,
+  "trap": null
+ },
+ "cutmaster_stop_render": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_switch_database": {
+  "rating": "critical",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_unlink_clips": {
+  "rating": "high",
+  "snapshot": "project",
+  "confirm": false,
+  "trap": null
+ },
+ "cutmaster_unlink_proxy_media": {
+  "rating": "medium",
+  "snapshot": "none",
+  "confirm": false,
+  "trap": null
+ }
+}

@@ -111,3 +111,105 @@ def suggest_markers(
         response_schema=MarkerPlan,
         temperature=0.3,
     )
+
+
+# ---------------------------------------------------------------------------
+# Window validation (L8-E-015)
+# ---------------------------------------------------------------------------
+
+#: A marker that asked for a window wider than a point keeps at least this much of it.
+MARKER_MIN_WINDOW_S = 0.8
+#: A window stops this far before the end of the piece that holds it (the next cut).
+MARKER_END_INSET_S = 0.15
+#: Markers closer than this on the cut timeline are one cue, not two.
+MARKER_MIN_SPACING_S = 1.0
+
+
+def validate_markers(
+    markers: list,
+    resolved: list[dict],
+    *,
+    fps: float,
+    min_window_s: float = MARKER_MIN_WINDOW_S,
+    end_inset_s: float = MARKER_END_INSET_S,
+    min_spacing_s: float = MARKER_MIN_SPACING_S,
+) -> dict:
+    """Check B-roll marker windows against the pieces of the cut (pure).
+
+    ``markers`` are ``MarkerSuggestion`` objects or dicts (``at_s`` in source-timeline time);
+    ``resolved`` is the list ``execute_plan`` maps with (``{"start_s", "end_s", ...}`` per
+    kept piece, in order). Rules: a window is clipped to the end of the piece that holds its
+    start, less ``end_inset_s``; a window that asked for more than a point and keeps under
+    ``min_window_s`` after clipping is dropped rather than placed poorly; a point marker
+    (one frame) is kept unless it starts on the last frame of its piece; markers within
+    ``min_spacing_s`` of the previous kept one on the cut timeline are dropped; a marker
+    in a cut-out stretch is dropped. Returns ``{"kept", "adjusted", "dropped"}``: ``kept``
+    are marker dicts (``duration_frames`` already clipped), ``adjusted`` and ``dropped``
+    carry ``name``, ``original_at_s`` and ``reason`` (the shape of ``markers_skipped``).
+    """
+    kept: list[dict] = []
+    adjusted: dict[int, dict] = {}  # id(marker dict) -> entry, kept only if the marker is
+    dropped: list[dict] = []
+
+    def drop(m: dict, reason: str) -> None:
+        dropped.append({"name": m.get("name"), "original_at_s": m.get("at_s"), "reason": reason})
+
+    placed: list[tuple[int, dict]] = []  # (new-timeline start frame, marker dict)
+    for raw in markers:
+        m = dict(raw.model_dump() if hasattr(raw, "model_dump") else raw)
+        at_s = float(m.get("at_s", 0.0))
+        running = 0.0
+        piece = None
+        for p in resolved:
+            dur = p["end_s"] - p["start_s"]
+            if p["start_s"] <= at_s <= p["end_s"]:
+                piece = (running + (at_s - p["start_s"]), running + dur)
+                break
+            running += dur
+        if piece is None:
+            drop(m, "falls between selected segments (cut out)")
+            continue
+        pos_f = round(piece[0] * fps)
+        end_f = round(piece[1] * fps)
+        want = max(1, int(m.get("duration_frames") or 1))
+        if want == 1:
+            if pos_f >= end_f:
+                drop(m, "starts on the last frame of its piece")
+                continue
+            placed.append((pos_f, m))
+            continue
+        limit_f = end_f - round(end_inset_s * fps)
+        avail = limit_f - pos_f
+        if avail >= want:
+            placed.append((pos_f, m))
+            continue
+        if avail < min(want, round(min_window_s * fps)):
+            drop(
+                m,
+                f"window of {max(avail, 0)} frame(s) before the end of its piece is under the "
+                f"{min_window_s:g} s minimum (asked for {want})",
+            )
+            continue
+        m["duration_frames"] = avail
+        adjusted[id(m)] = {
+            "name": m.get("name"),
+            "original_at_s": at_s,
+            "from_frames": want,
+            "to_frames": avail,
+            "reason": "clipped to the end of its piece",
+        }
+        placed.append((pos_f, m))
+
+    last_pos: int | None = None
+    last_name = None
+    for pos_f, m in sorted(placed, key=lambda t: t[0]):
+        if last_pos is not None and (pos_f - last_pos) < round(min_spacing_s * fps):
+            drop(m, f"within {min_spacing_s:g} s of marker '{last_name}'")
+            continue
+        kept.append(m)
+        last_pos, last_name = pos_f, m.get("name")
+    return {
+        "kept": kept,
+        "adjusted": [adjusted[id(m)] for m in kept if id(m) in adjusted],
+        "dropped": dropped,
+    }

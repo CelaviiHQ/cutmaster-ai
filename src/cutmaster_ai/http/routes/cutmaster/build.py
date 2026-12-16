@@ -23,12 +23,11 @@ from ....cutmaster.analysis.boundary_validator import (
 from ....cutmaster.analysis.marker_agent import MarkerPlan, suggest_markers
 from ....cutmaster.analysis.scrubber import ScrubParams, scrub
 from ....cutmaster.analysis.tightener import (
-    DEFAULT_BLOCK_GAP_S,
-    build_tightener_segments,
+    plan_tighten,
     tightener_stats,
 )
+from ....cutmaster.core import cuts, pipeline, state
 from ....cutmaster.core import director as director_mod
-from ....cutmaster.core import pipeline, state
 from ....cutmaster.core.director import (
     CutSegment,
     DirectorPlan,
@@ -64,6 +63,7 @@ from ....cutmaster.data.presets import (
     preset_mode_compatible,
     preset_mode_incompatibility_reason,
 )
+from ....cutmaster.media.frame_math import _timeline_fps
 from ....cutmaster.resolve_ops.assembled import (
     build_take_entries,
     read_items_on_track,
@@ -77,7 +77,12 @@ from ....cutmaster.resolve_ops.groups import (
     to_item_summary,
 )
 from ....cutmaster.resolve_ops.segments import resolve_segments
-from ._helpers import _dump_director_prompt, _require_scrubbed
+from ._gate import READ_TIMEOUT_S, gated_thread, open_source_timeline, run_gated
+from ._helpers import (
+    _dump_director_prompt,
+    _require_scrubbed,
+    attach_review_data,
+)
 from ._models import BuildPlanRequest
 from ._sensory_gates import (
     layer_a_enabled as _gate_layer_a_enabled,
@@ -228,7 +233,15 @@ async def _director_or_validated(
         except Exception as exc:
             log.info("layer A: get_selected_clips raised (%s) — skipping validator", exc)
             return []
-        return build_boundary_samples(tl, segments, project=project, video_track=video_track)
+        return run_gated(
+            "panel:boundary-samples",
+            build_boundary_samples,
+            tl,
+            segments,
+            project=project,
+            video_track=video_track,
+            gate_timeout=READ_TIMEOUT_S,
+        )
 
     # Linear plans have no candidate roster — omitting
     # extract_candidate_roster keeps the loop in single-plan mode.
@@ -1146,19 +1159,45 @@ def _emit_rework_completed(
     )
 
 
-async def _persist_plan(run_id: str, plan: dict) -> None:
+#: What a build writes on the run record besides the plan (``core/cuts.py``); stage names are
+#: the ``evidence["stage"]`` each build stage tags its records with.
+RUN_EVIDENCE_KEYS = ("cut_records", "unverified", "skipped")
+BUILD_STAGES = ("director", "tighten", "cut_snap")
+
+
+def _director_settings(settings: dict, run: dict) -> dict:
+    """``settings`` plus the take fluency evidence analyze computed from the raw transcript.
+
+    Only the Director sees it (``director._take_groups_block`` reads ``take_evidence``); the plan's
+    own ``user_settings`` stay as the editor sent them, and the evidence rides on the plan under
+    ``take_evidence`` for the Review screen.
+    """
+    evidence = run.get("take_evidence")
+    return {**settings, "take_evidence": evidence} if evidence else settings
+
+
+async def _persist_plan(run_id: str, plan: dict, run: dict | None = None) -> None:
     """Atomically write ``run['plan']`` and mirror user_settings up one level.
 
     The top-level ``run['user_settings']`` mirror survives clone-run (which
     drops the plan) so the cloned run lands at Configure with the editor's
     last choices pre-populated.
+
+    Also copies L8's evidence lists and the source-timeline check onto the plan and stamps its
+    ``plan_fingerprint`` (L9-E-003, E-005), so the returned plan and the stored one agree.
     """
+    attach_review_data(run_id, run, plan)
 
     def _apply(d: dict) -> None:
         d["plan"] = plan
         settings = plan.get("user_settings")
         if settings is not None:
             d["user_settings"] = settings
+        # The build's own records (director picks, boundary snaps, tightener pauses) live on the
+        # run too: ``core/report.py`` and ``GET /plan-report`` read the run, not the plan.
+        for key in RUN_EVIDENCE_KEYS:
+            if run is not None and key in run:
+                d[key] = run[key]
 
     await state.update(run_id, _apply)
 
@@ -1266,6 +1305,11 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         body.preset,
         body.run_id,
     )
+    # A rebuild replaces what the last build's stages said about its plan (a switch from one
+    # preset to another must not carry the old plan's director picks into the new one).
+    for stage in BUILD_STAGES:
+        cuts.set_stage_records(run, stage, [])
+        cuts.drop_stage_notes(run, stage)
     # Emit started AFTER validation guards so a 400 from an incompatible
     # preset+mode combo (common when the editor presses browser-back and
     # rebuilds with stale settings) doesn't leave a stuck `started` event
@@ -1424,20 +1468,7 @@ async def build_plan(body: BuildPlanRequest) -> dict:
             log.exception("Clip Hunter Director failed for run %s", body.run_id)
             raise HTTPException(status_code=500, detail=f"Clip Hunter Director failed: {exc}")
 
-        from ....cutmaster.core.pipeline import _find_timeline_by_name
-        from ....resolve import _boilerplate  # lazy
-
-        try:
-            _, project, _ = _boilerplate()
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
-
-        tl = _find_timeline_by_name(project, run["timeline_name"])
-        if tl is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"timeline '{run['timeline_name']}' not found (was it renamed?)",
-            )
+        project, tl = await gated_thread("panel:build-plan", open_source_timeline, run)
 
         # Resolve per-candidate segments. Auto-split handles candidates that
         # happen to cross timeline-item boundaries in raw-dump sources.
@@ -1445,8 +1476,8 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         for cand in hunter_plan.candidates:
             segs = candidate_to_segments(cand)
             try:
-                resolved = await asyncio.to_thread(
-                    resolve_segments, tl, segs, video_track=video_track_idx
+                resolved = await gated_thread(
+                    "panel:build-plan", resolve_segments, tl, segs, video_track=video_track_idx
                 )
             except ValueError as exc:
                 raise HTTPException(
@@ -1505,7 +1536,7 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         )
         if coherence is not None:
             run["plan"]["coherence_report"] = _wrap_coherence(coherence)
-        await _persist_plan(body.run_id, run["plan"])
+        await _persist_plan(body.run_id, run["plan"], run)
         return run["plan"]
 
     # v2-13: Short Generator — assembled multi-span reels. Each candidate is
@@ -1546,20 +1577,7 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         # (when active) can map every candidate's span transitions to
         # source frames before the Director call completes. Same tl
         # consumed downstream by resolve_segments per candidate.
-        from ....cutmaster.core.pipeline import _find_timeline_by_name
-        from ....resolve import _boilerplate  # lazy
-
-        try:
-            _, project, _ = _boilerplate()
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
-
-        tl = _find_timeline_by_name(project, run["timeline_name"])
-        if tl is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"timeline '{run['timeline_name']}' not found (was it renamed?)",
-            )
+        project, tl = await gated_thread("panel:build-plan", open_source_timeline, run)
 
         async def _sg_base(eff_settings: dict):
             return await with_timeout(
@@ -1594,11 +1612,14 @@ async def build_plan(body: BuildPlanRequest) -> dict:
                     return await _sg_base(eff)
 
                 def _sg_samples(plan):
-                    return build_short_generator_boundary_samples(
+                    return run_gated(
+                        "panel:boundary-samples",
+                        build_short_generator_boundary_samples,
                         tl,
                         plan.candidates,
                         project=project,
                         video_track=video_track_idx,
+                        gate_timeout=READ_TIMEOUT_S,
                     )
 
                 def _sg_roster(plan):
@@ -1615,6 +1636,8 @@ async def build_plan(body: BuildPlanRequest) -> dict:
                 short_plan = boundary_result.plan
             else:
                 short_plan = await _sg_base(settings_dict)
+        except HTTPException:
+            raise
         except Exception as exc:
             log.exception("Short Generator Director failed for run %s", body.run_id)
             raise HTTPException(status_code=500, detail=f"Short Generator Director failed: {exc}")
@@ -1626,8 +1649,8 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         for cand in short_plan.candidates:
             segs = short_candidate_to_segments(cand)
             try:
-                resolved = await asyncio.to_thread(
-                    resolve_segments, tl, segs, video_track=video_track_idx
+                resolved = await gated_thread(
+                    "panel:build-plan", resolve_segments, tl, segs, video_track=video_track_idx
                 )
             except ValueError as exc:
                 raise HTTPException(
@@ -1687,7 +1710,7 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         )
         if coherence is not None:
             run["plan"]["coherence_report"] = _wrap_coherence(coherence)
-        await _persist_plan(body.run_id, run["plan"])
+        await _persist_plan(body.run_id, run["plan"], run)
         return run["plan"]
 
     # v2-3: Tightener preset forces assembled + reorder_off, re-scrubs the
@@ -1706,29 +1729,23 @@ async def build_plan(body: BuildPlanRequest) -> dict:
             )
 
         # Aggressive scrub: user-provided params win; otherwise preset defaults.
-        if body.user_settings.scrub_params:
-            tight_params = body.user_settings.scrub_params
+        # Only the fields the client set override the preset, so a lone ``tightness`` choice
+        # from the Configure screen does not reset the preset's other scrub defaults.
+        sent = body.user_settings.scrub_params
+        if sent:
+            tight_params = ScrubParams(
+                **{**preset.scrub_defaults, **sent.model_dump(include=sent.model_fields_set)}
+            )
         else:
             tight_params = ScrubParams(**preset.scrub_defaults)
         tight_scrub = scrub(raw_transcript, tight_params)
         tight_scrubbed = tight_scrub.kept
 
-        from ....cutmaster.core.pipeline import _find_timeline_by_name
-        from ....resolve import _boilerplate  # lazy
+        project, tl = await gated_thread("panel:build-plan", open_source_timeline, run)
 
-        try:
-            _, project, _ = _boilerplate()
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
-
-        tl = _find_timeline_by_name(project, run["timeline_name"])
-        if tl is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"timeline '{run['timeline_name']}' not found (was it renamed?)",
-            )
-
-        items = read_items_on_track(tl, track_index=video_track_idx)
+        items = await gated_thread(
+            "panel:build-plan", read_items_on_track, tl, track_index=video_track_idx
+        )
         if not items:
             raise HTTPException(
                 status_code=400,
@@ -1737,7 +1754,16 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         per_item = split_transcript_per_item(tight_scrubbed, items)
         takes = build_take_entries(items, per_item)
 
-        segments = build_tightener_segments(takes, gap_threshold_s=DEFAULT_BLOCK_GAP_S)
+        # plan_tighten returns the same segments plus the evidence for every pause it removed or
+        # kept (L8-E-006, E-009): the records, "not verified" and "left alone" lists ride on the
+        # plan to the Review screen.  Tightness and the dead-air threshold come from tight_params.
+        tightened = plan_tighten(takes, params=tight_params)
+        segments = tightened.segments
+        cuts.set_stage_records(run, "tighten", cuts.records_from_dicts(tightened.cut_records))
+        cuts.add_unverified(
+            run, [cuts.Unverified(**u, stage="tighten") for u in tightened.unverified]
+        )
+        cuts.add_skipped(run, [cuts.Skipped(**s, stage="tighten") for s in tightened.skipped])
         if not segments:
             raise HTTPException(
                 status_code=400,
@@ -1760,8 +1786,8 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         tighten_summary = tightener_stats(raw_transcript, takes, segments)
 
         try:
-            resolved = await asyncio.to_thread(
-                resolve_segments, tl, segments, video_track=video_track_idx
+            resolved = await gated_thread(
+                "panel:build-plan", resolve_segments, tl, segments, video_track=video_track_idx
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=f"source-frame mapping failed: {exc}")
@@ -1785,7 +1811,7 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         )
         if coherence is not None:
             run["plan"]["coherence_report"] = _wrap_coherence(coherence)
-        await _persist_plan(body.run_id, run["plan"])
+        await _persist_plan(body.run_id, run["plan"], run)
         return run["plan"]
 
     # Story-critic Phase 6 — coherence history. Populated by branches that
@@ -1810,26 +1836,18 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         else:
             transcript_for_takes = scrubbed
 
-        from ....cutmaster.core.pipeline import _find_timeline_by_name
-        from ....resolve import _boilerplate  # lazy
-
-        try:
-            _, project, _ = _boilerplate()
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
-
-        tl = _find_timeline_by_name(project, run["timeline_name"])
-        if tl is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"timeline '{run['timeline_name']}' not found (was it renamed?)",
-            )
+        project, tl = await gated_thread("panel:build-plan", open_source_timeline, run)
 
         # Rough cut needs grouping signals (color + flags); Curated only
         # needs the take geometry. Read both through the grouping adapter
         # for Rough cut, fall back to the simpler adapter for Curated.
         if mode == "rough_cut":
-            grouped_items = read_items_with_grouping_signals(tl, track_index=video_track_idx)
+            grouped_items = await gated_thread(
+                "panel:build-plan",
+                read_items_with_grouping_signals,
+                tl,
+                track_index=video_track_idx,
+            )
             if not grouped_items:
                 raise HTTPException(
                     status_code=400,
@@ -1838,7 +1856,9 @@ async def build_plan(body: BuildPlanRequest) -> dict:
             items = to_item_summary(grouped_items)
         else:
             grouped_items = None
-            items = read_items_on_track(tl, track_index=video_track_idx)
+            items = await gated_thread(
+                "panel:build-plan", read_items_on_track, tl, track_index=video_track_idx
+            )
             if not items:
                 raise HTTPException(
                     status_code=400,
@@ -1856,7 +1876,15 @@ async def build_plan(body: BuildPlanRequest) -> dict:
             except Exception as exc:
                 log.info("layer A: expand_curated_plan raised (%s) — skipping", exc)
                 return []
-            return build_boundary_samples(tl, segs, project=project, video_track=video_track_idx)
+            return run_gated(
+                "panel:boundary-samples",
+                build_boundary_samples,
+                tl,
+                segs,
+                project=project,
+                video_track=video_track_idx,
+                gate_timeout=READ_TIMEOUT_S,
+            )
 
         if mode == "rough_cut":
             groups = detect_groups(
@@ -1906,6 +1934,8 @@ async def build_plan(body: BuildPlanRequest) -> dict:
                     curated_plan = boundary_result.plan
                 else:
                     curated_plan = await _rc_base(settings_dict)
+            except HTTPException:
+                raise
             except Exception as exc:
                 log.exception("Rough cut Director failed for run %s", body.run_id)
                 raise HTTPException(status_code=500, detail=f"Rough cut Director failed: {exc}")
@@ -1952,6 +1982,8 @@ async def build_plan(body: BuildPlanRequest) -> dict:
                     curated_plan = boundary_result.plan
                 else:
                     curated_plan = await _cur_base(settings_dict)
+            except HTTPException:
+                raise
             except Exception as exc:
                 log.exception("Curated Director failed for run %s", body.run_id)
                 raise HTTPException(status_code=500, detail=f"Curated Director failed: {exc}")
@@ -2036,22 +2068,11 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         else:
             transcript_for_takes = scrubbed
 
-        from ....cutmaster.core.pipeline import _find_timeline_by_name
-        from ....resolve import _boilerplate  # lazy
+        project, tl = await gated_thread("panel:build-plan", open_source_timeline, run)
 
-        try:
-            _, project, _ = _boilerplate()
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
-
-        tl = _find_timeline_by_name(project, run["timeline_name"])
-        if tl is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"timeline '{run['timeline_name']}' not found (was it renamed?)",
-            )
-
-        items = read_items_on_track(tl, track_index=video_track_idx)
+        items = await gated_thread(
+            "panel:build-plan", read_items_on_track, tl, track_index=video_track_idx
+        )
         if not items:
             raise HTTPException(
                 status_code=400,
@@ -2128,34 +2149,22 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         chapters = (cached_analysis.get("analysis") or {}).get("chapters") or []
         if chapters:
             settings_dict = {**settings_dict, "chapters": chapters}
+        director_settings = _director_settings(settings_dict, run)
         _dump_director_prompt(
             body.run_id,
-            director_mod._prompt(preset, scrubbed, settings_dict),
+            director_mod._prompt(preset, scrubbed, director_settings),
         )
 
         # Resolve tl up front so the Marker + segment resolver can consume
         # it below, AND so v4 Layer A (when active) can map proposed cut
         # boundaries to source frames without a second Resolve round-trip.
-        from ....cutmaster.core.pipeline import _find_timeline_by_name
-        from ....resolve import _boilerplate  # lazy
-
-        try:
-            _, project, _ = _boilerplate()
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
-
-        tl = _find_timeline_by_name(project, run["timeline_name"])
-        if tl is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"timeline '{run['timeline_name']}' not found (was it renamed?)",
-            )
+        project, tl = await gated_thread("panel:build-plan", open_source_timeline, run)
 
         try:
             plan, boundary_result = await _director_or_validated(
                 mode=mode,
                 cut_intent=_cut_intent_for(body, resolved_axes),
-                settings=settings_dict,
+                settings=director_settings,
                 base_call=lambda settings: with_timeout(
                     asyncio.to_thread(
                         build_cut_plan, scrubbed, preset, settings, resolved=resolved_axes
@@ -2168,6 +2177,8 @@ async def build_plan(body: BuildPlanRequest) -> dict:
                 project=project,
                 video_track=video_track_idx,
             )
+        except HTTPException:
+            raise
         except Exception as exc:
             log.exception("Director failed for run %s", body.run_id)
             raise HTTPException(status_code=500, detail=f"Director agent failed: {exc}")
@@ -2182,7 +2193,7 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         # use the catch-all single-pass critic at the bottom of this
         # handler — wired in a follow-up bite.
         async def _rebuild_raw_dump(feedback: dict, *, iteration_index: int):
-            eff = {**settings_dict, "_critic_feedback": feedback}
+            eff = {**director_settings, "_critic_feedback": feedback}
             # Dump the augmented prompt so editors can review what the
             # model was told to fix on this iteration. Lands at
             # ``<run_id>.director_prompt.<N>.txt`` next to the first-pass
@@ -2230,6 +2241,7 @@ async def build_plan(body: BuildPlanRequest) -> dict:
     # as "Director (N attempts, M issues)" so the editor can see when the
     # validator loop went all the way to best-effort instead of converging.
     director_telemetry = _attempt_telemetry(plan)
+    cuts.set_stage_records(run, "director", cuts.records_from_director(plan.selected_clips))
     await state.emit(
         run,
         stage="build_director",
@@ -2286,9 +2298,34 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         status="started",
         message="Mapping segments to Resolve source frames",
     )
+    # Cut points: each boundary is scored against the run's audio evidence and moved, at most
+    # inside the gap it sits in, by ``resolve_segments`` (L8-E-012). The Director's own
+    # ``selected_clips`` stay verbatim word edges; the offsets and their reasons ride in
+    # ``cut_records`` (stage ``cut_snap``) and ``unverified``.
     try:
-        resolved = await asyncio.to_thread(
-            resolve_segments, tl, plan.selected_clips, video_track=video_track_idx
+        tl_fps = await gated_thread("panel:build-plan", _timeline_fps, tl)
+        snap_offsets = cuts.snap_run_plan(run, plan.selected_clips, tl_fps)
+    except (HTTPException, asyncio.CancelledError):
+        raise
+    except Exception as exc:  # aim, never decide: a failed snap leaves the verbatim cut
+        log.warning("cut snap failed for run %s: %s", body.run_id, exc)
+        cuts.add_unverified(
+            run,
+            [
+                cuts.Unverified(
+                    what="cut_snap", why=f"could not score cut points: {exc}", stage="cut_snap"
+                )
+            ],
+        )
+        snap_offsets = None
+    try:
+        resolved = await gated_thread(
+            "panel:build-plan",
+            resolve_segments,
+            tl,
+            plan.selected_clips,
+            video_track=video_track_idx,
+            offsets=snap_offsets,
         )
     except ValueError as exc:
         await state.emit(
@@ -2362,6 +2399,6 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         _, shipped_envelope = _pick_shipped_envelope(coherence_history)
         run["plan"]["coherence_report"] = shipped_envelope
 
-    await _persist_plan(body.run_id, run["plan"])
+    await _persist_plan(body.run_id, run["plan"], run)
 
     return run["plan"]

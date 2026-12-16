@@ -24,7 +24,9 @@ npm run build:install   # → writes dist/ into src/cutmaster_ai/http/static/
 ```
 
 Once `http/static/` is populated, the backend serves the built panel at
-`http://127.0.0.1:8765/`. Dev mode: `npm run dev` proxies `/cutmaster/*`
+`http://127.0.0.1:8765/`. The backend requires a bearer token: `cutmaster-ai-panel`
+prints the URL with `#token=...` on stderr; open that one. For the dev server see
+[`panel/README.md`](panel/README.md#token-dev). Dev mode: `npm run dev` proxies `/cutmaster/*`
 and `/ping` back to the Python server.
 
 ## Resolve plugin packaging

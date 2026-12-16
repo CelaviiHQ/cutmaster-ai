@@ -16,11 +16,14 @@ Reads Resolve; does not mutate anything. Safe for dry-run preview.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from typing import Any
+
 from pydantic import BaseModel
 
 from ..core.director import CutSegment
 from ..media.frame_math import _source_fps, _timeline_fps, _timeline_start_frame
-from .source_mapper import _item_clip_speed
+from .source_mapper import _item_clip_speed, item_source_in_frame, source_span_frames
 
 
 class ResolvedCutSegment(BaseModel):
@@ -54,14 +57,17 @@ def _find_overlapping_pieces(
     items: list,
     seg_start_frame: int,
     seg_end_frame: int,
-) -> list[tuple]:
-    """Return a list of (item, mp_item, tl_in, tl_out) for items that
-    overlap the given timeline-frame range, in timeline order.
+) -> tuple[list[tuple], list[str]]:
+    """Return (pieces, skip_warnings) for items overlapping the given range.
 
-    Raises ``ValueError`` if an overlapping item has no media pool item
-    (compound clips / nested timelines are not yet supported).
+    Items without a MediaPoolItem (Smooth Cut transitions, Fusion generators,
+    adjustment clips, compounds, nested timelines) are skipped — they
+    typically span only a handful of frames between real clips, so dropping
+    them leaves the surrounding pieces intact and the audible cut unchanged.
+    Each skip emits a warning string the caller can surface to the user.
     """
     pieces: list[tuple] = []
+    skip_warnings: list[str] = []
     for item in items:
         item_start = item.GetStart()
         item_end = item.GetEnd()  # exclusive
@@ -71,17 +77,30 @@ def _find_overlapping_pieces(
             continue
         mp_item = item.GetMediaPoolItem()
         if mp_item is None:
-            raise ValueError(
-                f"timeline item '{item.GetName()}' at [{item_start}, {item_end}] "
-                "has no media pool item (compound / nested / generator). "
-                "auto-split requires simple source clips."
+            skip_warnings.append(
+                f"skipped non-clip item '{item.GetName()}' at [{item_start}, {item_end}] "
+                f"({item_end - item_start}f) — no media pool item "
+                "(transition / generator / compound)"
             )
+            continue
         pieces.append((item, mp_item, tl_in, tl_out))
-    return pieces
+    return pieces, skip_warnings
+
+
+def _snap_frames(offsets: Sequence[Mapping[str, Any]] | None, index: int, side: str) -> int:
+    """``offsets[index][side]["offset_frames"]`` (``cut_snap.snap_plan_boundaries``), else 0."""
+    try:
+        return int(offsets[index][side]["offset_frames"]) if offsets else 0
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0
 
 
 def resolve_segments(
-    tl, segments: list[CutSegment], *, video_track: int | None = None
+    tl,
+    segments: list[CutSegment],
+    *,
+    video_track: int | None = None,
+    offsets: Sequence[Mapping[str, Any]] | None = None,
 ) -> list[ResolvedCutSegment]:
     """Turn timeline-seconds segments into source-frame pieces.
 
@@ -90,7 +109,10 @@ def resolve_segments(
     video track), raises :class:`ValueError`.
 
     ``video_track`` is 1-based; ``None`` auto-picks via
-    :func:`track_picker.pick_video_track`.
+    :func:`track_picker.pick_video_track`. ``offsets`` is ``snap_plan_boundaries(...)["offsets"]``
+    (one row per segment): each segment's head and tail move by their ``offset_frames``
+    (timeline frames, inside the gap they were scored in) before the pieces are cut, so every
+    downstream frame (source range, timeline range, seconds) agrees. ``None`` changes nothing.
     """
     from .track_picker import pick_video_track
 
@@ -103,34 +125,57 @@ def resolve_segments(
 
     out: list[ResolvedCutSegment] = []
 
-    for seg in segments:
-        seg_start_frame = tl_start + round(seg.start_s * fps)
-        seg_end_frame = tl_start + round(seg.end_s * fps)
+    for seg_index, seg in enumerate(segments):
+        seg_start_frame = (
+            tl_start + round(seg.start_s * fps) + _snap_frames(offsets, seg_index, "start")
+        )
+        seg_end_frame = tl_start + round(seg.end_s * fps) + _snap_frames(offsets, seg_index, "end")
 
         if seg_end_frame <= seg_start_frame:
             raise ValueError(f"segment [{seg.start_s},{seg.end_s}]s has non-positive duration")
 
-        try:
-            pieces = _find_overlapping_pieces(items, seg_start_frame, seg_end_frame)
-        except ValueError as exc:
-            raise ValueError(f"segment [{seg.start_s:.3f},{seg.end_s:.3f}]s: {exc}")
+        pieces, skip_warnings = _find_overlapping_pieces(items, seg_start_frame, seg_end_frame)
 
         if not pieces:
+            extra = f" ({'; '.join(skip_warnings)})" if skip_warnings else ""
             raise ValueError(
                 f"segment [{seg.start_s:.3f},{seg.end_s:.3f}]s does not overlap "
-                f"any item on video track 1"
+                f"any item on video track 1{extra}"
             )
 
-        part_total = len(pieces)
-        for i, (item, mp_item, tl_in, tl_out) in enumerate(pieces):
+        # An item whose source in-point cannot be read is skipped with a warning:
+        # defaulting it to 0 would place the source at the start of the file.
+        readable: list[tuple] = []
+        for item, mp_item, tl_in, tl_out in pieces:
+            in_frame = item_source_in_frame(item)
+            if in_frame is None:
+                skip_warnings.append(
+                    f"skipped item '{item.GetName()}' at [{item.GetStart()}, {item.GetEnd()}] — "
+                    "source in-point unreadable (not a media-backed item)"
+                )
+                continue
+            speed = _item_clip_speed(item, mp_item)
+            if speed <= 0:
+                # A freeze reads 0%, a reverse is negative, and a nested timeline item reads
+                # 0% too (measured on 21.2.1.7): none is a forward source range.
+                skip_warnings.append(
+                    f"skipped item '{item.GetName()}' at [{item.GetStart()}, {item.GetEnd()}] — "
+                    f"speed reads {speed * 100:g}% (freeze, reverse or nested timeline); "
+                    "it cannot be cut as a source range"
+                )
+                continue
+            readable.append((item, mp_item, tl_in, tl_out, in_frame, speed))
+        if not readable:
+            extra = f" ({'; '.join(skip_warnings)})" if skip_warnings else ""
+            raise ValueError(
+                f"segment [{seg.start_s:.3f},{seg.end_s:.3f}]s has no item with a readable "
+                f"source in-point{extra}"
+            )
+
+        part_total = len(readable)
+        for i, (item, mp_item, tl_in, tl_out, left_offset, speed) in enumerate(readable):
             offset_in_item = tl_in - item.GetStart()  # timeline-frames
             duration = tl_out - tl_in  # timeline-frames
-            speed = _item_clip_speed(item, mp_item)
-            try:
-                left_offset = int(item.GetLeftOffset() or 0)
-            except Exception:
-                left_offset = 0
-
             # Source-vs-timeline fps: AppendToTimeline wants startFrame/endFrame
             # in source-media frames. A 30 fps clip on a 24 fps timeline needs
             # its timeline-frame offsets scaled by source_fps / tl_fps, else
@@ -140,7 +185,13 @@ def resolve_segments(
             fps_ratio = (src_fps / fps) if fps > 0 else 1.0
 
             src_in = left_offset + int(round(offset_in_item * fps_ratio * speed))
-            src_out = left_offset + int(round((offset_in_item + duration) * fps_ratio * speed))
+            if speed == 1.0:
+                # Resolve floors a ranged append's duration when the media rate differs from
+                # the timeline's (floor(N * tl_fps / src_fps), measured live), so the range is
+                # sized to land on ``duration`` exactly, not on the nearest source frame.
+                src_out = src_in + source_span_frames(duration, src_fps, fps)
+            else:
+                src_out = left_offset + int(round((offset_in_item + duration) * fps_ratio * speed))
 
             piece_start_s = (tl_in - tl_start) / fps
             piece_end_s = (tl_out - tl_start) / fps
@@ -153,7 +204,7 @@ def resolve_segments(
                     else f"(part {i + 1}/{part_total})"
                 )
 
-            warnings: list[str] = []
+            warnings: list[str] = list(skip_warnings) if i == 0 else []
             if speed != 1.0:
                 warnings.append(f"speed-ramped source ({speed}×) — verify in viewer")
             if abs(src_fps - fps) > 0.01:

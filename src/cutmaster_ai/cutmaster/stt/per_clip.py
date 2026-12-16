@@ -16,7 +16,9 @@ v2-6 runs STT per timeline audio item:
     prompt can show a metadata table
 
 Cache: per-clip results keyed by ``(source_path, src_in_frame, src_out_frame)``
-land under ``~/.cutmaster/cutmaster/per-clip-stt/<sha1>.json``. Re-running
+land under ``~/.cutmaster/cutmaster/per-clip-stt/v2/<provider>/<sha1>.json``, each with the
+signature of what made it (provider, model, language, source size and mtime: ``core.cache_sig``),
+so a re-rendered source, another model or another language is a miss, not a stale hit. Re-running
 analyze on a modified timeline only re-transcribes items whose source range
 changed; untouched takes are loaded from disk (a full re-transcribe of a
 15-take wedding interview dropped from ~40s to ~4s in the prototype).
@@ -32,15 +34,15 @@ import asyncio
 import hashlib
 import json
 import logging
-import shutil
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from ..media import tools
 
 log = logging.getLogger("cutmaster-ai.cutmaster.per_clip_stt")
 
 
-CACHE_ROOT = Path.home() / ".cutmaster" / "cutmaster" / "per-clip-stt"
+CACHE_ROOT = Path.home() / ".cutmaster" / "cutmaster" / "per-clip-stt" / "v2"
 
 
 @dataclass
@@ -69,6 +71,9 @@ class ClipAudioSpec:
     # [(source_path, in_s, out_s), ...] — one entry per contiguous file range.
     segments: list[tuple[str, float, float]] = field(default_factory=list)
     wav_path: str = ""  # filled by extract_per_clip_audio
+    # Source seconds consumed per timeline second (a retimed item). ``segments`` already
+    # spans ``duration_s * speed`` of source; extraction stretches it back to ``duration_s``.
+    speed: float = 1.0
 
     @property
     def cache_key(self) -> str:
@@ -110,6 +115,7 @@ def build_clip_audio_specs(tl, track_index: int | None = None, project=None) -> 
     compounds, broken links) are skipped with a warning so the pipeline
     can surface which takes need attention.
     """
+    from ..media.ffmpeg_audio import apply_item_speed
     from ..media.frame_math import _timeline_fps, _timeline_start_frame
     from ..media.source_resolver import resolve_item_to_segments
     from ..resolve_ops.track_picker import pick_audio_tracks
@@ -143,6 +149,17 @@ def build_clip_audio_specs(tl, track_index: int | None = None, project=None) -> 
             )
             continue
 
+        # A retimed item plays ``speed`` source seconds per timeline second.
+        segments, speed, skip_reason = apply_item_speed(item, mp_item, segments)
+        if not segments:
+            log.warning(
+                "Audio item %d ('%s') skipped: %s",
+                idx,
+                mp_item.GetName() or "?",
+                skip_reason,
+            )
+            continue
+
         duration_frames = item.GetDuration()
         timeline_offset_frame = item.GetStart() - tl_start
         seg_tuples = [(str(s.path), s.in_s, s.out_s) for s in segments]
@@ -165,6 +182,7 @@ def build_clip_audio_specs(tl, track_index: int | None = None, project=None) -> 
                 timeline_offset_s=timeline_offset_frame / fps,
                 duration_s=duration_frames / fps,
                 segments=seg_tuples,
+                speed=speed,
             )
         )
 
@@ -177,8 +195,24 @@ def build_clip_audio_specs(tl, track_index: int | None = None, project=None) -> 
 
 
 def _require_ffmpeg() -> None:
-    if not shutil.which("ffmpeg"):
-        raise FileNotFoundError("ffmpeg is not on PATH.")
+    tools.require_tool("ffmpeg")
+
+
+def _extract_wav(
+    seg_path: str,
+    in_s: float,
+    out_s: float,
+    wav: Path,
+    sample_rate: int,
+    channels: int,
+    speed: float = 1.0,
+) -> None:
+    """One ffmpeg range-extract to a mono WAV. Raises ``RuntimeError`` on failure or timeout."""
+    from ..media.ffmpeg_audio import extract_range_wav  # lazy
+
+    extract_range_wav(
+        seg_path, in_s, out_s, wav, sample_rate, channels, speed, what="ffmpeg per-clip extract"
+    )
 
 
 def extract_per_clip_audio(
@@ -211,6 +245,7 @@ def extract_per_clip_audio(
 
         # Validate sources up front so we fail fast rather than mid-concat.
         for seg_path, _, _ in segments:
+            tools.refuse_option_like(seg_path)
             p = Path(seg_path)
             if not p.exists():
                 raise FileNotFoundError(f"Source file missing: {p}")
@@ -219,34 +254,8 @@ def extract_per_clip_audio(
             seg_path, in_s, out_s = segments[0]
             # Single-segment fast path.
             if out_s is None:
-                out_s = in_s + spec.duration_s
-            r = subprocess.run(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-loglevel",
-                    "error",
-                    "-ss",
-                    f"{in_s:.3f}",
-                    "-to",
-                    f"{out_s:.3f}",
-                    "-i",
-                    seg_path,
-                    "-vn",
-                    "-ac",
-                    str(channels),
-                    "-ar",
-                    str(sample_rate),
-                    str(wav),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if r.returncode != 0:
-                raise RuntimeError(
-                    f"ffmpeg per-clip extract failed on {Path(seg_path).name}: {r.stderr.strip()}"
-                )
+                out_s = in_s + spec.duration_s * spec.speed
+            _extract_wav(seg_path, in_s, out_s, wav, sample_rate, channels, spec.speed)
         else:
             # Multi-segment: extract each to a temp wav then concat.
             with tempfile.TemporaryDirectory() as tmp:
@@ -254,41 +263,16 @@ def extract_per_clip_audio(
                 seg_wavs: list[Path] = []
                 for i, (seg_path, in_s, out_s) in enumerate(segments):
                     seg_wav = tmp_dir / f"seg_{i:03d}.wav"
-                    r = subprocess.run(
-                        [
-                            "ffmpeg",
-                            "-y",
-                            "-loglevel",
-                            "error",
-                            "-ss",
-                            f"{in_s:.3f}",
-                            "-to",
-                            f"{out_s:.3f}",
-                            "-i",
-                            seg_path,
-                            "-vn",
-                            "-ac",
-                            str(channels),
-                            "-ar",
-                            str(sample_rate),
-                            str(seg_wav),
-                        ],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    if r.returncode != 0:
-                        raise RuntimeError(
-                            f"ffmpeg per-clip extract (segment {i}) failed on "
-                            f"{Path(seg_path).name}: {r.stderr.strip()}"
-                        )
+                    try:
+                        _extract_wav(seg_path, in_s, out_s, seg_wav, sample_rate, channels)
+                    except RuntimeError as exc:
+                        raise RuntimeError(f"{exc} (segment {i})") from exc
                     seg_wavs.append(seg_wav)
 
                 concat_list = tmp_dir / "concat.txt"
                 concat_list.write_text("".join(f"file '{w}'\n" for w in seg_wavs))
-                r = subprocess.run(
-                    [
-                        "ffmpeg",
+                r = tools.run(
+                    tools.ffmpeg(
                         "-y",
                         "-loglevel",
                         "error",
@@ -301,10 +285,9 @@ def extract_per_clip_audio(
                         "-c",
                         "copy",
                         str(wav),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                    ),
+                    tools.CONCAT_TIMEOUT_S,
+                    "ffmpeg per-clip concat",
                 )
                 if r.returncode != 0:
                     raise RuntimeError(f"ffmpeg per-clip concat failed: {r.stderr.strip()}")
@@ -320,25 +303,27 @@ def _probe_fps(src: Path) -> float:
     Audio-only sources return 0 — the caller uses timeline-derived duration
     in that case, so we just need a non-zero divisor.
     """
-    if not shutil.which("ffprobe"):
+    tools.refuse_option_like(src)
+    if not tools.find_tool("ffprobe"):
         return 24.0
-    r = subprocess.run(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=r_frame_rate",
-            "-of",
-            "json",
-            str(src),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        r = tools.run(
+            tools.ffprobe(
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=r_frame_rate",
+                "-of",
+                "json",
+                str(src),
+            ),
+            tools.FFPROBE_TIMEOUT_S,
+            f"ffprobe of {src.name}",
+        )
+    except RuntimeError:
+        return 24.0
     if r.returncode != 0:
         return 24.0
     try:
@@ -365,11 +350,34 @@ def cache_path_for(spec: ClipAudioSpec, root: Path | None = None) -> Path:
     return base / f"{spec.cache_key}.json"
 
 
+def cache_meta(
+    spec: ClipAudioSpec,
+    provider: str | None,
+    model: str | None = None,
+    language: str | None = None,
+) -> dict:
+    """The signature meta a transcript of ``spec`` made now would carry (``core.cache_sig``)."""
+    from ..core import cache_sig
+
+    return cache_sig.build_meta(
+        "per_clip_stt",
+        provider=(provider or "").lower() or None,
+        model=model,
+        language=language,
+        **cache_sig.source_parts(*(seg[0] for seg in spec.segments)),
+    )
+
+
 def load_cached_words(
     spec: ClipAudioSpec,
     root: Path | None = None,
+    meta: dict | None = None,
 ) -> list[dict] | None:
-    """Return the cached word list for ``spec`` or None on miss."""
+    """Return the cached word list for ``spec`` or None on miss.
+
+    With ``meta`` (from :func:`cache_meta`) the entry must carry the same signature: a
+    different provider, model, language or source file is a miss, logged with the reason.
+    """
     path = cache_path_for(spec, root)
     if not path.exists():
         return None
@@ -381,6 +389,11 @@ def load_cached_words(
     words = payload.get("words")
     if not isinstance(words, list):
         return None
+    if meta is not None:
+        from ..core import cache_sig
+
+        if cache_sig.check(payload.get("meta"), meta, f"per-clip STT {spec.source_name}"):
+            return None
     return words
 
 
@@ -388,6 +401,7 @@ def save_cached_words(
     spec: ClipAudioSpec,
     words: list[dict],
     root: Path | None = None,
+    meta: dict | None = None,
 ) -> None:
     path = cache_path_for(spec, root)
     payload = {
@@ -397,6 +411,8 @@ def save_cached_words(
         "source_out_frame": spec.source_out_frame,
         "words": words,
     }
+    if meta is not None:
+        payload["meta"] = meta
     path.write_text(json.dumps(payload))
 
 
@@ -472,6 +488,8 @@ async def transcribe_per_clip(
     max_concurrency: int = 4,
     transcribe_fn=None,
     provider: str | None = None,
+    model: str | None = None,
+    language: str | None = None,
 ) -> tuple[list[dict], dict]:
     """Run STT across every spec, returning ``(stitched_transcript, stats)``.
 
@@ -490,21 +508,30 @@ async def transcribe_per_clip(
     serves a stale cross-provider transcript. Tests supply an explicit
     ``cache_root`` and bypass that logic.
 
+    ``model`` and ``language`` are passed to the provider and are part of the cache signature,
+    as are the provider and each source file's size and mtime (:func:`cache_meta`).
+
     Stats: ``{"cache_hits": n, "cache_misses": n, "dropped": n}``.
     """
     if transcribe_fn is None:
-        transcribe_fn = _make_default_transcribe(provider)
+        transcribe_fn = _make_default_transcribe(provider, model, language)
 
     if cache_root is None and provider:
         cache_root = CACHE_ROOT / provider.lower()
+    if model is None and provider:
+        from . import registry
+
+        model = registry.default_model(provider)
 
     sem = asyncio.Semaphore(max(1, max_concurrency))
     results: list[list[dict]] = [[] for _ in specs]
     stats = {"cache_hits": 0, "cache_misses": 0, "dropped": 0}
 
     async def _one(i: int, spec: ClipAudioSpec) -> None:
+        # A caller that names no provider (a test with its own ``transcribe_fn``) gets no signature.
+        meta = cache_meta(spec, provider, model, language) if (provider or language) else None
         if use_cache:
-            cached = load_cached_words(spec, cache_root)
+            cached = load_cached_words(spec, cache_root, meta)
             if cached is not None:
                 results[i] = cached
                 stats["cache_hits"] += 1
@@ -513,7 +540,7 @@ async def transcribe_per_clip(
         async with sem:
             words = await asyncio.to_thread(transcribe_fn, spec)
         if use_cache:
-            save_cached_words(spec, words, cache_root)
+            save_cached_words(spec, words, cache_root, meta)
         results[i] = words
 
     await asyncio.gather(*(_one(i, s) for i, s in enumerate(specs)))
@@ -523,8 +550,10 @@ async def transcribe_per_clip(
     return stitched, stats
 
 
-def _make_default_transcribe(provider: str | None):
-    """Bind ``provider`` into a closure matching ``transcribe_fn``'s signature."""
+def _make_default_transcribe(
+    provider: str | None, model: str | None = None, language: str | None = None
+):
+    """Bind ``provider`` (and model, language) into a closure matching ``transcribe_fn``'s signature."""
 
     def _run(spec: ClipAudioSpec) -> list[dict]:
         if not spec.wav_path:
@@ -534,7 +563,10 @@ def _make_default_transcribe(provider: str | None):
             )
         from . import transcribe_audio  # lazy
 
-        resp = transcribe_audio(Path(spec.wav_path), provider=provider)
+        if model is None and language is None:
+            resp = transcribe_audio(Path(spec.wav_path), provider=provider)
+        else:
+            resp = transcribe_audio(Path(spec.wav_path), model, provider, language=language)
         return [w.model_dump() for w in resp.words]
 
     return _run

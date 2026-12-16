@@ -266,6 +266,7 @@ def read_items_with_grouping_signals(tl, track_index: int | None = None) -> list
     :func:`track_picker.pick_video_track`.
     """
     from ..media.frame_math import _timeline_fps, _timeline_start_frame
+    from .track_items import non_transition_items
     from .track_picker import pick_video_track
 
     if track_index is None:
@@ -273,7 +274,7 @@ def read_items_with_grouping_signals(tl, track_index: int | None = None) -> list
 
     fps = _timeline_fps(tl)
     tl_start_frame = _timeline_start_frame(tl)
-    items = tl.GetItemListInTrack("video", track_index) or []
+    items = non_transition_items(tl, "video", track_index)
 
     out: list[GroupedItem] = []
     for idx, item in enumerate(items):

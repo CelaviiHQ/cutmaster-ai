@@ -1,0 +1,22 @@
+# {{NAME}}: starting scaffold for a Resolve Python 3 script (Workspace > Scripts, or a terminal).
+# Scripts started from inside Resolve already have `resolve`, `fusion` and `bmd` as globals; the guard
+# below obtains `resolve` only when it is missing. Standard library only (Resolve's bundled Python
+# has no pip and does not see other virtual environments).
+# Pattern after davinci-resolve-mcp v5.14.48 (MIT; Copyright (c) 2025-2026 DaVinci Resolve MCP Contributors and Bradford Operations LLC).
+
+if "resolve" not in globals() or not hasattr(resolve, "GetVersion"):
+    import DaVinciResolveScript as dvr_script
+
+    resolve = dvr_script.scriptapp("Resolve")
+
+
+def main():
+    project = resolve.GetProjectManager().GetCurrentProject()
+    if not project:
+        print("[{{NAME}}] No project open.")
+        return
+    print(f"[{{NAME}}] Resolve {resolve.GetVersionString()}, project {project.GetName()}")
+    # Implement your logic here.
+
+
+main()

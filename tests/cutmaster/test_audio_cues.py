@@ -228,7 +228,9 @@ def test_compute_audio_cues_falls_back_to_pause_only(tmp_path, monkeypatch):
     cues = audio_cues.compute_audio_cues(wav, words, use_cache=False)
     assert len(cues) == 2
     assert cues[1]["pause_before_ms"] == 1000
-    assert cues[0]["is_silence_tail"] is False  # no silence signal
+    # No envelope: the gate cannot be calibrated, so the silence flag is unset (not False):
+    # "could not tell" must not read as "no silence" (L8-E-010).
+    assert "is_silence_tail" not in cues[0]
     assert cues[0]["rms_db_delta"] == 0.0  # no envelope
 
 

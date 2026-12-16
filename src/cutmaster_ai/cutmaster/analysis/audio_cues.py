@@ -10,14 +10,20 @@ For every scrubbed word the layer attaches an ``audio_cue`` dict:
       "pause_before_ms":  int   # silence before the word's start
       "pause_after_ms":   int   # silence after the word's end
       "rms_db_delta":     float # this word's mean RMS minus previous word's
-      "is_silence_tail":  bool  # silence ≥ 400ms at ≤ -40dB directly after
+      "is_silence_tail":  bool  # silence ≥ 400ms under the gate directly after
+                                # (absent when the gate is unusable)
     }
 
 Derivations:
 
 - **Pauses** — pure arithmetic on STT timestamps. No ffmpeg.
-- **Silence regions** — one ffmpeg ``silencedetect`` pass per WAV.
 - **RMS envelope** — one ffmpeg ``astats`` pass per WAV at 100ms window.
+- **Silence regions** — calibrated from that envelope (L8-E-010, ``media/silence_gate``):
+  the gate is measured from the material's own dynamics and spans are the stretches of the
+  envelope under it. When the separation between room tone and speech is not credible the
+  gate is unusable, ``is_silence_tail`` is left unset on every word and an ``unverified``
+  item says why; the fixed -40 dB is never used as a guess. The legacy fixed-gate path
+  (``gate="fixed"``, ffmpeg ``silencedetect``) stays for callers that ask for it.
 
 Laughter / breath detection is explicitly deferred to v4.1 because
 spectral features need numpy, which the repo otherwise avoids. The
@@ -37,10 +43,13 @@ import hashlib
 import json
 import logging
 import re
-import shutil
-import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from ..core import cache_sig
+from ..data.tightness import tightness_settings
+from ..media import tools
+from ..media.silence_gate import GateResult, calibrate_gate, spans_below_gate
 
 log = logging.getLogger("cutmaster-ai.cutmaster.audio_cues")
 
@@ -74,28 +83,56 @@ MAX_CUE_ROWS = 120
 # ---------------------------------------------------------------------------
 
 
-def _cache_key(wav_path: Path) -> str:
-    """sha1(path + size + mtime) so cache invalidates on WAV regeneration.
+#: Bumped when the cached payload gains fields; an entry without it is a miss.
+CACHE_SCHEMA = 2
+
+
+def gate_signature(tightness: str | None, gate_mode: str = "auto") -> str:
+    """Everything about the silence gate that changes the cached cues (L8-E-010, E-024)."""
+    from ..media import silence_gate as g
+
+    t = tightness_settings(tightness)
+    return (
+        f"{gate_mode}|{tightness or 'tight'}|{g.GATE_MIN_DB}|{g.GATE_MAX_DB}|{g.GATE_FRACTION}|"
+        f"{g.MIN_SEPARATION_DB}|{g.HYSTERESIS_DB}|{t.min_strip_s}|"
+        f"{t.guard_pre_frames}|{t.guard_post_frames}"
+    )
+
+
+def _cache_key(wav_path: Path, signature: str = "") -> str:
+    """sha1(path + size + mtime + gate signature) so cache invalidates on WAV regeneration.
 
     The pipeline rebuilds the concat WAV on every analyze, so path alone
     would falsely hit the cache after a re-analyze. Including mtime +
     size keeps the cache useful for clone-runs / dry re-invocations on
-    the same WAV.
+    the same WAV. The gate signature keeps a change of tightness or gate
+    parameters from serving cues derived under the old gate.
     """
     try:
         stat = wav_path.stat()
         key_material = f"{wav_path}|{stat.st_size}|{stat.st_mtime_ns}"
     except OSError:
         key_material = str(wav_path)
+    if signature:
+        key_material += f"|{signature}"
     return hashlib.sha1(key_material.encode("utf-8")).hexdigest()
 
 
-def _cache_path(wav_path: Path) -> Path:
-    return CACHE_ROOT / _cache_key(wav_path) / "cues.json"
+def _cache_meta(wav_path: Path, signature: str = "") -> dict:
+    """What a cue entry made now depends on (``core.cache_sig``, L8-E-024): the gate parameters
+    (``gate_signature``) and the WAV's size and mtime. Stored beside the cues; a read whose meta
+    differs is a miss that logs why (``gate_changed``, ``source_modified``, ``version_changed``)."""
+    return cache_sig.build_meta(
+        "audio_cues", gate=signature or None, **cache_sig.source_parts(wav_path)
+    )
 
 
-def _load_cached(wav_path: Path) -> list[dict] | None:
-    path = _cache_path(wav_path)
+def _cache_path(wav_path: Path, signature: str = "") -> Path:
+    return CACHE_ROOT / _cache_key(wav_path, signature) / "cues.json"
+
+
+def _load_payload(wav_path: Path, signature: str = "") -> dict | None:
+    path = _cache_path(wav_path, signature)
     if not path.exists():
         return None
     try:
@@ -103,17 +140,32 @@ def _load_cached(wav_path: Path) -> list[dict] | None:
     except Exception as exc:
         log.warning("audio-cues cache %s unreadable: %s", path, exc)
         return None
-    cues = payload.get("cues")
-    if not isinstance(cues, list):
+    if not isinstance(payload, dict) or not isinstance(payload.get("cues"), list):
         return None
-    return cues
+    if cache_sig.check(payload.get("meta"), _cache_meta(wav_path, signature), "audio cues"):
+        return None
+    return payload
 
 
-def _save_cached(wav_path: Path, cues: list[dict]) -> None:
-    path = _cache_path(wav_path)
+def _load_cached(wav_path: Path, signature: str = "") -> list[dict] | None:
+    payload = _load_payload(wav_path, signature)
+    return None if payload is None else payload["cues"]
+
+
+def _save_cached(
+    wav_path: Path, cues: list[dict], extra: dict | None = None, signature: str = ""
+) -> None:
+    path = _cache_path(wav_path, signature)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        path.write_text(json.dumps({"wav_path": str(wav_path), "cues": cues}))
+        payload = {
+            "wav_path": str(wav_path),
+            "cues": cues,
+            "schema": CACHE_SCHEMA,
+            "meta": _cache_meta(wav_path, signature),
+        }
+        payload.update(extra or {})
+        path.write_text(json.dumps(payload))
     except OSError as exc:
         log.warning("audio-cues cache write failed (%s): %s", path, exc)
 
@@ -124,8 +176,20 @@ def _save_cached(wav_path: Path, cues: list[dict]) -> None:
 
 
 def _require_ffmpeg() -> None:
-    if not shutil.which("ffmpeg"):
-        raise FileNotFoundError("ffmpeg is not on PATH.")
+    tools.require_tool("ffmpeg")
+
+
+def _scan(cmd: list[str], what: str, wav_path: Path):
+    """Run one analysis pass; ``None`` (with a warning) when it fails or times out."""
+    try:
+        r = tools.run(cmd, tools.SCAN_TIMEOUT_S, f"{what} on {wav_path.name}")
+    except RuntimeError as exc:
+        log.warning("%s", exc)
+        return None
+    if r.returncode != 0:
+        log.warning("%s failed on %s: %s", what, wav_path.name, r.stderr.strip()[:200])
+        return None
+    return r
 
 
 _SILENCE_START_RE = re.compile(r"silence_start:\s*([\d.]+)")
@@ -149,10 +213,7 @@ def probe_silences(
     "no silence signal" and continues with pause-only cues.
     """
     _require_ffmpeg()
-    cmd = [
-        "ffmpeg",
-        "-nostdin",
-        "-hide_banner",
+    cmd = tools.ffmpeg(
         "-i",
         str(wav_path),
         "-af",
@@ -160,10 +221,9 @@ def probe_silences(
         "-f",
         "null",
         "-",
-    ]
-    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if r.returncode != 0:
-        log.warning("silencedetect failed on %s: %s", wav_path.name, r.stderr.strip()[:200])
+    )
+    r = _scan(cmd, "silencedetect", wav_path)
+    if r is None:
         return []
 
     silences: list[tuple[float, float]] = []
@@ -196,7 +256,10 @@ def probe_rms_envelope(
     Uses ``asetnsamples`` to chunk audio into fixed-length windows,
     then ``astats`` with ``metadata=1:reset=1`` to emit per-chunk
     Overall.RMS_level, and ``ametadata=mode=print`` to dump those
-    metadata lines to stdout.
+    metadata lines to stdout. ``astats`` is limited to the one measure
+    and ``ametadata`` to the one key: measured on 11 minutes of speech
+    that is 0.36 s against 1.2 s, and 13k log lines against 309k (an
+    hour-long source would otherwise hold ~130 MB of log text in memory).
 
     ``-inf`` / ``nan`` RMS values (pure silence chunks) are normalised
     to a conservative floor of -100 dB so downstream arithmetic (deltas)
@@ -205,26 +268,22 @@ def probe_rms_envelope(
     _require_ffmpeg()
     # Samples per window = sample_rate * window_ms / 1000.
     nsamples = max(1, int(sample_rate * window_ms / 1000))
-    cmd = [
-        "ffmpeg",
-        "-nostdin",
-        "-hide_banner",
+    cmd = tools.ffmpeg(
         "-i",
         str(wav_path),
         "-af",
         (
             f"aresample={sample_rate},"
             f"asetnsamples=n={nsamples}:p=0,"
-            "astats=metadata=1:reset=1,"
-            "ametadata=mode=print"
+            "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,"
+            "ametadata=mode=print:key=lavfi.astats.Overall.RMS_level"
         ),
         "-f",
         "null",
         "-",
-    ]
-    r = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if r.returncode != 0:
-        log.warning("astats pass failed on %s: %s", wav_path.name, r.stderr.strip()[:200])
+    )
+    r = _scan(cmd, "astats pass", wav_path)
+    if r is None:
         return []
 
     # ametadata=print emits to stdout for stream 0 audio; different
@@ -375,11 +434,15 @@ def derive_cues(
     words: list[dict],
     silences: list[tuple[float, float]],
     envelope: list[tuple[float, float]],
+    *,
+    silence_known: bool = True,
 ) -> list[dict]:
     """Pure: (words, silences, rms_envelope) → list of per-word cue dicts.
 
     Separated from the ffmpeg-running orchestrator so tests can
-    exercise the arithmetic without invoking ffmpeg.
+    exercise the arithmetic without invoking ffmpeg. ``silence_known=False``
+    (no usable gate) leaves ``is_silence_tail`` out of every cue: "could not
+    tell" must not read as "no silence".
     """
     pauses = _word_pauses(words)
     tails = _silence_tails(words, silences)
@@ -391,8 +454,9 @@ def derive_cues(
         cue: dict = {
             "pause_before_ms": before,
             "pause_after_ms": after,
-            "is_silence_tail": tails[i],
         }
+        if silence_known:
+            cue["is_silence_tail"] = tails[i]
         current = rms_means[i]
         prev = rms_means[i - 1] if i > 0 else None
         if current is not None and prev is not None:
@@ -408,30 +472,65 @@ def derive_cues(
 # ---------------------------------------------------------------------------
 
 
-def compute_audio_cues(
+@dataclass
+class AudioCueResult:
+    """Cues plus the evidence they were derived from.
+
+    ``gate`` is the calibrated silence gate (``None`` on the fixed-gate path); ``silences``
+    are the spans under it; ``envelope`` is the 100 ms RMS envelope (``[(t, db)]``, rounded);
+    ``unverified`` lists what could not be analysed, as ``{"what", "why"}`` items for
+    ``run["unverified"]`` (L8-E-006): nothing downstream may read them as "analysed, fine".
+    """
+
+    cues: list[dict]
+    gate: GateResult | None = None
+    silences: list[tuple[float, float]] = field(default_factory=list)
+    envelope: list[tuple[float, float]] = field(default_factory=list)
+    unverified: list[dict] = field(default_factory=list)
+
+
+def _result_extra(r: AudioCueResult) -> dict:
+    return {
+        "gate": r.gate.to_dict() if r.gate else None,
+        "silences": [[round(a, 3), round(b, 3)] for a, b in r.silences],
+        "envelope": [[round(t, 2), round(db, 1)] for t, db in r.envelope],
+        "unverified": r.unverified,
+    }
+
+
+def analyze_audio_cues(
     wav_path: Path,
     words: list[dict],
     *,
+    tightness: str | None = None,
+    gate: str = "auto",
     use_cache: bool = True,
-) -> list[dict]:
-    """Main entry: run ffmpeg twice (silencedetect + astats), derive cues.
+) -> AudioCueResult:
+    """Main entry: RMS envelope, calibrated silence gate, spans under it, per-word cues.
 
-    Returns the per-word cue list (parallel to ``words``). Any ffmpeg
-    failure falls back to pause-only cues so the stage never blocks
-    analyze progression. The cache short-circuits subsequent calls on
-    the same WAV unless its size/mtime changed.
+    ``gate="auto"`` (default) calibrates the gate from the envelope (L8-E-010). When the
+    material has no credible silence level, or the envelope could not be read,
+    ``is_silence_tail`` is left unset and ``unverified`` says why. ``gate="fixed"`` is the
+    legacy path: ffmpeg ``silencedetect`` at -40 dB. ``tightness`` sets the shortest span
+    and the guard bands (default ``tight``, the numbers the pipeline always used).
     """
+    sig = gate_signature(tightness, gate)
     if use_cache:
-        cached = _load_cached(wav_path)
-        if cached is not None and len(cached) == len(words):
+        payload = _load_payload(wav_path, sig)
+        if (
+            payload is not None
+            and payload.get("schema") == CACHE_SCHEMA
+            and len(payload["cues"]) == len(words)
+        ):
             log.info("audio_cues cache hit (%s)", wav_path.name)
-            return cached
-
-    try:
-        silences = probe_silences(wav_path)
-    except Exception as exc:
-        log.warning("silencedetect crashed (%s): %s", wav_path.name, exc)
-        silences = []
+            g = payload.get("gate")
+            return AudioCueResult(
+                cues=payload["cues"],
+                gate=GateResult.from_dict(g) if g else None,
+                silences=[(a, b) for a, b in payload.get("silences") or []],
+                envelope=[(t, db) for t, db in payload.get("envelope") or []],
+                unverified=list(payload.get("unverified") or []),
+            )
 
     try:
         envelope = probe_rms_envelope(wav_path)
@@ -439,10 +538,66 @@ def compute_audio_cues(
         log.warning("astats crashed (%s): %s", wav_path.name, exc)
         envelope = []
 
-    cues = derive_cues(words, silences, envelope)
+    t = tightness_settings(tightness)
+    unverified: list[dict] = []
+    gate_result: GateResult | None = None
+    if gate == "fixed":
+        try:
+            silences = probe_silences(wav_path)
+        except Exception as exc:
+            log.warning("silencedetect crashed (%s): %s", wav_path.name, exc)
+            silences = []
+        silence_known = True
+    else:
+        gate_result = calibrate_gate([db for _, db in envelope], tightness or "tight")
+        if gate_result.usable:
+            silences = spans_below_gate(envelope, gate_result.gate_db, min_duration_s=t.min_strip_s)
+            silence_known = True
+            if gate_result.marginal:
+                unverified.append(
+                    {
+                        "what": "silence_gate",
+                        "why": (
+                            f"gate {gate_result.gate_db:g} dB is marginal: room tone "
+                            f"{gate_result.trough_db:g} dB and speech {gate_result.peak_db:g} dB "
+                            "are barely apart; silences found here are low confidence"
+                        ),
+                    }
+                )
+        else:
+            silences = []
+            silence_known = False
+            unverified.append(
+                {
+                    "what": "silence_gate",
+                    "why": f"{gate_result.reason}; silence tails were not computed for {wav_path.name}",
+                }
+            )
+
+    cues = derive_cues(words, silences, envelope, silence_known=silence_known)
+    result = AudioCueResult(cues, gate_result, silences, envelope, unverified)
     if use_cache and len(cues) == len(words):
-        _save_cached(wav_path, cues)
-    return cues
+        _save_cached(wav_path, cues, _result_extra(result), sig)
+    return result
+
+
+def compute_audio_cues(
+    wav_path: Path,
+    words: list[dict],
+    *,
+    use_cache: bool = True,
+    tightness: str | None = None,
+    gate: str = "auto",
+) -> list[dict]:
+    """Per-word cue list (parallel to ``words``); see :func:`analyze_audio_cues`.
+
+    Any ffmpeg failure falls back to pause-only cues so the stage never blocks
+    analyze progression. Callers that also want the gate, the silence spans, the
+    envelope and the ``unverified`` items call :func:`analyze_audio_cues`.
+    """
+    return analyze_audio_cues(
+        wav_path, words, tightness=tightness, gate=gate, use_cache=use_cache
+    ).cues
 
 
 def attach_cues_to_transcript(

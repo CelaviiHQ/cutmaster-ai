@@ -1,0 +1,18 @@
+// LUT-apply DCTL — wraps an external .cube LUT with a mix slider.
+// LUT_PATH is absolute or relative to this DCTL's own location; edit it to your LUT.
+// CutMaster AI · L5 Phase 3 · template id: lut_apply
+// Behaviour adapted from davinci-resolve-mcp v5.14.48 (MIT, (c) 2025-2026 DaVinci Resolve MCP Contributors and Bradford Operations LLC).
+
+DEFINE_LUT(ExternalLut, {{LUT_PATH}})
+
+DEFINE_UI_PARAMS(lut_mix, Mix, DCTLUI_SLIDER_FLOAT, 1.0, 0.0, 1.0, 0.01)
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)
+{
+    const float3 lut = APPLY_LUT(p_R, p_G, p_B, ExternalLut);
+    return make_float3(
+        p_R + (lut.x - p_R) * lut_mix,
+        p_G + (lut.y - p_G) * lut_mix,
+        p_B + (lut.z - p_B) * lut_mix
+    );
+}

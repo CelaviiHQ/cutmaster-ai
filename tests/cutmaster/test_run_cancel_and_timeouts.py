@@ -17,7 +17,8 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
-from fastapi.testclient import TestClient  # noqa: E402
+
+from _panel_client import make_client  # noqa: E402
 
 from cutmaster_ai.cutmaster.core import state  # noqa: E402
 from cutmaster_ai.cutmaster.core.execute import (  # noqa: E402
@@ -28,7 +29,6 @@ from cutmaster_ai.cutmaster.core.timeouts import (  # noqa: E402
     ExternalTimeout,
     with_timeout,
 )
-from cutmaster_ai.http.app import create_app  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -98,7 +98,7 @@ def test_cancel_flips_execute_flag_when_execute_in_progress():
     ``execute.status == 'running'``. /cancel must set ``cancel_requested``
     and still return 200 without needing an analyze task in the registry.
     """
-    client = TestClient(create_app())
+    client = make_client()
 
     run = state.new_run("T1", preset="vlog")
     run["status"] = "done"  # analyze already finished
@@ -122,7 +122,7 @@ def test_cancel_is_noop_for_already_cancelled_run():
     """'done' isn't terminal for cancellation — execute can still fire.
     Only 'failed' and 'cancelled' short-circuit to a noop.
     """
-    client = TestClient(create_app())
+    client = make_client()
 
     run = state.new_run("T1")
     run["status"] = "cancelled"
@@ -139,7 +139,7 @@ def test_cancel_done_run_without_execute_running_still_cancels():
     """A completed analyze ('done') with no execute running is cancellable —
     the user might just want to abandon the run. Flips status to cancelled.
     """
-    client = TestClient(create_app())
+    client = make_client()
 
     run = state.new_run("T1")
     run["status"] = "done"

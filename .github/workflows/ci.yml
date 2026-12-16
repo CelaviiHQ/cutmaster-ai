@@ -3,20 +3,35 @@ name: CI
 # Pre-merge gate for cutmaster-ai. Every PR and every push to main runs:
 #
 #   - lint        ruff check + format verification
-#   - test        pytest on Python 3.11 and 3.12 (no Resolve needed — smoke
-#                 tests and convention tests run without a live connection)
-#   - secrets     gitleaks scan of the full history on the PR branch
+#   - test        pytest (-m 'not live') on Python 3.11 and 3.12, ubuntu and
+#                 macOS (no Resolve needed: the suite is offline by construction,
+#                 tests/conftest.py)
+#   - audits      api-surface audit, tool-surface budget, generated docs drift,
+#                 wheel smoke test (the built wheel in a clean venv)
+#   - py313       informational import-only cell on Python 3.13
+#   - pip-audit   known-vulnerability scan of the locked dependencies
+#   - secrets     TruffleHog scan of the PR diff or the full history
+#   - surface     SURFACE.md snapshot drift (blocking)
 #   - conventions repo-wide grep for absolute user paths and other OSS leaks
+#   - plugin-dir  the committed plugins/cutmaster-ai folder matches its sources, its lock is
+#                 current, and `claude plugin validate --profile directory --strict` passes
 #
-# All four jobs run in parallel. If any fails, merging is blocked. The
+# All jobs run in parallel. If any fails, merging is blocked. The
 # existing changelog-check.yml runs independently and enforces CHANGELOG
-# updates when src/ changes.
+# updates (or a changelog.d/ fragment) when src/ changes. publish.yml calls
+# this workflow (workflow_call) so a tag can never ship a red tree.
 
 on:
   pull_request:
     types: [opened, synchronize, reopened]
   push:
     branches: [main]
+  workflow_call:
+    inputs:
+      skip_macos:
+        description: "Leave out the macOS pytest job (publish.yml: a release must not wait on a macOS runner)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -48,14 +63,23 @@ jobs:
         run: uv run ruff format --check src/ tests/ scripts/
 
   test:
-    name: Pytest (py${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Pytest (py${{ matrix.python-version }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # macOS runners sometimes never start (2026-12-16: three jobs cancelled after 15 minutes
+    # with no runner assigned, one macOS job at a time ran), so there is one macOS job, it
+    # informs rather than gates, and publish.yml leaves it out. Linux results gate.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # Python 3.13+ has ABI issues with fusionscript — see CLAUDE.md.
-        # Matches the classifiers in pyproject.toml.
+        # Python 3.13+ has ABI issues with fusionscript — see CLAUDE.md; 3.13
+        # is covered by the informational py313 job below.
+        os: ${{ fromJSON(inputs.skip_macos && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
         python-version: ["3.11", "3.12"]
+        exclude:
+          - os: macos-latest
+            python-version: "3.11"
     steps:
       - uses: actions/checkout@v5
 
@@ -65,13 +89,105 @@ jobs:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
 
+      - name: Install ffmpeg
+        # The media tests shell out to ffmpeg/ffprobe.
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            brew install ffmpeg
+          else
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+
       - name: Install all extras + dev dependencies
         # Installing every extra catches import-time errors in optional
-        # code paths (ai / interchange / panel) before they reach users.
-        run: uv sync --extra dev --extra ai --extra interchange --extra panel
+        # code paths (ai / interchange / panel / qc) before they reach users.
+        run: uv sync --extra dev --extra ai --extra interchange --extra panel --extra qc
 
       - name: Run pytest
-        run: uv run pytest tests/ -v
+        run: uv run pytest tests/ -m 'not live' -v
+
+  audits:
+    name: API-surface audit, budget, docs drift, wheel smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.11"
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install all extras + dev dependencies
+        run: uv sync --extra dev --extra ai --extra interchange --extra panel --extra qc
+
+      - name: API-surface audit (report)
+        # Blocking mode is tests/test_api_surface_audit.py, run in the test job.
+        run: uv run python scripts/audit_api_surface.py
+
+      - name: Tool-surface budget
+        run: uv run python scripts/measure_tool_surface.py --check
+
+      - name: Generated tool docs are current
+        run: uv run python scripts/gen_tool_docs.py --check
+
+      - name: Generated API limitations are current
+        run: uv run python scripts/gen_api_limitations.py --check
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/panel/package-lock.json
+
+      - name: Build the panel (shipped inside the wheel)
+        working-directory: apps/panel
+        run: |
+          npm ci
+          npm run build
+
+      - name: Wheel smoke test
+        run: uv run python scripts/wheel_smoke.py
+
+  py313:
+    name: Import smoke (py3.13, informational)
+    # fusionscript has ABI issues on 3.13+; this only proves the package imports.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install and import
+        run: |
+          uv sync
+          uv run python -c "import cutmaster_ai; print('imported on', __import__('sys').version)"
+
+  pip-audit:
+    name: pip-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.11"
+
+      - name: Install all extras + dev dependencies
+        run: uv sync --extra dev --extra ai --extra interchange --extra panel --extra qc
+
+      - name: Audit installed dependencies
+        run: uv run pip-audit --skip-editable
 
   secrets:
     name: TruffleHog secrets scan
@@ -126,29 +242,18 @@ jobs:
         run: uv run python scripts/dump_surface.py > /tmp/surface_current.json
 
       - name: Diff against committed snapshot
-        id: diff
+        # Blocking (L0-F-034): a changed tool surface must be committed with a
+        # regenerated snapshot. The snapshot is regenerated at each phase gate.
         run: |
           if diff -u tests/surface_snapshot.json /tmp/surface_current.json > /tmp/surface.diff; then
-            echo "drift=false" >> "$GITHUB_OUTPUT"
             echo "Snapshot matches — no drift."
           else
-            echo "drift=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::SURFACE.md snapshot differs from tests/surface_snapshot.json"
             echo "--- diff ---"
             cat /tmp/surface.diff
-          fi
-
-      - name: Require CHANGELOG entry if snapshot drifted
-        if: steps.diff.outputs.drift == 'true'
-        run: |
-          if uv run python scripts/check_changelog_surface_entry.py; then
-            echo "Snapshot drifted but CHANGELOG acknowledges the change — passing."
-          else
-            echo "::error::SURFACE.md snapshot drifted without a matching CHANGELOG entry." >&2
-            echo "If the change is intentional, regenerate the snapshot and add a bullet" >&2
-            echo "under '### BREAKING' or '### Added' in '## [Unreleased]':" >&2
+            echo "::error::SURFACE.md snapshot differs from tests/surface_snapshot.json" >&2
+            echo "Regenerate it and acknowledge the change under '### BREAKING' or '### Added'" >&2
+            echo "in CHANGELOG.md or a changelog.d/ fragment:" >&2
             echo "  uv run python scripts/dump_surface.py > tests/surface_snapshot.json" >&2
-            echo "If unintentional, revert the tool-signature change." >&2
             exit 1
           fi
 
@@ -181,3 +286,38 @@ jobs:
             echo "$matches" >&2
             exit 1
           fi
+
+  plugin-dir:
+    name: Plugin folder (directory profile)
+    # The folder a directory submission and the marketplace entry point at. The Claude Code CLI
+    # is installed from npm and pinned; `plugin validate` reads the folder on disk and needs no
+    # login. Run on a fresh checkout, so `.DS_Store` and other untracked files cannot hide.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+
+      - name: Folder matches skills/, agents/, hooks/ and .claude-plugin/
+        run: python3 scripts/gen_plugin_folder.py --check
+
+      - name: Lock is current for the pinned release
+        run: uv lock --check
+        working-directory: plugins/cutmaster-ai
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install the Claude Code CLI
+        run: npm install -g @anthropic-ai/claude-code@2.1.346
+
+      - name: Validate (directory profile, strict)
+        run: claude plugin validate --profile directory --strict ./plugins/cutmaster-ai
+
+      - name: Validate the marketplace file
+        run: claude plugin validate --strict .claude-plugin/marketplace.json

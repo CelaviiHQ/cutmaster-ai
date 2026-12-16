@@ -1,0 +1,860 @@
+{
+ "build": "21.2.1.7",
+ "initial_state": {
+  "A": {
+   "name": "L0-G005-A",
+   "markers": {
+    "10": "a-marker"
+   },
+   "v1": [
+    "a5946722-d1c7-41c6-919a-6f640d2de724",
+    "48830e5b-fabb-4fd9-99fb-1d6bfd189ed8"
+   ],
+   "v2": [],
+   "a1": [
+    "6f52bca9-60f2-4a0d-8aec-eed66e427708"
+   ],
+   "tracks": [
+    1,
+    1
+   ],
+   "track_name_v1": "Video 1",
+   "track_enabled_v1": true,
+   "track_locked_v1": false,
+   "timecode": "01:00:01:00",
+   "start_tc": "01:00:00:00",
+   "mark_in_out": "{'video': {}, 'audio': {}}",
+   "linked_first_v": [],
+   "setting_width": "1920",
+   "enabled": true,
+   "v1_starts": [
+    86400,
+    86543
+   ],
+   "v2_starts": []
+  },
+  "B": {
+   "name": "L0-G005-B",
+   "markers": {
+    "12": "b-marker-1",
+    "40": "b-marker-2"
+   },
+   "v1": [
+    "4286734e-ca98-42e5-ba7f-cc5a2a9039c2",
+    "e658b4c9-9b6a-4f1b-98ad-70ae1456bb52",
+    "051c84e9-d5c6-48ce-838a-bba107910bdd"
+   ],
+   "v2": [],
+   "a1": [
+    "773b8941-c139-4fd7-b0f3-674641480885"
+   ],
+   "tracks": [
+    2,
+    1
+   ],
+   "track_name_v1": "B-main",
+   "track_enabled_v1": true,
+   "track_locked_v1": false,
+   "timecode": "02:00:07:00",
+   "start_tc": "02:00:00:00",
+   "mark_in_out": "{'video': {'in': 100, 'out': 200}, 'audio': {'in': 100, 'out': 200}}",
+   "linked_first_v": [],
+   "setting_width": "1920",
+   "enabled": true,
+   "v1_starts": [
+    172800,
+    172943,
+    173086
+   ],
+   "v2_starts": []
+  }
+ },
+ "rows": [
+  {
+   "call": "Timeline.GetMarkers",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "{12: 'b-marker-1', 40: 'b-marker-2'}",
+   "truth_a": "{10: 'a-marker'}",
+   "truth_b": "{12: 'b-marker-1', 40: 'b-marker-2'}"
+  },
+  {
+   "call": "Timeline.GetItemListInTrack(video,1)",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "['4286734e-ca98-42e5-ba7f-cc5a2a9039c2', 'e658b4c9-9b6a-4f1b-98ad-70ae1456bb52', '051c84e9-d5c6-48ce",
+   "truth_a": "['a5946722-d1c7-41c6-919a-6f640d2de724', '48830e5b-fabb-4fd9-99fb-1d6bfd189ed8']",
+   "truth_b": "['4286734e-ca98-42e5-ba7f-cc5a2a9039c2', 'e658b4c9-9b6a-4f1b-98ad-70ae1456bb52',"
+  },
+  {
+   "call": "Timeline.GetItemListInTrack(audio,1)",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "['773b8941-c139-4fd7-b0f3-674641480885']",
+   "truth_a": "['6f52bca9-60f2-4a0d-8aec-eed66e427708']",
+   "truth_b": "['773b8941-c139-4fd7-b0f3-674641480885']"
+  },
+  {
+   "call": "Timeline.GetTrackCount(video)",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "2",
+   "truth_a": "1",
+   "truth_b": "2"
+  },
+  {
+   "call": "Timeline.GetTrackName(video,1)",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "'B-main'",
+   "truth_a": "'Video 1'",
+   "truth_b": "'B-main'"
+  },
+  {
+   "call": "Timeline.GetIsTrackEnabled(video,1)",
+   "kind": "read",
+   "verdict": "undetermined",
+   "current_moved": false,
+   "value": "True",
+   "truth_a": "True",
+   "truth_b": "True"
+  },
+  {
+   "call": "Timeline.GetCurrentTimecode",
+   "kind": "read",
+   "verdict": "follows_current",
+   "current_moved": false,
+   "value": "'01:00:01:00'",
+   "truth_a": "'01:00:01:00'",
+   "truth_b": "'02:00:07:00'"
+  },
+  {
+   "call": "Timeline.GetStartTimecode",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "'02:00:00:00'",
+   "truth_a": "'01:00:00:00'",
+   "truth_b": "'02:00:00:00'"
+  },
+  {
+   "call": "Timeline.GetStartFrame",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "172800",
+   "truth_a": "86400",
+   "truth_b": "172800"
+  },
+  {
+   "call": "Timeline.GetEndFrame",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "173230",
+   "truth_a": "86686",
+   "truth_b": "173230"
+  },
+  {
+   "call": "Timeline.GetName",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "'L0-G005-B'",
+   "truth_a": "'L0-G005-A'",
+   "truth_b": "'L0-G005-B'"
+  },
+  {
+   "call": "Timeline.GetUniqueId",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "'96888226-08ec-4ce4-8181-3c40207f61ad'",
+   "truth_a": "'06bd7766-ee47-48f6-ba81-549e41bf05e9'",
+   "truth_b": "'96888226-08ec-4ce4-8181-3c40207f61ad'"
+  },
+  {
+   "call": "Timeline.GetMarkInOut",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "\"{'video': {'in': 100, 'out': 200}, 'audio': {'in': 100, 'out': 200}}\"",
+   "truth_a": "\"{'video': {}, 'audio': {}}\"",
+   "truth_b": "\"{'video': {'in': 100, 'out': 200}, 'audio': {'in': 100, 'out': 200}}\""
+  },
+  {
+   "call": "Timeline.GetCurrentVideoItem",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "'e658b4c9-9b6a-4f1b-98ad-70ae1456bb52'",
+   "truth_a": "'a5946722-d1c7-41c6-919a-6f640d2de724'",
+   "truth_b": "'e658b4c9-9b6a-4f1b-98ad-70ae1456bb52'"
+  },
+  {
+   "call": "Timeline.GetMediaPoolItem",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "'ec73ec26-6c05-4b81-a9db-bae6b4e18966'",
+   "truth_a": "'39f8eeee-9a6b-49a2-9ce5-43d681bf46b5'",
+   "truth_b": "'ec73ec26-6c05-4b81-a9db-bae6b4e18966'"
+  },
+  {
+   "call": "Timeline.GetItemsByUniqueIds(B ids)",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "['4286734e-ca98-42e5-ba7f-cc5a2a9039c2', 'e658b4c9-9b6a-4f1b-98ad-70ae1456bb52', '051c84e9-d5c6-48ce",
+   "truth_a": "[None, None, None]",
+   "truth_b": "['4286734e-ca98-42e5-ba7f-cc5a2a9039c2', 'e658b4c9-9b6a-4f1b-98ad-70ae1456bb52',"
+  },
+  {
+   "call": "Timeline.GetSelectedClips",
+   "kind": "read",
+   "verdict": "undetermined",
+   "current_moved": false,
+   "value": "[]",
+   "truth_a": "[]",
+   "truth_b": "[]"
+  },
+  {
+   "call": "Timeline.Export (EDL content)",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "['blue_24', 'film_23976', 'red_24']",
+   "truth_a": "['blue_24', 'red_24']",
+   "truth_b": "['blue_24', 'film_23976', 'red_24']"
+  },
+  {
+   "call": "Timeline.AddMarker",
+   "kind": "write",
+   "returned": "True",
+   "affected": [
+    "B"
+   ],
+   "diff": {
+    "B": [
+     "markers"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "handle"
+  },
+  {
+   "call": "Timeline.DeleteMarkerAtFrame",
+   "kind": "write",
+   "returned": "True",
+   "affected": [
+    "B"
+   ],
+   "diff": {
+    "B": [
+     "markers"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "handle"
+  },
+  {
+   "call": "Timeline.SetCurrentTimecode",
+   "kind": "write",
+   "returned": "False",
+   "affected": [],
+   "diff": {},
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "control_with_target_current": {
+    "returned": "True",
+    "changed_state": true
+   },
+   "verdict": "requires_current"
+  },
+  {
+   "call": "Timeline.AddTrack(video)",
+   "kind": "write",
+   "returned": "True",
+   "affected": [
+    "B"
+   ],
+   "diff": {
+    "B": [
+     "tracks"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "handle"
+  },
+  {
+   "call": "Timeline.DeleteTrack(video,2)",
+   "kind": "write",
+   "returned": "False",
+   "affected": [],
+   "diff": {},
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "control_with_target_current": {
+    "returned": "True",
+    "changed_state": true
+   },
+   "verdict": "requires_current"
+  },
+  {
+   "call": "Timeline.SetTrackName",
+   "kind": "write",
+   "returned": "True",
+   "affected": [
+    "B"
+   ],
+   "diff": {
+    "B": [
+     "track_name_v1"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "handle"
+  },
+  {
+   "call": "Timeline.SetTrackEnable",
+   "kind": "write",
+   "returned": "False",
+   "affected": [],
+   "diff": {},
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "control_with_target_current": {
+    "returned": "True",
+    "changed_state": true
+   },
+   "verdict": "requires_current"
+  },
+  {
+   "call": "Timeline.SetTrackLock",
+   "kind": "write",
+   "returned": "False",
+   "affected": [],
+   "diff": {},
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "control_with_target_current": {
+    "returned": "True",
+    "changed_state": true
+   },
+   "verdict": "requires_current"
+  },
+  {
+   "call": "Timeline.SetName",
+   "kind": "write",
+   "returned": "True",
+   "affected": [
+    "B"
+   ],
+   "diff": {
+    "B": [
+     "name"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "handle"
+  },
+  {
+   "call": "Timeline.SetSetting",
+   "kind": "write",
+   "returned": "False",
+   "affected": [],
+   "diff": {},
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "control_with_target_current": {
+    "returned": "False",
+    "changed_state": false
+   },
+   "verdict": "inconclusive"
+  },
+  {
+   "call": "Timeline.SetMarkInOut",
+   "kind": "write",
+   "returned": "True",
+   "affected": [
+    "B"
+   ],
+   "diff": {
+    "B": [
+     "mark_in_out"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "handle"
+  },
+  {
+   "call": "Timeline.ClearMarkInOut",
+   "kind": "write",
+   "returned": "True",
+   "affected": [
+    "B"
+   ],
+   "diff": {
+    "B": [
+     "mark_in_out"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "handle"
+  },
+  {
+   "call": "Timeline.GetIsEnabled",
+   "kind": "read",
+   "verdict": "handle",
+   "current_moved": false,
+   "value": "False",
+   "truth_a": "True",
+   "truth_b": "False",
+   "note": "B disabled, A current: the handle's own flag came back"
+  },
+  {
+   "call": "Timeline.SetIsEnabled",
+   "kind": "write",
+   "returned": "True",
+   "affected": [
+    "B"
+   ],
+   "current_moved": false,
+   "verdict": "handle",
+   "note": "SetCurrentTimeline(disabled timeline) returned False and the current timeline did not move"
+  },
+  {
+   "call": "Timeline.SetStartTimecode",
+   "kind": "write",
+   "returned": "True",
+   "affected": [
+    "B"
+   ],
+   "diff": {
+    "B": [
+     "start_tc",
+     "timecode",
+     "v1_starts"
+    ]
+   },
+   "current_moved": true,
+   "current_after": "L0-G005-B",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "handle"
+  },
+  {
+   "call": "Timeline.SetClipsLinked",
+   "kind": "write",
+   "returned": "True",
+   "affected": [
+    "B"
+   ],
+   "diff": {
+    "B": [
+     "linked_first_v"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "handle"
+  },
+  {
+   "call": "Timeline.DeleteGaps",
+   "kind": "write",
+   "returned": "False",
+   "affected": [],
+   "diff": {},
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "a V2 item sits 100 frames past V1's end",
+   "control_with_target_current": {
+    "returned": "True",
+    "changed_state": true
+   },
+   "verdict": "requires_current"
+  },
+  {
+   "call": "Timeline.InsertTitleIntoTimeline",
+   "kind": "write",
+   "returned": "<BlackmagicFusion.PyRemoteObject object at 0x10d948290>",
+   "affected": [
+    "A"
+   ],
+   "diff": {
+    "A": [
+     "timecode",
+     "v1",
+     "v1_starts"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "follows_current"
+  },
+  {
+   "call": "Timeline.InsertGeneratorIntoTimeline",
+   "kind": "write",
+   "returned": "<BlackmagicFusion.PyRemoteObject object at 0x10d948110>",
+   "affected": [
+    "A"
+   ],
+   "diff": {
+    "A": [
+     "timecode",
+     "v1",
+     "v1_starts"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "follows_current"
+  },
+  {
+   "call": "Timeline.DeleteClips",
+   "kind": "write",
+   "returned": "False",
+   "affected": [],
+   "diff": {},
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "removes B's last V1 item",
+   "control_with_target_current": {
+    "returned": "True",
+    "changed_state": true
+   },
+   "verdict": "requires_current"
+  },
+  {
+   "call": "Timeline.GrabStill",
+   "kind": "write",
+   "returned": "<BlackmagicFusion.PyRemoteObject object at 0x10d948070>",
+   "affected": [
+    "A",
+    "B"
+   ],
+   "diff": {
+    "A": [
+     "timecode"
+    ],
+    "B": [
+     "timecode"
+    ]
+   },
+   "current_moved": true,
+   "current_after": "L0-G005-B",
+   "page_changed_to": "color",
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "moves_current",
+   "stills_added": 1
+  },
+  {
+   "call": "Timeline.GrabAllStills",
+   "kind": "write",
+   "returned": "[<BlackmagicFusion.PyRemoteObject object at 0x10d948570>, <BlackmagicFusion.PyRemoteObject object at",
+   "affected": [
+    "A",
+    "B"
+   ],
+   "diff": {
+    "A": [
+     "timecode"
+    ],
+    "B": [
+     "timecode"
+    ]
+   },
+   "current_moved": true,
+   "current_after": "L0-G005-B",
+   "page_changed_to": "color",
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "moves_current",
+   "stills_added": 3
+  },
+  {
+   "call": "Gallery.SetCurrentStillAlbum",
+   "kind": "write",
+   "returned": "True",
+   "affected": [
+    "B"
+   ],
+   "diff": {
+    "B": [
+     "timecode"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": "color",
+   "folder_after": "Master",
+   "note": "album switch from the Edit page",
+   "verdict": "handle"
+  },
+  {
+   "call": "Timeline.CreateCompoundClip",
+   "kind": "write",
+   "returned": "<BlackmagicFusion.PyRemoteObject object at 0x10d948750>",
+   "affected": [
+    "B"
+   ],
+   "diff": {
+    "B": [
+     "v1"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "handle"
+  },
+  {
+   "call": "MediaPool.AppendToTimeline",
+   "kind": "write",
+   "returned": "[<BlackmagicFusion.PyRemoteObject object at 0x10d948170>]",
+   "affected": [
+    "A"
+   ],
+   "diff": {
+    "A": [
+     "timecode",
+     "v1",
+     "v1_starts"
+    ]
+   },
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "lands on the current timeline by construction",
+   "verdict": "follows_current"
+  },
+  {
+   "call": "MediaPool.CreateEmptyTimeline",
+   "kind": "write",
+   "returned": "<BlackmagicFusion.PyRemoteObject object at 0x10d948790>",
+   "affected": [],
+   "diff": {},
+   "current_moved": true,
+   "current_after": "L0-G005-empty",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "moves_current"
+  },
+  {
+   "call": "MediaPool.CreateTimelineFromClips",
+   "kind": "write",
+   "returned": "<BlackmagicFusion.PyRemoteObject object at 0x10d948770>",
+   "affected": [],
+   "diff": {},
+   "current_moved": true,
+   "current_after": "L0-G005-tfc",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "moves_current"
+  },
+  {
+   "call": "Timeline.DuplicateTimeline",
+   "kind": "write",
+   "returned": "<BlackmagicFusion.PyRemoteObject object at 0x10d948070>",
+   "affected": [],
+   "diff": {},
+   "current_moved": true,
+   "current_after": "L0-G005-dup",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "",
+   "verdict": "moves_current"
+  },
+  {
+   "call": "MediaPool.ImportTimelineFromFile",
+   "kind": "write",
+   "returned": "<BlackmagicFusion.PyRemoteObject object at 0x10d948730>",
+   "affected": [],
+   "diff": {},
+   "current_moved": true,
+   "current_after": "L0-G005-imp",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "file l0-g005-import.xml",
+   "verdict": "moves_current"
+  },
+  {
+   "call": "Timeline.ImportIntoTimeline",
+   "kind": "write",
+   "returned": "False",
+   "affected": [],
+   "diff": {},
+   "current_moved": false,
+   "current_after": "L0-G005-A",
+   "page_changed_to": null,
+   "folder_after": "Master",
+   "note": "file l0-g005-import.xml",
+   "control_with_target_current": {
+    "returned": "False",
+    "changed_state": false
+   },
+   "verdict": "inconclusive"
+  }
+ ],
+ "export_fcpxml": {
+  "Export returned": "True",
+  "files": [
+   "l0-g005-import.xml"
+  ]
+ },
+ "name_conflicts": {
+  "DuplicateTimeline_existing_name": {
+   "returned": "None",
+   "timelines_with_that_name": 1
+  },
+  "CreateEmptyTimeline_existing_name": {
+   "returned": "None",
+   "timelines_with_that_name": 1
+  }
+ },
+ "delete_and_lookup": {
+  "delete_current_timeline": {
+   "returned": "True",
+   "current_after": "L0-G005-B"
+  },
+  "delete_other_timeline": {
+   "returned": "True",
+   "current_after": "L0-G005-A"
+  },
+  "SetCurrentTimeline": {
+   "returned": "True",
+   "readback": "L0-G005-B"
+  },
+  "GetTimelineFromUniqueId": {
+   "returned": "L0-G005-B",
+   "current_moved": false
+  }
+ },
+ "moves_page": {
+  "Timeline.GrabStill": "color",
+  "Timeline.GrabAllStills": "color",
+  "Gallery.SetCurrentStillAlbum": "color"
+ },
+ "follows_current_timeline_methods": [
+  "DeleteClips",
+  "DeleteGaps",
+  "DeleteTrack",
+  "GetCurrentTimecode",
+  "InsertGeneratorIntoTimeline",
+  "InsertTitleIntoTimeline",
+  "SetCurrentTimecode",
+  "SetTrackEnable",
+  "SetTrackLock"
+ ],
+ "handle_bound_timeline_methods": [
+  "AddMarker",
+  "AddTrack",
+  "ClearMarkInOut",
+  "CreateCompoundClip",
+  "DeleteMarkerAtFrame",
+  "Export",
+  "GetCurrentVideoItem",
+  "GetEndFrame",
+  "GetIsEnabled",
+  "GetItemListInTrack",
+  "GetItemsByUniqueIds",
+  "GetMarkInOut",
+  "GetMarkers",
+  "GetMediaPoolItem",
+  "GetName",
+  "GetStartFrame",
+  "GetStartTimecode",
+  "GetTrackCount",
+  "GetTrackName",
+  "GetUniqueId",
+  "SetClipsLinked",
+  "SetIsEnabled",
+  "SetMarkInOut",
+  "SetName",
+  "SetStartTimecode",
+  "SetTrackName"
+ ],
+ "moves_current": [
+  "MediaPool.CreateEmptyTimeline",
+  "MediaPool.CreateTimelineFromClips",
+  "MediaPool.ImportTimelineFromFile",
+  "Timeline.DuplicateTimeline",
+  "Timeline.GrabAllStills",
+  "Timeline.GrabStill",
+  "Timeline.SetStartTimecode"
+ ],
+ "inconclusive": [
+  "Timeline.GetIsTrackEnabled(video,1)",
+  "Timeline.GetSelectedClips",
+  "Timeline.ImportIntoTimeline",
+  "Timeline.SetSetting"
+ ]
+}

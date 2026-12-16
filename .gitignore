@@ -72,3 +72,7 @@ cutmaster-ai-v*.zip
 # Playwright MCP scratch output + screenshots
 .playwright-mcp/
 v3-*.png
+
+# L0 probe full captures (v7 Phase 0)
+.probe/
+tests/fixtures/scratch/

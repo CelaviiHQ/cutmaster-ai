@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from ....cutmaster.analysis.scrubber import ScrubParams
 from ....cutmaster.data.content_profiles import RequestedContentType
 from ....cutmaster.data.cut_intents import CutIntent
 
 log = logging.getLogger("cutmaster-ai.http.cutmaster.models")
+
+# Run ids are ``uuid.uuid4().hex[:12]`` (core/state.py) and become file names
+# under RUN_ROOT, so every request field and path parameter that names a run
+# must match that shape. Anything else is a 422 before any file access.
+RunId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{12}$")]
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +193,27 @@ class AnalyzeRequest(BaseModel):
             "dialogue-labelled tracks, else lowest non-music non-empty)."
         ),
     )
+    audio_tracks: list[int] | None = Field(
+        default=None,
+        description=(
+            "L8-E-038: two or more 1-based audio tracks to transcribe (host on A1, guest on A2). "
+            "Each is transcribed on its own and the words are merged by timeline time, labelled "
+            "with the track and a speaker id per track. One entry is the same as "
+            "``audio_track``. Audio cues are not computed for a multi-track transcript."
+        ),
+    )
+    mix_tracks: bool = Field(
+        default=False,
+        description="With ``audio_tracks``: mix them down and transcribe once instead.",
+    )
+    stt_model: str | None = Field(
+        default=None, description="Override the speech-to-text provider's default model."
+    )
+    stt_language: str | None = Field(
+        default=None,
+        description="Language code for providers that take one (Deepgram); default is the "
+        "provider's own (CUTMASTER_DEEPGRAM_LANGUAGE).",
+    )
     # v4 Phase 4.4: panel resolves master + matrix + overrides client-side
     # and sends the final booleans here. ``sensory_master_enabled`` is
     # round-tripped for parity with UserSettings but isn't consulted by
@@ -286,6 +312,14 @@ class TrackListResponse(BaseModel):
 class ProjectInfoResponse(BaseModel):
     project_name: str
     timelines: list[TimelineInfo]
+    capabilities: dict[str, bool | None] = Field(
+        default_factory=dict,
+        description=(
+            "What the connected Resolve build can do, supplied by the backend so the panel "
+            "never compares versions itself. ``subtitle_track``: execute can add a subtitle "
+            "track (false on Resolve 21+, where the append aborts Resolve; null when unknown)."
+        ),
+    )
 
 
 class SpeakerRosterEntry(BaseModel):
@@ -298,11 +332,11 @@ class SpeakerRosterResponse(BaseModel):
 
 
 class DetectPresetRequest(BaseModel):
-    run_id: str
+    run_id: RunId
 
 
 class AnalyzeThemesRequest(BaseModel):
-    run_id: str
+    run_id: RunId
     preset: str = Field(
         default="auto",
         description=(
@@ -362,6 +396,16 @@ class UserSettings(BaseModel):
     safe_zones_enabled: bool = Field(
         default=False,
         description="When true and format is non-horizontal, execute drops platform-UI safe-zone guides on V2.",
+    )
+    preserve_secondary_tracks: bool = Field(
+        default=False,
+        description=(
+            "v6 — when true, execute carries V2+ video and A2+ audio items "
+            "from the source timeline onto the new cut at translated positions, "
+            "instead of dropping them. Defaults true when the resolved cut intent "
+            "is 'assembled_short' (short_generator preset). Speed-ramped picked "
+            "segments are skipped for layer carry in Phase 1."
+        ),
     )
     # v2-2 + v2-11: timeline-state ladder. Defaults preserve v1 behaviour.
     timeline_mode: Literal["raw_dump", "rough_cut", "curated", "assembled"] = Field(
@@ -487,7 +531,7 @@ class UserSettings(BaseModel):
 
 
 class BuildPlanRequest(BaseModel):
-    run_id: str
+    run_id: RunId
     preset: str = Field(
         description=(
             "DEPRECATED alias for ``content_type`` — kept during the "
@@ -523,7 +567,7 @@ class BuildPlanRequest(BaseModel):
 
 
 class ExecuteRequest(BaseModel):
-    run_id: str
+    run_id: RunId
     candidate_index: int | None = Field(
         default=None,
         ge=0,
@@ -549,14 +593,29 @@ class ExecuteRequest(BaseModel):
             "and the .drp snapshot is preserved either way."
         ),
     )
+    plan_fingerprint: str | None = Field(
+        default=None,
+        description=(
+            "``plan_fingerprint`` of the plan the editor reviewed (returned by /build-plan). "
+            "When present and different from the stored plan's, /execute answers 409 "
+            "PLAN_CHANGED instead of building a plan nobody approved. Optional on the wire."
+        ),
+    )
+    acknowledge_stale: bool = Field(
+        default=False,
+        description=(
+            "Build even though the source timeline changed since analysis (the 409 "
+            "SOURCE_TIMELINE_CHANGED card's 'Build anyway')."
+        ),
+    )
 
 
 class DeleteCutRequest(BaseModel):
-    run_id: str
+    run_id: RunId
 
 
 class DeleteAllCutsRequest(BaseModel):
-    run_id: str
+    run_id: RunId
 
 
 class PaintShotColorsRequest(BaseModel):
@@ -588,11 +647,11 @@ class ClearShotMetadataRequest(BaseModel):
 
 
 class DeleteRunRequest(BaseModel):
-    run_id: str
+    run_id: RunId
 
 
 class CloneRunRequest(BaseModel):
-    run_id: str
+    run_id: RunId
 
 
 class RunSummary(BaseModel):

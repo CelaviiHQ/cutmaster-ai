@@ -1,16 +1,21 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
     HelpCircle,
     RotateCcw,
     Save,
     Scissors,
 } from "lucide-react";
-import type { PresetKey, SttProviderKey, UserSettings } from "./types";
+import type { AnalyzeEstimate, PresetKey, SttProviderKey, UserSettings } from "./types";
 import PresetPickScreen from "./screens/PresetPickScreen";
 import AnalyzeScreen from "./screens/AnalyzeScreen";
 import ConfigureScreen from "./screens/ConfigureScreen";
 import ReviewScreen from "./screens/ReviewScreen";
 import TokensGate from "./screens/TokensGate";
+import LockedScreen from "./screens/LockedScreen";
+import EstimateConfirm from "./components/EstimateConfirm";
+import ResolveBusyBanner from "./components/ResolveBusyBanner";
+import UsageChip from "./components/UsageChip";
+import { isLocked, subscribeLocked } from "./auth";
 import { api } from "./api";
 import { resolveSensoryLayers } from "./sensory";
 import {
@@ -53,6 +58,7 @@ interface ResumeInfo {
 export default function App() {
     if (GATE_MODE) return <TokensGate />;
 
+    const locked = useSyncExternalStore(subscribeLocked, isLocked);
     const [step, setStep] = useState<Step>("preset");
     const [timelineName, setTimelineName] = useState("Timeline 1");
     const [preset, setPreset] = useState<PresetKey>("auto");
@@ -65,6 +71,7 @@ export default function App() {
         format: "horizontal",
         captions_enabled: false,
         safe_zones_enabled: false,
+        preserve_secondary_tracks: false,
         timeline_mode: "raw_dump",
         reorder_allowed: true,
         takes_already_scrubbed: false,
@@ -92,6 +99,11 @@ export default function App() {
     // v3-5.3 Saved chip — relative time, refreshed every 30s.
     const [savedAt, setSavedAt] = useState<number | null>(null);
     const [tick, setTick] = useState(0);
+    // L9-E-011: the analyze volume preview waits here for the editor's answer.
+    const [pendingEstimate, setPendingEstimate] = useState<{
+        estimate: AnalyzeEstimate;
+        answer: (proceed: boolean) => void;
+    } | null>(null);
     // User-picked name for the built timeline — lives in the header so it's
     // editable from any step once a run exists. Passed into ReviewScreen at
     // build time.
@@ -332,6 +344,8 @@ export default function App() {
     // Suppress unused-var warnings while keeping tick in the dep graph.
     void tick;
 
+    if (locked) return <LockedScreen />;
+
     return (
         <div className="app">
             <header className="hdr">
@@ -359,6 +373,7 @@ export default function App() {
                 )}
 
                 <div className="hdr-status">
+                    <UsageChip refreshKey={`${runId ?? ""}:${step}`} />
                     {savedAt !== null && (
                         <span
                             className="hdr-saved"
@@ -424,6 +439,16 @@ export default function App() {
                     </button>
                 </div>
             </header>
+
+            <ResolveBusyBanner />
+
+            {pendingEstimate && (
+                <EstimateConfirm
+                    estimate={pendingEstimate.estimate}
+                    onContinue={() => pendingEstimate.answer(true)}
+                    onCancel={() => pendingEstimate.answer(false)}
+                />
+            )}
 
             {showShortcuts && (
                 <div className="shortcuts-popover" role="dialog" aria-label="Keyboard shortcuts">
@@ -505,6 +530,21 @@ export default function App() {
                     onTimelineModeChange={(m) =>
                         setUserSettings({ ...userSettings, timeline_mode: m })
                     }
+                    cutIntent={userSettings.cut_intent ?? null}
+                    onCutIntentChange={(ci) =>
+                        setUserSettings((u) => ({
+                            ...u,
+                            cut_intent: ci,
+                            // Smart default: assembled_short on a finished/curated source
+                            // → carry V2+/A2+ layers (graphics/music/SFX) over. User can
+                            // flip off in Configure.
+                            ...(ci === "assembled_short" &&
+                            (u.timeline_mode === "assembled" ||
+                                u.timeline_mode === "curated")
+                                ? { preserve_secondary_tracks: true }
+                                : {}),
+                        }))
+                    }
                     perClipStt={perClipStt}
                     onPerClipSttChange={setPerClipStt}
                     expectedSpeakers={expectedSpeakers}
@@ -534,7 +574,7 @@ export default function App() {
                         // carries final booleans. When master is off, the
                         // three fields stay false — no extra payload.
                         const resolved = resolveSensoryLayers(userSettings, preset);
-                        const r = await api.analyze(timelineName, preset, {
+                        const analyzeOptions = {
                             perClipStt,
                             expectedSpeakers,
                             sttProvider,
@@ -543,7 +583,30 @@ export default function App() {
                             layerAudioEnabled: resolved.audio,
                             videoTrack,
                             audioTrack,
-                        });
+                        };
+                        // Estimate first (L9-E-011): when a sensory layer would send frames to a
+                        // model, say how many before sending. An unavailable estimator is not a
+                        // reason to block the run.
+                        if (resolved.c || resolved.audio) {
+                            let estimate: AnalyzeEstimate | null = null;
+                            try {
+                                estimate = await api.analyzeEstimate(
+                                    timelineName,
+                                    preset,
+                                    analyzeOptions,
+                                );
+                            } catch {
+                                estimate = null;
+                            }
+                            if (estimate?.needs_confirm) {
+                                const proceed = await new Promise<boolean>((answer) =>
+                                    setPendingEstimate({ estimate: estimate!, answer }),
+                                );
+                                setPendingEstimate(null);
+                                if (!proceed) return;
+                            }
+                        }
+                        const r = await api.analyze(timelineName, preset, analyzeOptions);
                         setRunId(r.run_id);
                         saveRunPointer(r.run_id);
                         setSavedAt(Date.now());
@@ -603,6 +666,7 @@ export default function App() {
                     }}
                     onCutNameChange={setCutName}
                     onPresetChange={setPreset}
+                    onReopenRun={reopenRun}
                 />
             )}
         </div>

@@ -24,60 +24,38 @@ import json
 from ..config import mcp
 from ..errors import safe_resolve_call
 from ..resolve import _boilerplate
-from .timeline_edit import _get_timeline_item
-
-# Tool IDs that act as inputs/outputs in a Fusion comp graph.
-_INPUT_TOOL_IDS: frozenset[str] = frozenset(
-    {"MediaIn", "Background", "FastNoise", "PlasmaNoise", "Text", "TextPlus", "Loader"}
+from .fusion import (
+    attrs_of,
+    comp_target,
+    connected_tool,
+    inputs_of,
+    render_safety,
+    tool_id,
+    tool_name,
+    tool_summary,
+    tools_iter,
 )
-_OUTPUT_TOOL_IDS: frozenset[str] = frozenset({"MediaOut", "Saver"})
 
-
-def _get_comp(project, track_type: str, track_index: int, item_index: int, comp_index: int):
-    """Return the requested Fusion comp on a timeline item.
-
-    Raises ``ValueError`` (caught by ``@safe_resolve_call``) when the item
-    has no comps or the index is out of range.
-    """
-    _, item = _get_timeline_item(project, track_type, track_index, item_index)
-    count = int(item.GetFusionCompCount() or 0)
-    if count <= 0:
-        raise ValueError(f"Item '{item.GetName()}' has no Fusion comps.")
-    if comp_index < 1 or comp_index > count:
-        raise ValueError(
-            f"comp_index {comp_index} out of range (1..{count}) on '{item.GetName()}'."
-        )
-    comp = item.GetFusionCompByIndex(comp_index)
-    if comp is None:
-        raise ValueError(f"Comp at index {comp_index} on '{item.GetName()}' could not be loaded.")
-    return item, comp
-
-
-def _tools_iter(comp):
-    """Resolve ``Comp.GetToolList()`` regardless of dict-vs-list return shape."""
-    tools = comp.GetToolList() or {}
-    if isinstance(tools, dict):
-        # Resolve hands back a 1-based dict; preserve order by sorted key.
-        for k in sorted(tools.keys()):
-            yield tools[k]
-    else:
-        yield from tools
-
-
-def _tool_summary(tool) -> dict:
-    """Minimal tool fingerprint — name + id + a couple of useful attrs."""
-    try:
-        attrs = tool.GetAttrs() or {}
-    except Exception:
-        attrs = {}
-    tid = attrs.get("TOOLS_RegID", attrs.get("TOOLS_Name", "?"))
-    name = attrs.get("TOOLS_Name", tid)
-    return {
-        "name": name,
-        "id": tid,
-        "is_input": tid in _INPUT_TOOL_IDS,
-        "is_output": tid in _OUTPUT_TOOL_IDS,
+#: Ids of the modifier and spline tools (FusionToolReference.md, Modifiers). A trailing
+#: ``*`` is a prefix (``Perturb*``, ``Publish*``, ``Switch*``).
+MODIFIER_IDS: frozenset[str] = frozenset(
+    {
+        "NURBSpline", "KD_NumberBeat", "BezierSpline", "BSplinePath", "Calculation",
+        "StyledTextCLS", "KD_NumberColorSwitchboard", "CompName", "CoordTransform3D",
+        "CubicSpline", "CustomPoly", "Expression", "FairlightAnimator", "StyledTextFollower",
+        "KD_TextFormula", "KD_TextFromFile", "GradientFromImage", "GradientColorModifier",
+        "KD_TextJuggle", "KeyStretcherMod", "LUTLookup", "MIDI", "NaturalCubicSpline", "Offset", "PolyPath",
+        "Probe", "KD_NumberRandom", "ResolveParameter", "Shake", "TextScramble", "TextTimer",
+        "TimeCode", "TrackerModifier", "Vector", "KD_TextWrite", "XYPath",
     }
+)  # fmt: skip
+_MODIFIER_PREFIXES = ("Perturb", "Publish", "Switch")
+_SPLINE_IDS = frozenset({"BezierSpline", "NURBSpline", "CubicSpline", "NaturalCubicSpline"})
+_IMAGE_TYPES = frozenset({"Image", "Mask"})
+
+
+def is_modifier_id(reg_id: str) -> bool:
+    return reg_id in MODIFIER_IDS or reg_id.startswith(_MODIFIER_PREFIXES)
 
 
 def _encode_cursor(index: int) -> str:
@@ -101,8 +79,13 @@ def _decode_cursor(cursor: str | None) -> int:
 def cutmaster_fusion_boundary_report(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     comp_index: int = 1,
+    timeline_item_id: str = "",
+    timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Summarise a Fusion comp before any mutation.
 
@@ -114,22 +97,30 @@ def cutmaster_fusion_boundary_report(
     Args:
         track_type: ``video`` (typical) / ``audio`` / ``subtitle``.
         track_index: 1-based track index.
-        item_index: 0-based item index.
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         comp_index: 1-based comp index (most items have 1).
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
-    item, comp = _get_comp(project, track_type, track_index, item_index, comp_index)
+    item, comp = comp_target(
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
+    )
 
-    tools = list(_tools_iter(comp))
-    summaries = [_tool_summary(t) for t in tools]
+    tools = list(tools_iter(comp))
+    summaries = [tool_summary(t) for t in tools]
     inputs = [s["name"] for s in summaries if s["is_input"]]
     outputs = [s["name"] for s in summaries if s["is_output"]]
-
-    attrs = {}
-    try:
-        attrs = comp.GetAttrs() or {}
-    except Exception:
-        pass
+    attrs = attrs_of(comp)
 
     return json.dumps(
         {
@@ -152,45 +143,58 @@ def cutmaster_fusion_boundary_report(
 def cutmaster_fusion_probe_comp(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     comp_index: int = 1,
     cursor: str = "",
     limit: int = 100,
+    timeline_item_id: str = "",
+    timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Walk every tool in a Fusion comp; paginated for deep graphs.
 
-    Returns each tool's name, id, and input list (input IDs only — values
-    aren't expanded to keep payload small). Pass back the ``next_cursor``
-    field in subsequent calls to continue.
+    Returns each tool's name, id, and input ids (values aren't expanded to keep
+    the payload small). Pass back the ``next_cursor`` field in subsequent calls
+    to continue.
 
     Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
         track_type / track_index / item_index / comp_index: target comp.
         cursor: opaque cursor from a prior call. Empty for first page.
         limit: max tools per page (1..500, default 100). Use larger pages
             for fast surveys, smaller for memory-conscious clients.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     if not (1 <= limit <= 500):
         raise ValueError("limit must be 1..500.")
     start = _decode_cursor(cursor or None)
 
     _, project, _ = _boilerplate()
-    _, comp = _get_comp(project, track_type, track_index, item_index, comp_index)
+    _, comp = comp_target(
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
+    )
 
-    tools = list(_tools_iter(comp))
+    tools = list(tools_iter(comp))
     page = tools[start : start + limit]
     next_idx = start + len(page)
     next_cursor = _encode_cursor(next_idx) if next_idx < len(tools) else None
 
     entries = []
     for t in page:
-        info = _tool_summary(t)
-        try:
-            input_list = t.GetInputList() or {}
-            info["inputs"] = (
-                list(input_list.keys()) if isinstance(input_list, dict) else list(input_list)
-            )
-        except Exception:
-            info["inputs"] = []
+        info = tool_summary(t)
+        info["inputs"] = list(inputs_of(t))
         entries.append(info)
 
     return json.dumps(
@@ -209,65 +213,77 @@ def cutmaster_fusion_probe_comp(
 def cutmaster_fusion_list_animated_inputs(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     comp_index: int = 1,
+    timeline_item_id: str = "",
+    timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
-    """List inputs that have a keyframe / bezier / expression modifier attached.
+    """List inputs driven by a spline, modifier or expression.
 
-    Walks every tool's input list and reports the ones with a modifier
-    (Resolve marks animated inputs via ``GetExpression()`` returning a
-    non-empty string or ``GetConnectedOutput()`` returning a BezierSpline
-    /modifier tool). Useful as a "what's animated in this comp" overview
-    before editing values.
+    An input counts when its connected output belongs to a modifier tool
+    (BezierSpline, Path, Expression, ...), when it has an expression, or when it
+    is not an image or mask input but has a connected output. A plain image link
+    such as ``Blur.Input`` fed by ``MediaIn`` is not animation. Spline-driven
+    inputs also list their ``keyframes``.
 
-    Best-effort: ``GetExpression`` is not on every Resolve build; we fall
-    back to a connected-output check.
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
-    _, comp = _get_comp(project, track_type, track_index, item_index, comp_index)
+    _, comp = comp_target(
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
+    )
 
     animated: list[dict] = []
-    for tool in _tools_iter(comp):
-        try:
-            tool_name = (tool.GetAttrs() or {}).get("TOOLS_Name", "?")
-        except Exception:
-            tool_name = "?"
-        try:
-            input_list = tool.GetInputList() or {}
-        except Exception:
-            input_list = {}
-        for _, inp in input_list.items() if isinstance(input_list, dict) else enumerate(input_list):
+    for tool in tools_iter(comp):
+        name = tool_name(tool)
+        for iid, inp in inputs_of(tool).items():
+            attrs = attrs_of(inp)
+            if attrs.get("INPID_InputControl") == "NestControl" or attrs.get("INPB_Passive"):
+                continue
+            getexpr = getattr(inp, "GetExpression", None)
             try:
-                expr = inp.GetExpression() if callable(getattr(inp, "GetExpression", None)) else ""
+                expr = getexpr() if callable(getexpr) else ""
             except Exception:
                 expr = ""
-            try:
-                connected = (
-                    inp.GetConnectedOutput()
-                    if callable(getattr(inp, "GetConnectedOutput", None))
-                    else None
-                )
-            except Exception:
-                connected = None
-            if expr or connected is not None:
+            owner = connected_tool(inp)
+            owner_id = tool_id(owner) if owner is not None else ""
+            driven = (
+                owner is not None
+                and (is_modifier_id(owner_id) or attrs.get("INPS_DataType") not in _IMAGE_TYPES)
+            )  # fmt: skip
+            if not (expr or driven):
+                continue
+            entry = {
+                "tool": name,
+                "input": iid,
+                "expression": expr or None,
+                "connected": owner is not None,
+                "modifier": owner_id or None,
+            }
+            if owner is not None and owner_id in _SPLINE_IDS:
+                getkeys = getattr(owner, "GetKeyFrames", None)
                 try:
-                    iname = (
-                        inp.Name
-                        if hasattr(inp, "Name")
-                        else ((inp.GetAttrs() or {}).get("INPS_Name", "?"))
-                    )
+                    entry["keyframes"] = getkeys() if callable(getkeys) else None
                 except Exception:
-                    iname = "?"
-                animated.append(
-                    {
-                        "tool": tool_name,
-                        "input": iname,
-                        "expression": expr or None,
-                        "connected": bool(connected),
-                    }
-                )
+                    entry["keyframes"] = None
+            animated.append(entry)
 
-    return json.dumps({"animated_inputs": animated, "count": len(animated)}, indent=2)
+    return json.dumps({"animated_inputs": animated, "count": len(animated)}, default=str, indent=2)
 
 
 @mcp.tool
@@ -275,32 +291,45 @@ def cutmaster_fusion_list_animated_inputs(
 def cutmaster_fusion_check_render_safe(
     track_type: str = "video",
     track_index: int = 1,
-    item_index: int = 0,
+    item_index: int = 1,
     comp_index: int = 1,
+    timeline_item_id: str = "",
+    timeline: str = "",
+    comp_name: str = "",
+    scope: str = "item",
+    effect_index: int = 0,
 ) -> str:
     """Boolean check + reasons: is this comp safe to render right now?
 
-    Returns ``{"safe": bool, "reasons": [...]}``. Reasons populated when:
+    Returns ``{"safe": bool, "reasons": [...], "tool_count": n}``. Walks upstream
+    from every output tool (``MediaOut`` / ``Saver``) through connected inputs to
+    a source. Reasons are given when:
 
-    - Comp has zero output tools (no `MediaOut`/`Saver`).
-    - Comp has zero input tools (nothing to render).
-    - Comp has zero tools.
+    - the comp has no tools, no source tools or no output tools;
+    - an output tool has no connected path from a source;
+    - the item is a media clip and an output does not descend from ``MediaIn``
+      (a ``Background`` or ``TextPlus`` root alone does not make it render).
 
-    Doesn't catch every failure mode (Resolve's render path has more
-    checks), but flags the structural ones an agent can fix before
-    triggering a render that's guaranteed to fail.
+    A title or generator comp has no ``MediaIn``; ``TextPlus`` or ``Background``
+    counts as its source. This is structural only: an invalid value (misspelled
+    FuID, missing font) still renders nothing, so confirm with a captured frame.
+
+    Args:
+        item_index: 1-based item position on the track. Ignored with ``timeline_item_id``.
+        scope: item (default), page (Fusion page comp) or effect (with effect_index).
+        comp_name: pick a comp by name, not comp_index.
     """
     _, project, _ = _boilerplate()
-    _, comp = _get_comp(project, track_type, track_index, item_index, comp_index)
-
-    tools = list(_tools_iter(comp))
-    summaries = [_tool_summary(t) for t in tools]
-    reasons: list[str] = []
-    if not tools:
-        reasons.append("Comp has no tools.")
-    if not any(s["is_input"] for s in summaries):
-        reasons.append("Comp has no input tools (MediaIn / Background / etc.).")
-    if not any(s["is_output"] for s in summaries):
-        reasons.append("Comp has no output tools (MediaOut / Saver).")
-
-    return json.dumps({"safe": not reasons, "reasons": reasons, "tool_count": len(tools)}, indent=2)
+    item, comp = comp_target(
+        project,
+        track_type,
+        track_index,
+        item_index,
+        comp_index,
+        timeline_item_id,
+        timeline,
+        comp_name=comp_name,
+        scope=scope,
+        effect_index=effect_index,
+    )
+    return json.dumps(render_safety(comp, item), indent=2)

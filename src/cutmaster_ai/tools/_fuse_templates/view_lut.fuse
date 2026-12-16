@@ -1,0 +1,35 @@
+--[[
+View LUT plugin (CT_ViewLUTPlugin): a GLSL shader applied to the viewer only, with one Inspector
+control per shader parameter.
+CutMaster AI template id: view_lut. Behaviour ported from davinci-resolve-mcp v5.14.48 (MIT; Copyright (c) 2025-2026 DaVinci Resolve MCP Contributors and Bradford Operations LLC).
+]]
+
+FuRegisterClass("{{CLASS_ID}}", CT_ViewLUTPlugin, {
+    REGS_Name = "{{NAME}}",
+    REGS_Category = "ViewShaders",
+    REGS_OpDescription = "{{DESCRIPTION}}",
+})
+
+function Create()
+{{INPUTS}}
+end
+
+local params = [[
+{{PARAM_DECLS}}
+]]
+
+local shader = [[
+void ShadePixel(inout FuPixel f)
+{
+{{SHADER_BODY}}
+}
+]]
+
+function SetupShadeNode(group, req, img)
+    return ViewShadeNode(group, "{{CLASS_ID}}", params, shader)
+end
+
+function SetupParams(req, vsnode, img)
+{{SETPARAMS}}
+    return true
+end

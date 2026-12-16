@@ -1,10 +1,13 @@
 """Layer C — shot tagging via Gemini vision for each timeline video item.
 
 Runs once per source file during analyze; tags cache under
-``~/.cutmaster/cutmaster/shot-tags/v1/<sha1(source_path)>/<ts_ms>.json``
+``~/.cutmaster/cutmaster/shot-tags/v2/<sha1(source_path)>/<ts_ms>.json``
 keyed on the SOURCE path + SOURCE timestamp (not timeline time) so
 re-ordering / duplicating takes on the timeline reuses previously-tagged
-frames for free.
+frames for free. Each entry carries the signature of what made it (model, prompt,
+response schema, source size and mtime; :mod:`core.cache_sig`): the tagger treats an
+entry whose signature differs as a miss and re-tags, while the readers that only display
+tags (stamper, painter) still read it and can see that it is stale.
 
 Sampling cadence (per timeline video item):
 
@@ -24,6 +27,7 @@ renders these as a coalesced-range block in the Director prompt.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 from dataclasses import dataclass
@@ -32,12 +36,13 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from ..core import cache_sig
 from ._sanitize import sanitize_prose
 
 log = logging.getLogger("cutmaster-ai.cutmaster.shot_tagger")
 
 
-CACHE_ROOT = Path.home() / ".cutmaster" / "cutmaster" / "shot-tags" / "v1"
+CACHE_ROOT = Path.home() / ".cutmaster" / "cutmaster" / "shot-tags" / "v2"
 
 # Sampling tuneables. Surfaced as constants so tests can monkeypatch; env
 # overrides aren't exposed because re-tagging on cadence change would
@@ -128,27 +133,92 @@ def _cache_path(source_path: str, ts_s: float) -> Path:
     return _cache_dir(source_path) / f"{ts_ms:010d}.json"
 
 
-def _load_cached_tag(source_path: str, ts_s: float) -> ShotTag | None:
-    path = _cache_path(source_path, ts_s)
-    if not path.exists():
-        return None
+@functools.lru_cache(maxsize=8)
+def _static_parts(model: str, prompt: str) -> dict:
+    """Prompt and schema hashes (hashing the schema is not free, so once per model and prompt)."""
+    return cache_sig.llm_parts("shot_tagger", prompt, ShotTag)
+
+
+def _current_meta(source_path: str) -> dict:
+    """The meta a tag made now for ``source_path`` would carry."""
+    from ...intelligence import llm
+
+    model = llm.model_for("shot_tagger")
+    parts = dict(_static_parts(model, _PROMPT))
+    parts["model"] = model
+    return cache_sig.build_meta("shot_tag", **parts, **cache_sig.source_parts(source_path))
+
+
+def _read_entry(path: Path) -> tuple[ShotTag, dict | None] | None:
+    """``(tag, meta)`` from a cache file; ``meta`` is None for an entry written before signatures."""
     try:
         payload = json.loads(path.read_text())
     except Exception as exc:
         log.warning("shot-tag cache %s unreadable: %s", path, exc)
         return None
+    meta = None
+    if isinstance(payload, dict) and "tag" in payload and "meta" in payload:
+        meta, payload = payload["meta"], payload["tag"]
     try:
-        return ShotTag.model_validate(payload)
+        return ShotTag.model_validate(payload), meta
     except Exception as exc:
         log.warning("shot-tag cache %s failed validation: %s", path, exc)
         return None
+
+
+def _load_cached_tag(source_path: str, ts_s: float) -> ShotTag | None:
+    """The cached tag whatever it was made with (display and stamping read this)."""
+    path = _cache_path(source_path, ts_s)
+    if not path.exists():
+        return None
+    entry = _read_entry(path)
+    return entry[0] if entry else None
+
+
+def _load_cached_tag_strict(source_path: str, ts_s: float) -> ShotTag | None:
+    """The cached tag only when its signature matches what a tag made now would carry.
+
+    A mismatch is a miss with the reason logged (``model_changed``, ``prompt_changed``,
+    ``source_modified``, ...); an entry with no signature is ``no_signature``.
+    """
+    path = _cache_path(source_path, ts_s)
+    if not path.exists():
+        return None
+    entry = _read_entry(path)
+    if entry is None:
+        return None
+    tag, meta = entry
+    what = f"shot tag {Path(source_path).name}@{ts_s:.3f}s"
+    if cache_sig.check(meta, _current_meta(source_path), what):
+        return None
+    return tag
+
+
+def _cached_signature(source_path: str, ts_s: float) -> str | None:
+    """Signature stored with the cached tag, or None (no entry, or one without a signature)."""
+    path = _cache_path(source_path, ts_s)
+    if not path.exists():
+        return None
+    entry = _read_entry(path)
+    meta = entry[1] if entry else None
+    return meta.get("signature") if isinstance(meta, dict) else None
+
+
+def _is_current(source_path: str, ts_s: float) -> bool:
+    """True when the cache holds a tag whose signature matches the current request."""
+    path = _cache_path(source_path, ts_s)
+    if not path.exists():
+        return False
+    entry = _read_entry(path)
+    return entry is not None and not cache_sig.miss_reasons(entry[1], _current_meta(source_path))
 
 
 def _save_cached_tag(source_path: str, ts_s: float, tag: ShotTag) -> None:
     path = _cache_path(source_path, ts_s)
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        path.write_text(json.dumps(tag.model_dump(), default=str))
+        payload = {"meta": _current_meta(source_path), "tag": tag.model_dump()}
+        path.write_text(json.dumps(payload, default=str))
     except OSError as exc:
         log.warning("shot-tag cache write failed (%s): %s", path, exc)
 
@@ -567,7 +637,7 @@ def _tag_item_sync(
     result: list[ShotTag | None] = [None] * len(samples)
     missing_indices: list[int] = []
     for i, s in enumerate(samples):
-        cached = _load_cached_tag(s.source_path, s.source_ts_s)
+        cached = _load_cached_tag_strict(s.source_path, s.source_ts_s)
         if cached is not None:
             result[i] = cached
         else:
@@ -692,7 +762,7 @@ async def tag_video_items(
         # Count cache hits up front so the stats reflect pre-call state.
         hits = 0
         for s in samples:
-            if _cache_path(s.source_path, s.source_ts_s).exists():
+            if _is_current(s.source_path, s.source_ts_s):
                 hits += 1
 
         async with sem:

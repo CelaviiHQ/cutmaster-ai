@@ -1,9 +1,11 @@
 """Whole-timeline transcription — extract audio + STT in one MCP call.
 
-Chains :func:`cutmaster.media.ffmpeg_audio.extract_timeline_audio` and
-:func:`cutmaster.stt.base.transcribe_audio` so callers don't have to
-juggle a temp WAV. The intermediate audio is deleted on success;
-``keep_audio=True`` keeps it for debugging.
+Chains :func:`cutmaster.media.ffmpeg_audio.read_audio_sources` (the one Resolve read),
+:func:`cutmaster.media.ffmpeg_audio.write_segments_wav` (ffmpeg) and
+:func:`cutmaster.stt.base.transcribe_audio` so callers don't have to juggle a temp WAV. The
+intermediate audio is deleted on success; ``keep_audio=True`` keeps it for debugging.
+The Resolve gate is held only while the timeline's audio items are read; ffmpeg and the
+speech-to-text call run with it released.
 """
 
 from __future__ import annotations
@@ -11,42 +13,41 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .. import resolve_gate
+from ..addressing import resolve_timeline
 from ..config import mcp
-from ..cutmaster.media.ffmpeg_audio import extract_timeline_audio
+from ..cutmaster.media.ffmpeg_audio import read_audio_sources, write_segments_wav
 from ..cutmaster.stt.base import DEFAULT_PROVIDER, transcribe_audio
-from ..errors import safe_resolve_call
+from ..errors import TimelineNotFound, safe_resolve_call
 from ..resolve import _boilerplate, _resolve_safe_dir
+from ..utils import jobs
 
 _VALID_FORMATS = ("json", "srt", "vtt", "txt")
 
 
-def _find_timeline(project, name: str):
-    """Return a timeline by name, or the current timeline when ``name`` is empty."""
-    if not name:
-        tl = project.GetCurrentTimeline()
-        if tl is None:
-            raise ValueError("No current timeline — open one or pass timeline_name.")
-        return tl
+def _find_timeline(project, name: str = "", timeline_id: str = ""):
+    """Return a timeline by id, else by name, else the current one.
 
-    count = int(project.GetTimelineCount() or 0)
-    for i in range(1, count + 1):
-        tl = project.GetTimelineByIndex(i)
-        if tl is None:
-            continue
-        if (tl.GetName() or "") == name:
-            return tl
-    raise ValueError(f"Timeline '{name}' not found in current project.")
+    Addressed without switching Resolve's current timeline; a name that matches two
+    timelines raises ``AmbiguousAddress`` listing their ids.
+    """
+    ref = timeline_id or name
+    if ref:
+        return resolve_timeline(project, ref)
+    tl = project.GetCurrentTimeline()
+    if tl is None:
+        raise TimelineNotFound("No current timeline — open one or pass timeline_name.")
+    return tl
 
 
 def _fmt_ts(seconds: float, *, vtt: bool = False) -> str:
     """``HH:MM:SS,mmm`` (SRT) or ``HH:MM:SS.mmm`` (VTT)."""
-    if seconds < 0:
-        seconds = 0.0
-    h, rem = divmod(seconds, 3600)
-    m, s = divmod(rem, 60)
-    ms = int(round((s - int(s)) * 1000))
+    total_ms = max(0, int(round(seconds * 1000)))  # carry first: 1.9996 s is 2000 ms, not 1.1000
+    h, rem = divmod(total_ms, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    sec, ms = divmod(rem, 1000)
     sep = "." if vtt else ","
-    return f"{int(h):02d}:{int(m):02d}:{int(s):02d}{sep}{ms:03d}"
+    return f"{h:02d}:{m:02d}:{sec:02d}{sep}{ms:03d}"
 
 
 def _group_into_cues(
@@ -120,46 +121,28 @@ def _render_txt(cues: list[dict]) -> str:
     return "\n".join(f"[{_fmt_ts(c['start'])}] {c['text']}" for c in cues)
 
 
-@mcp.tool
-@safe_resolve_call
-def cutmaster_transcribe_timeline(
+def transcribe_timeline_to_file(
     timeline_name: str = "",
     output_dir: str = "",
     audio_track: int = 0,
     provider: str = "",
     output_format: str = "json",
     keep_audio: bool = False,
-) -> str:
-    """Transcribe an entire timeline's audio in one call.
+    timeline_id: str = "",
+) -> dict:
+    """Extract a timeline's audio, transcribe it and write the transcript; returns a result dict.
 
-    Extracts the timeline's audio to a temp WAV (via ffmpeg on source
-    files — no Resolve render queue), then transcribes with Deepgram or
-    Gemini. Word-level timestamps with diarization (Deepgram) are
-    preserved.
-
-    Args:
-        timeline_name: Timeline to transcribe. Empty = current timeline.
-        output_dir: Directory to write the transcript into. Empty =
-            ``~/Documents/resolve-exports/transcripts``.
-        audio_track: 1-based audio track index. ``0`` = auto-pick
-            (prefers dialogue-labelled tracks).
-        provider: ``"deepgram"`` or ``"gemini"``. Empty = env default
-            (``CUTMASTER_STT_PROVIDER``, else Deepgram if its key is set,
-            else Gemini).
-        output_format: ``json`` | ``srt`` | ``vtt`` | ``txt``. JSON
-            preserves per-word timestamps + speaker IDs + confidence.
-        keep_audio: If True, leave the intermediate WAV next to the
-            transcript instead of deleting it.
-
-    Returns:
-        JSON string with ``path``, ``timeline``, ``provider``,
-        ``duration_s``, and ``word_count``.
+    The plain function behind ``cutmaster_transcribe_timeline`` (the ``cutmaster-ai transcribe``
+    command and other repos call this one). Hold the Resolve gate around it as the MCP wrapper
+    does; the audio read is the only step that keeps it: ffmpeg and the speech-to-text step
+    run with it released. Keys: ``path``, ``timeline``, ``provider``,
+    ``duration_s``, ``word_count``, ``audio_kept``, ``audio_path``.
     """
     if output_format not in _VALID_FORMATS:
         raise ValueError(f"output_format must be one of {_VALID_FORMATS}, got {output_format!r}.")
 
     _, project, _ = _boilerplate()
-    tl = _find_timeline(project, timeline_name)
+    tl = _find_timeline(project, timeline_name, timeline_id)
     tl_name = tl.GetName() or "timeline"
 
     out_root = output_dir.strip() or str(
@@ -176,10 +159,12 @@ def cutmaster_transcribe_timeline(
 
     try:
         track_arg = audio_track if audio_track and audio_track > 0 else None
-        audio_info = extract_timeline_audio(tl, audio_dest, track_index=track_arg)
+        _, segments, _skipped = read_audio_sources(tl, track_arg)  # the only Resolve calls
 
         chosen_provider = (provider or DEFAULT_PROVIDER).lower()
-        transcript = transcribe_audio(audio_dest, provider=chosen_provider)
+        with resolve_gate.released():  # ffmpeg and speech-to-text need no Resolve call
+            audio_info = write_segments_wav(segments, audio_dest)
+            transcript = transcribe_audio(audio_dest, provider=chosen_provider)
         words = [w.model_dump() for w in transcript.words]
 
         if output_format == "json":
@@ -199,21 +184,98 @@ def cutmaster_transcribe_timeline(
             else:  # txt
                 transcript_path.write_text(_render_txt(cues), encoding="utf-8")
 
-        return json.dumps(
-            {
-                "path": str(transcript_path),
-                "timeline": tl_name,
-                "provider": chosen_provider,
-                "duration_s": audio_info["duration_s"],
-                "word_count": len(words),
-                "audio_kept": bool(keep_audio),
-                "audio_path": str(audio_dest) if keep_audio else None,
-            },
-            indent=2,
-        )
+        return {
+            "path": str(transcript_path),
+            "timeline": tl_name,
+            "provider": chosen_provider,
+            "duration_s": audio_info["duration_s"],
+            "word_count": len(words),
+            "audio_kept": bool(keep_audio),
+            "audio_path": str(audio_dest) if keep_audio else None,
+        }
     finally:
         if not keep_audio:
             try:
                 audio_dest.unlink(missing_ok=True)
             except Exception:
                 pass
+
+
+def _run_in_background(**kwargs) -> dict:
+    """The job body: the same work, holding the Resolve gate on this worker thread."""
+    with resolve_gate.hold("transcribe_timeline"):
+        return transcribe_timeline_to_file(**kwargs)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_transcribe_timeline(
+    timeline_name: str = "",
+    output_dir: str = "",
+    audio_track: int = 0,
+    provider: str = "",
+    output_format: str = "json",
+    keep_audio: bool = False,
+    timeline_id: str = "",
+    background: bool = False,
+) -> str:
+    """Transcribe an entire timeline's audio in one call.
+
+    Extracts the timeline's audio to a temp WAV (via ffmpeg on source
+    files — no Resolve render queue), then transcribes with Deepgram or
+    Gemini. Word-level timestamps with diarization (Deepgram) are
+    preserved. Sends the timeline's audio to the chosen provider (Deepgram or
+    Google Gemini).
+
+    Args:
+        timeline_name: Timeline to transcribe. Empty = current timeline. A name that
+            matches two timelines is refused; pass ``timeline_id`` then.
+        output_dir: Directory to write the transcript into. Empty =
+            ``~/Documents/resolve-exports/transcripts``.
+        audio_track: 1-based audio track index. ``0`` = auto-pick
+            (prefers dialogue-labelled tracks).
+        provider: ``"deepgram"`` or ``"gemini"``. Empty = env default
+            (``CUTMASTER_STT_PROVIDER``, else Deepgram if its key is set,
+            else Gemini).
+        output_format: ``json`` | ``srt`` | ``vtt`` | ``txt``. JSON
+            preserves per-word timestamps + speaker IDs + confidence.
+        keep_audio: If True, leave the intermediate WAV next to the
+            transcript instead of deleting it.
+        timeline_id: Timeline unique id; takes precedence over ``timeline_name``.
+            Resolve's current timeline is not changed either way.
+        background: If True, return ``{job_id}`` at once and run the work in a background
+            job; poll it with ``cutmaster_job_status``. The timeline is checked first, so a
+            wrong name fails here, not in the job.
+
+    Returns:
+        JSON string with ``path``, ``timeline``, ``provider``,
+        ``duration_s``, and ``word_count`` (with ``background``: ``job_id`` and ``state``;
+        the same keys arrive in the job's ``result``).
+    """
+    kwargs = {
+        "timeline_name": timeline_name,
+        "output_dir": output_dir,
+        "audio_track": audio_track,
+        "provider": provider,
+        "output_format": output_format,
+        "keep_audio": keep_audio,
+        "timeline_id": timeline_id,
+    }
+    if not background:
+        return json.dumps(transcribe_timeline_to_file(**kwargs), indent=2)
+
+    if output_format not in _VALID_FORMATS:
+        raise ValueError(f"output_format must be one of {_VALID_FORMATS}, got {output_format!r}.")
+    _, project, _ = _boilerplate()
+    tl = _find_timeline(project, timeline_name, timeline_id)  # fail here, not in the job
+    kwargs["timeline_id"] = tl.GetUniqueId()
+    job_id = jobs.start_job("transcribe_timeline", _run_in_background, **kwargs)
+    return json.dumps(
+        {
+            "job_id": job_id,
+            "state": "running",
+            "timeline": tl.GetName(),
+            "poll": "cutmaster_job_status",
+        },
+        indent=2,
+    )

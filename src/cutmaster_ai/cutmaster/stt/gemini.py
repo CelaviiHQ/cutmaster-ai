@@ -15,11 +15,12 @@ from pathlib import Path
 
 from ...config import get_gemini_client
 from .base import TranscriptResponse
+from .registry import ProviderUnavailable
 
 log = logging.getLogger("cutmaster-ai.cutmaster.stt_gemini")
 
 
-DEFAULT_MODEL = os.environ.get("CUTMASTER_STT_MODEL", "gemini-3.1-flash-lite-preview")
+DEFAULT_MODEL = os.environ.get("CUTMASTER_STT_MODEL", "gemini-3.1-flash-lite")
 
 PROMPT = (
     "You are an expert audio transcription engine. Analyze this audio file. "
@@ -42,8 +43,8 @@ def transcribe(audio_path: Path, model: str | None = None) -> TranscriptResponse
     """Gemini-backed implementation of :func:`stt.transcribe_audio`."""
     client = get_gemini_client()
     if client is None:
-        raise ValueError(
-            "GEMINI_API_KEY not set. Add it to .env or the environment before running."
+        raise ProviderUnavailable(
+            "GEMINI_API_KEY not set. Add it to the environment or a dotenv file before running."
         )
 
     from google.genai import types  # deferred — package is optional

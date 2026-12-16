@@ -14,8 +14,9 @@ brew install uv                                        # macOS
 # OR: irm https://astral.sh/uv/install.ps1 | iex       # Windows (PowerShell)
 
 # 1. Python side
-python3 -m venv .venv && source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate      # Python 3.11 or newer
 pip install -e ".[all,dev]"
+cutmaster-ai doctor                                      # read-only check of Resolve, scripting and keys
 
 # 2. Pre-commit hooks (MANDATORY — blocks /Users/ paths + secrets)
 pre-commit install
@@ -31,7 +32,7 @@ This repo ships **two entirely separate "plugins"** that share no files and foll
 
 | # | Name | Where source lives | Built by | Installs to |
 |---|---|---|---|---|
-| 1 | **Claude Code plugin** | [.claude-plugin/plugin.json](../.claude-plugin/plugin.json) + top-level `skills/` / `agents/` / `hooks/` + `.mcp.json` | [scripts/build-plugin.sh](../scripts/build-plugin.sh) → `.zip` | `claude plugin install cutmaster-ai-plugin.zip` (Claude Code CLI) |
+| 1 | **Claude Code plugin** | [.claude-plugin/plugin.json](../.claude-plugin/plugin.json) + top-level `skills/` / `agents/` / `hooks/` + `.mcp.json` | [scripts/build-plugin.sh](../scripts/build-plugin.sh) → `.zip` | `claude plugin install` (Claude Code CLI); see [SETUP.md](SETUP.md#5-claude-code-plugin) |
 | 2 | **Resolve Workflow Integration plugin** | [apps/resolve-plugin/](../apps/resolve-plugin/) (placeholder — being rebuilt in v3-6) | Future `scripts/package-resolve-plugin.sh` | `/Library/Application Support/Blackmagic Design/DaVinci Resolve/Workflow Integration Plugins/` (macOS, sudo) |
 
 When you say "plugin" in a commit, PR title, or doc, prefix it: `Claude Code plugin:` or `Resolve plugin:`.
@@ -83,35 +84,34 @@ Every new feature fits exactly one bucket. If it doesn't, it's two features.
 ## Adding a new tool
 
 1. Pick the bucket (see above).
-2. Scaffold with the `add-tool` or `add-workflow` skill, or by hand:
+2. Follow **"Adding a New Tool" in [CLAUDE.md](../CLAUDE.md)**. It is the maintained recipe: the foundation modules to import (`addressing`, `readback`, `context`, `compat`, `errors`, the `ledger`), the safety class every tool needs, registering the module in `src/cutmaster_ai/__init__.py` and in `DOMAIN_MODULES` in `src/cutmaster_ai/surface.py`, and the tests that enforce all of it.
+3. Add a test next to the module (`tests/test_my_area.py`). The convention, annotation and surface tests fail on an unclassified tool, an unregistered module or a tool outside every toolset.
+4. Regenerate the committed artifacts, never by hand:
 
-```python
-# src/cutmaster_ai/tools/my_area.py
-from ..config import mcp
-from ..errors import safe_resolve_call
-from ..resolve import _boilerplate
-
-@mcp.tool
-@safe_resolve_call
-def cutmaster_your_tool(param: str, optional: int = 1) -> str:
-    """Clear docstring explaining what this does."""
-    resolve, project, media_pool = _boilerplate()
-    # ... Resolve API calls ...
-    return "Result message"
+```bash
+uv run python scripts/dump_surface.py > tests/surface_snapshot.json   # the tool surface snapshot
+uv run python scripts/gen_tool_docs.py                                # docs/MCP_TOOLS.md
+uv run python scripts/gen_api_limitations.py                          # docs/api-limitations.md, from the ledger
 ```
 
-3. Register: add `from .tools import my_area` to `src/cutmaster_ai/__init__.py`.
-4. Add a test: `tests/test_my_area.py` (convention tests will enforce naming).
+5. Add a `changelog.d/<lane>-<slug>.md` fragment under Keep-a-Changelog headings (`### Added`, `### Changed`, `### BREAKING`). Do not edit `CHANGELOG.md`; the release assembles it.
+
+**Do not write tool counts in prose.** The number of tools changes with every release and is already in the generated [MCP_TOOLS.md](MCP_TOOLS.md). Link to it instead.
 
 ## Coding conventions
 
+The full list is in [CLAUDE.md](../CLAUDE.md#coding-conventions). The ones people trip on:
+
 - **Python 3.11+.** Use `X | Y` instead of `Union[X, Y]`.
-- **Namespace every tool** with `cutmaster_` prefix.
-- **All tools return `str`** (error strings or success messages / JSON).
+- **Namespace every tool** with the `cutmaster_` prefix.
+- **Every tool has a safety class** (read, write, destructive) and a stated Resolve version floor. Failures are raised as typed errors from `errors.py`, not returned as `"Error: ..."` strings.
+- **Read back what you write.** Resolve returns `True` for writes that did not take. Use `readback.verify_by_readback` and report the readback.
+- **Address by unique id** (`addressing.py`); names and indexes are conveniences.
 - **Private helpers prefix with `_`** (e.g. `_boilerplate`, `_find_bin`).
 - **Guard None returns from Resolve:** `items = thing.GetClipList() or []`.
 - **1-based indices** (Resolve convention) everywhere.
-- **Don't use `tempfile.gettempdir()` for Resolve writes** — use `_resolve_safe_dir()`.
+- **Don't use `tempfile.gettempdir()` for Resolve writes**: use `resolve.resolve_safe_dir_ex()`.
+- **Never type a tool count** in docs or comments; see above.
 
 ## Local-override pattern (never edit committed configs)
 
@@ -142,17 +142,28 @@ Scratch space lives in `Implementation/`, `docs/internal/`, `notes/`, `scratch/`
 # MCP stdio server (Claude Code / Desktop)
 python -m cutmaster_ai
 
+# Diagnose the setup (read-only)
+cutmaster-ai doctor
+
 # Panel HTTP server (React Workflow Integration)
 cutmaster-ai-panel
-# → http://127.0.0.1:8765/ping
+# → stdout: PANEL_READY http://127.0.0.1:8765
+# → stderr: the URL with #token=..., which the panel needs (see CUTMASTER_SETUP.md);
+#   for the Vite dev server run the backend with CUTMASTER_PANEL_TOKEN=dev and open
+#   http://localhost:5173/#token=dev
 
-# Full test suite
-pytest tests/ -v
+# Test suite (no Resolve needed; 'live' tests need a running Studio)
+uv run pytest tests -q -m 'not live'
 
 # Lint + format
-ruff check src/ tests/ --fix
-ruff format src/ tests/
+uv run ruff check src tests scripts hooks
+uv run ruff format src tests
+
+# The generated docs must be current
+uv run python scripts/gen_tool_docs.py --check
 ```
+
+Most tests run with the whole registry registered (`CUTMASTER_SURFACE=full`); the server's default served list is the slimmed `slim` surface, see [tool-surface.md](tool-surface.md).
 
 ## Commit message format
 
@@ -171,7 +182,7 @@ Conventional commits:
 1. Branch from `main` — `git checkout -b feat/short-description`
 2. Commit with conventional messages
 3. `pre-commit run --all-files` locally
-4. `pytest tests/ -v` green
+4. `uv run pytest tests -q -m 'not live'` green, and `uv run python scripts/gen_tool_docs.py --check` passes
 5. Open PR, CODEOWNERS auto-assigns review
 
 ## Key gotchas (DaVinci Resolve API)
@@ -180,11 +191,15 @@ Conventional commits:
 - Resolve returns **None** for empty lists — always `or []`
 - `AddMarker` returns **False** silently on duplicate frame
 - Clip markers use **frame offsets**; timeline markers use **seconds**
-- Free edition has **no scripting API** — Studio only
-- Python 3.13+ may have **ABI issues** with fusionscript
+- **Studio is required**; the free edition is untested. The primary verified build is 21.2.1 and every tool states its version floor
+- Resolve returns `True` for writes that did not take and `False` for some that did: **read back**
+- Resolve's scripting API is not complete. The tools cover the Media, Cut, Edit, Fusion, Color, Fairlight and Deliver pages; the Photo page is not covered. What each build cannot do is in [api-limitations.md](api-limitations.md) (generated from the ledger)
+- Never probe a Resolve object with bare `hasattr`; it is `True` for every name. Use `callable(getattr(obj, name, None))`
 
 ## Questions?
 
 - Architecture questions: start at [ARCHITECTURE.md](ARCHITECTURE.md)
+- Which Resolve builds are supported: [RESOLVE_COMPAT.md](RESOLVE_COMPAT.md)
+- What the v7 port changed and why: [v7-port-notes.md](v7-port-notes.md); third-party notices: [THIRD_PARTY.md](THIRD_PARTY.md)
 - CutMaster specifics: [CUTMASTER_ARCHITECTURE.md](CUTMASTER_ARCHITECTURE.md)
 - Security concerns: [SECURITY.md](../SECURITY.md)

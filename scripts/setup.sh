@@ -323,47 +323,19 @@ if $DO_GLOBAL; then
         if [[ -f "$skill_dir/SKILL.md" ]]; then
             skill_name=$(basename "$skill_dir")
             cp "$skill_dir/SKILL.md" "$CLAUDE_CODE_COMMANDS/${skill_name}.md"
-            ((skill_count++))
+            skill_count=$((skill_count + 1))
         fi
     done
     success "Installed $skill_count skills to $CLAUDE_CODE_COMMANDS"
 
-    # Install hooks to global settings
-    if [[ -f "$CLAUDE_CODE_SETTINGS" ]]; then
-        # Merge hooks into existing settings
-        "$VENV_PYTHON" -c "
-import json
-from pathlib import Path
-
-settings_path = Path('$CLAUDE_CODE_SETTINGS')
-hooks_path = Path('$PROJECT_DIR/hooks/hooks.json')
-
-settings = json.loads(settings_path.read_text())
-hooks = json.loads(hooks_path.read_text())
-
-# Merge hook arrays
-for hook_type in ('hooks',):
-    if hook_type in hooks:
-        if hook_type not in settings:
-            settings[hook_type] = hooks[hook_type]
-        else:
-            # Add hooks that don't already exist (by matcher pattern)
-            existing_matchers = {
-                json.dumps(h.get('matcher', {}))
-                for h in settings[hook_type]
-            }
-            for hook in hooks[hook_type]:
-                if json.dumps(hook.get('matcher', {})) not in existing_matchers:
-                    settings[hook_type].append(hook)
-
-settings_path.write_text(json.dumps(settings, indent=2) + '\n')
-print('MERGED')
-" 2>/dev/null && success "Hooks merged into global settings" \
-            || warn "Could not merge hooks — copy hooks/hooks.json to ~/.claude/settings.json manually"
+    # Install hooks to global settings: copy the guard scripts to a stable folder (a plugin
+    # variable means nothing in global settings), merge by event and matcher, keep a backup.
+    if "$VENV_PYTHON" "$PROJECT_DIR/scripts/merge_global_hooks.py" \
+        --settings "$CLAUDE_CODE_SETTINGS" --dest "$HOME/.claude/cutmaster-ai/hooks" \
+        --hooks-json "$PROJECT_DIR/hooks/hooks.json"; then
+        success "Hooks merged into global settings"
     else
-        mkdir -p "$HOME/.claude"
-        cp "$PROJECT_DIR/hooks/hooks.json" "$CLAUDE_CODE_SETTINGS"
-        success "Created global settings with hooks"
+        warn "Could not merge hooks (see the message above); settings left as they were"
     fi
 
     # Add global MCP server

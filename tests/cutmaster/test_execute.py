@@ -1,6 +1,15 @@
 """Unit tests for cutmaster.execute — marker mapping + name collision, no Resolve."""
 
-from cutmaster_ai.cutmaster.core.execute import _unique_timeline_name
+from unittest.mock import MagicMock
+
+import pytest
+
+from cutmaster_ai.cutmaster.core.execute import (
+    _ensure_tracks,
+    _populate_subtitle_track,
+    _subtitle_append_blocked,
+    _unique_timeline_name,
+)
 from cutmaster_ai.cutmaster.media.time_mapping import (
     map_source_to_new_timeline as _map_marker_to_new_timeline,
 )
@@ -82,3 +91,86 @@ def test_unique_name_one_collision():
 def test_unique_name_multiple_collisions():
     names = ["Vlog_AI_Cut", "Vlog_AI_Cut_2", "Vlog_AI_Cut_3"]
     assert _unique_timeline_name(_fake_project(names), "Vlog_AI_Cut") == "Vlog_AI_Cut_4"
+
+
+# --- L8-G-001: subtitle append gate ----------------------------------------
+
+
+def _resolve(version):
+    r = MagicMock()
+    r.GetVersionString.return_value = version
+    return r
+
+
+@pytest.mark.parametrize("version", ["21.0.0b.20", "21.0.4.5", "21.2.1.7", None, "", "garbage"])
+def test_subtitle_gate_blocks(version):
+    assert _subtitle_append_blocked(_resolve(version))
+
+
+@pytest.mark.parametrize("version", ["20.2.2.0", "19.1.3.7"])
+def test_subtitle_gate_allows_older(version):
+    assert _subtitle_append_blocked(_resolve(version)) is None
+
+
+def test_subtitle_gate_blocks_when_version_call_raises():
+    r = MagicMock()
+    r.GetVersionString.side_effect = RuntimeError("boom")
+    assert _subtitle_append_blocked(r)
+
+
+def test_gated_run_touches_nothing():
+    media_pool, new_tl = MagicMock(), MagicMock()
+    out = _populate_subtitle_track(_resolve("21.2.1.7"), media_pool, new_tl, "/tmp/x.srt")
+    assert out["ok"] is False and out["gated"] is True
+    assert out["resolve_version"] == "21.2.1.7"
+    assert "/tmp/x.srt" in out["reason"]
+    new_tl.AddTrack.assert_not_called()
+    media_pool.ImportMedia.assert_not_called()
+    media_pool.AppendToTimeline.assert_not_called()
+
+
+def test_older_build_keeps_existing_path():
+    media_pool, new_tl = MagicMock(), MagicMock(spec=["AddTrack", "GetTrackCount"])
+    new_tl.AddTrack.return_value = True
+    new_tl.GetTrackCount.return_value = 1
+    media_pool.ImportMedia.return_value = ["item"]
+    media_pool.AppendToTimeline.return_value = ["appended"]
+    out = _populate_subtitle_track(_resolve("20.2.2.0"), media_pool, new_tl, "/tmp/x.srt")
+    assert out["ok"] is True
+    media_pool.ImportMedia.assert_called_once_with(["/tmp/x.srt"])  # string-list form (21.2.1.7)
+
+
+# --- L8-R-004: bounded track creation --------------------------------------
+
+
+def test_ensure_tracks_gives_up_when_add_track_fails():
+    tl = MagicMock()
+    tl.GetTrackCount.return_value = 1
+    tl.AddTrack.return_value = False
+    ok, reason = _ensure_tracks(tl, "video", 5)
+    assert ok is False and reason
+    assert tl.AddTrack.call_count == 1
+
+
+def test_ensure_tracks_gives_up_when_count_does_not_move():
+    tl = MagicMock()
+    tl.GetTrackCount.return_value = 1
+    tl.AddTrack.return_value = True
+    ok, _ = _ensure_tracks(tl, "audio", 3)
+    assert ok is False
+    assert tl.AddTrack.call_count == 1
+
+
+def test_ensure_tracks_adds_missing():
+    counts = {"video": 1}
+    tl = MagicMock()
+    tl.GetTrackCount.side_effect = lambda t: counts[t]
+
+    def add(t, *a):
+        counts[t] += 1
+        return True
+
+    tl.AddTrack.side_effect = add
+    assert _ensure_tracks(tl, "video", 3) == (True, None)
+    assert counts["video"] == 3
+    assert _ensure_tracks(tl, "video", 2) == (True, None)

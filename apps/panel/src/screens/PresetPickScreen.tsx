@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import CutIntentPicker from "./CutIntentPicker";
 import RunsDrawer from "./RunsDrawer";
+import SetupCard from "../components/SetupCard";
+import { isKnownSttProvider } from "../types";
 import TimelineDropdown from "./TimelineDropdown";
 import type {
+    CutIntent,
     PresetBundle,
     PresetKey,
     ProjectInfo,
@@ -19,6 +23,8 @@ interface Props {
     onPresetChange: (p: PresetKey) => void;
     timelineMode: TimelineMode;
     onTimelineModeChange: (m: TimelineMode) => void;
+    cutIntent: CutIntent | null;
+    onCutIntentChange: (ci: CutIntent | null) => void;
     perClipStt: boolean;
     onPerClipSttChange: (v: boolean) => void;
     expectedSpeakers: number | null;
@@ -39,19 +45,19 @@ interface Props {
 const TIMELINE_MODE_INFO: Record<TimelineMode, { title: string; blurb: string }> = {
     raw_dump: {
         title: "Raw dump",
-        blurb: "Pile of content. Agent picks keepers, sequences, and tightens.",
+        blurb: "All your raw takes — nothing filtered or arranged yet.",
     },
     rough_cut: {
         title: "Rough cut",
-        blurb: "Candidates with A/B alternates. Agent picks winners per group and sequences them.",
+        blurb: "Multiple candidate takes per beat (A/B alternates), no winners picked yet.",
     },
     curated: {
         title: "Curated",
-        blurb: "Final selects, no duplicates. Agent keeps every take and sequences them.",
+        blurb: "One take per beat, already in your intended play order.",
     },
     assembled: {
         title: "Assembled",
-        blurb: "Cut is locked. Agent only tightens within takes — no reordering.",
+        blurb: "A complete, finished cut — you'd publish this as-is.",
     },
 };
 
@@ -62,6 +68,8 @@ export default function PresetPickScreen({
     onPresetChange,
     timelineMode,
     onTimelineModeChange,
+    cutIntent,
+    onCutIntentChange,
     perClipStt,
     onPerClipSttChange,
     expectedSpeakers,
@@ -401,9 +409,72 @@ export default function PresetPickScreen({
                 </details>
             )}
 
-            {/* v3-1.2 — Timeline state as 2×2 grid */}
+            {/* Axis 1 — What's IN the timeline? Primary decision, anchors the screen. */}
+            <div className="card card--primary">
+                <h2>What's IN this timeline?</h2>
+                <p>
+                    Pick a content type — or let Auto-detect classify it from the transcript.
+                </p>
+                <div className="grid-presets">
+                    <div
+                        role="button"
+                        tabIndex={0}
+                        className={`preset-card auto ${preset === "auto" ? "selected" : ""}`}
+                        onClick={() => onPresetChange("auto")}
+                        onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                onPresetChange("auto");
+                            }
+                        }}
+                    >
+                        <h3>✨ Auto-detect</h3>
+                        <p>
+                            Let the agent classify this clip after transcription. You can
+                            override in the next step.
+                        </p>
+                    </div>
+                    {/* Phase 5.2 — three-axis split. tightener / clip_hunter /
+                        short_generator are no longer content types; they're
+                        Axis 2 cut intents picked below or on Configure. */}
+                    {presets
+                        .filter(
+                            (p) =>
+                                p.key !== "tightener" &&
+                                p.key !== "clip_hunter" &&
+                                p.key !== "short_generator",
+                        )
+                        .map((p) => (
+                        <div
+                            key={p.key}
+                            role="button"
+                            tabIndex={0}
+                            className={`preset-card ${preset === p.key ? "selected" : ""}`}
+                            onClick={() => onPresetChange(p.key)}
+                            onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    onPresetChange(p.key);
+                                }
+                            }}
+                        >
+                            <h3>{p.label}</h3>
+                            <p>{p.hook_rule}</p>
+                        </div>
+                    ))}
+                </div>
+            </div>
+
+            {/* Axis 2 — What kind of cut? */}
+            <CutIntentPicker
+                cutIntent={cutIntent}
+                onCutIntentChange={onCutIntentChange}
+                timelineMode={timelineMode}
+            />
+
+            {/* Axis 4 — How polished is the source? */}
             <div className="card">
-                <h2>What state is this timeline in?</h2>
+                <h2>How polished is the source?</h2>
                 <p className="muted">
                     How much editorial work have you already done? That decides which
                     decisions the agent is allowed to make.
@@ -459,65 +530,6 @@ export default function PresetPickScreen({
                         })}
                     </div>
                 )}
-            </div>
-
-            {/* v3-1.4 — Content type is the primary decision */}
-            <div className="card card--primary">
-                <h2>Content type</h2>
-                <p>
-                    Pick a preset — or let Auto-detect classify the content from the transcript.
-                </p>
-                <div className="grid-presets">
-                    <div
-                        role="button"
-                        tabIndex={0}
-                        className={`preset-card auto ${preset === "auto" ? "selected" : ""}`}
-                        onClick={() => onPresetChange("auto")}
-                        onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                onPresetChange("auto");
-                            }
-                        }}
-                    >
-                        <h3>✨ Auto-detect</h3>
-                        <p>
-                            Let the agent classify this clip after transcription. You can
-                            override in the next step.
-                        </p>
-                    </div>
-                    {/* Phase 5.2 — three-axis split. The legacy cut-intent
-                        presets (tightener / clip_hunter / short_generator)
-                        are no longer content types; they're Axis 2 cut
-                        intents. Filter them out so the grid shows the 8
-                        true content types + Auto (9 total), down from the
-                        pre-phase-5 12. */}
-                    {presets
-                        .filter(
-                            (p) =>
-                                p.key !== "tightener" &&
-                                p.key !== "clip_hunter" &&
-                                p.key !== "short_generator",
-                        )
-                        .map((p) => (
-                        <div
-                            key={p.key}
-                            role="button"
-                            tabIndex={0}
-                            className={`preset-card ${preset === p.key ? "selected" : ""}`}
-                            onClick={() => onPresetChange(p.key)}
-                            onKeyDown={(e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                    e.preventDefault();
-                                    onPresetChange(p.key);
-                                }
-                            }}
-                        >
-                            <h3>{p.label}</h3>
-                            <p>{p.hook_rule}</p>
-                        </div>
-                    ))}
-                </div>
             </div>
 
             {/* Speakers on camera — single segmented control reads as
@@ -674,18 +686,26 @@ export default function PresetPickScreen({
                                         onClick={() => onSttProviderChange(p.key)}
                                         title={
                                             disabled
-                                                ? `${p.key.toUpperCase()}_API_KEY not set in .env`
+                                                ? [p.reason, p.install_hint]
+                                                      .filter(Boolean)
+                                                      .join(" — ") ||
+                                                  `${p.key.toUpperCase()}_API_KEY not set in .env`
                                                 : p.label
                                         }
                                     >
                                         {/* Short label inside segment; full label
-                                            with cost/notes goes in the caption below. */}
+                                            with cost/notes goes in the caption below.
+                                            The label comes from the server's provider
+                                            registry, so a new provider needs no change here. */}
                                         {p.key === "gemini"
                                             ? "Gemini Flash-Lite"
                                             : p.key === "deepgram"
                                               ? "Deepgram Nova-3"
                                               : p.label}
-                                        {disabled && " · key missing"}
+                                        {disabled &&
+                                            (isKnownSttProvider(p.key)
+                                                ? " · key missing"
+                                                : " · not available")}
                                     </button>
                                 );
                             })}
@@ -693,8 +713,30 @@ export default function PresetPickScreen({
                         <p className="seg-caption">
                             {effectiveProvider === "deepgram"
                                 ? "Long-form, diarized · no word-level cap"
-                                : "Free with a Gemini key · ≤ 8 min audio"}
+                                : effectiveProvider === "gemini"
+                                  ? "Free with a Gemini key · ≤ 8 min audio"
+                                  : providers.find((p) => p.key === effectiveProvider)?.offline
+                                    ? "Runs on this machine · no per-minute cost"
+                                    : (providers.find((p) => p.key === effectiveProvider)?.label ?? "")}
                         </p>
+                        {providers.some((p) => !p.configured && (p.reason || p.install_hint)) && (
+                            <ul className="stt-unavailable muted">
+                                {providers
+                                    .filter((p) => !p.configured && (p.reason || p.install_hint))
+                                    .map((p) => (
+                                        <li key={p.key}>
+                                            <strong>{p.label}</strong>
+                                            {p.reason && <> — {p.reason}</>}
+                                            {p.install_hint && (
+                                                <>
+                                                    {" "}
+                                                    <code>{p.install_hint}</code>
+                                                </>
+                                            )}
+                                        </li>
+                                    ))}
+                            </ul>
+                        )}
                         {!sttConfigured && (
                             <div className="inline-warn">
                                 No STT key configured. Add either{" "}
@@ -802,6 +844,8 @@ export default function PresetPickScreen({
                     </div>
                 );
             })()}
+
+            <SetupCard />
 
             <RunsDrawer onReopen={onReopenRun} />
 

@@ -1,0 +1,17 @@
+// Transition DCTL — dissolves From into To by TRANSITION_PROGRESS (0 = start, 1 = end).
+// Usable only in the OpenFX DCTL Transition plugin (Edit > Effects Library > OpenFX >
+// Transition > ResolveFX Color > DCTL); pick it from the plugin's DCTL list.
+// CutMaster AI · L5 Phase 3 · template id: transition
+// Behaviour adapted from davinci-resolve-mcp v5.14.48 (MIT, (c) 2025-2026 DaVinci Resolve MCP Contributors and Bradford Operations LLC).
+
+DEFINE_UI_PARAMS(useAlpha, Dissolve Alpha Channel, DCTLUI_CHECK_BOX, 1)
+
+__DEVICE__ float4 transition(int p_Width, int p_Height, int p_X, int p_Y, __TEXTURE__ p_FromTexR, __TEXTURE__ p_FromTexG, __TEXTURE__ p_FromTexB, __TEXTURE__ p_FromTexA, __TEXTURE__ p_ToTexR, __TEXTURE__ p_ToTexG, __TEXTURE__ p_ToTexB, __TEXTURE__ p_ToTexA)
+{
+    const float t = TRANSITION_PROGRESS;
+    const float r = _tex2D(p_FromTexR, p_X, p_Y) * (1.0f - t) + _tex2D(p_ToTexR, p_X, p_Y) * t;
+    const float g = _tex2D(p_FromTexG, p_X, p_Y) * (1.0f - t) + _tex2D(p_ToTexG, p_X, p_Y) * t;
+    const float b = _tex2D(p_FromTexB, p_X, p_Y) * (1.0f - t) + _tex2D(p_ToTexB, p_X, p_Y) * t;
+    const float a = useAlpha ? (_tex2D(p_FromTexA, p_X, p_Y) * (1.0f - t) + _tex2D(p_ToTexA, p_X, p_Y) * t) : 1.0f;
+    return make_float4(r, g, b, a);
+}

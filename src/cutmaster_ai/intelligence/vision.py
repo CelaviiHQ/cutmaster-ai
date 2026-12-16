@@ -2,75 +2,104 @@
 
 These tools export frames from the Resolve timeline and send them to
 Google's Gemini model for visual analysis. Requires GEMINI_API_KEY.
+
+Data leaving the machine: the frame (and the reference image, when one is
+passed) goes to the Google Gemini API. ``cutmaster_frame_info`` sends nothing.
 """
 
 import json
+import os
 
-from ..config import get_gemini_client, mcp
-from ..errors import safe_resolve_call
-from ..utils.media import export_current_frame, get_timeline_frame_info
+from fastmcp.utilities.types import Image
+
+from .. import addressing, resolve_gate
+from ..config import mcp
+from ..errors import InvalidAddress, api_has, safe_resolve_call
+from ..resolve import _boilerplate
+from ..utils import media
+from ..utils.media import FrameExportError, captured_frame, get_timeline_frame_info
+from . import llm
+
+#: Shown when the key is missing; names the tools that need no key.
+KEY_FREE_HINT = (
+    "To look at the frame yourself instead, call `cutmaster_capture_frame` or "
+    "`cutmaster_contact_sheet`."
+)
+
+DESTINATION = "Google Gemini API"
+
+#: Largest reference image that is read and sent.
+_MAX_REFERENCE_BYTES = 20 * 1024 * 1024
+
+_REFERENCE_MIME = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".webp": "image/webp",
+}
 
 
-def _require_gemini():
-    """Return the Gemini client or raise ValueError."""
-    client = get_gemini_client()
-    if client is None:
+def _require_gemini(feature: str = "AI vision tools"):
+    """Return the Gemini client or raise ValueError (names the key-free tools)."""
+    return llm.require_gemini(feature, KEY_FREE_HINT)
+
+
+def _data_sent(images: int, agent: str = "vision") -> dict:
+    """What leaves the machine on one call, for the result JSON."""
+    return {"destination": DESTINATION, "images": images, "model": llm.model_for(agent)}
+
+
+def _load_reference(path: str) -> tuple[bytes, str]:
+    """Read a reference image the caller named; returns ``(bytes, mime type)``.
+
+    The path is resolved first (symlinks followed), must be a regular file with an image
+    extension and no larger than 20 MB: whatever it names is sent to Google.
+    """
+    if not path or not isinstance(path, str):
+        raise ValueError("reference_path is required")
+    real = os.path.realpath(os.path.expanduser(path))
+    if not os.path.isfile(real):
+        raise ValueError(f"Reference file '{path}' not found or not a regular file.")
+    ext = os.path.splitext(real)[1].lower()
+    mime = _REFERENCE_MIME.get(ext)
+    if mime is None:
         raise ValueError(
-            "AI vision tools require GEMINI_API_KEY. Set it in your environment or .env file."
+            f"Reference '{path}' is not an image file I will send "
+            f"(allowed: {', '.join(sorted(_REFERENCE_MIME))})."
         )
-    return client
+    size = os.path.getsize(real)
+    if size > _MAX_REFERENCE_BYTES:
+        raise ValueError(
+            f"Reference '{path}' is {size / 1048576:.1f} MB; the limit is "
+            f"{_MAX_REFERENCE_BYTES // 1048576} MB."
+        )
+    with open(real, "rb") as fh:
+        return fh.read(), mime
 
 
-def _analyze_frame(prompt: str, model: str = "gemini-2.0-flash") -> str:
+def _current_frame_jpeg() -> tuple[bytes, dict]:
+    """Export the playhead frame as JPEG; returns ``(bytes, export result)`` and cleans up."""
+    with captured_frame(format="jpg") as frame, open(frame["path"], "rb") as fh:
+        return fh.read(), frame
+
+
+def _analyze_frame(prompt: str) -> str:
     """Export the current frame and analyze it with Gemini.
 
     Internal helper used by all vision tools.
     """
-    client = _require_gemini()
-
-    # Export current frame
-    frame = export_current_frame(format="jpg")
-    if "error" in frame:
-        return f"Error exporting frame: {frame['error']}"
-
-    base64_data = frame.get("base64")
-    if not base64_data:
-        return "Error: Could not encode frame for analysis. Try jpg or png format."
-
-    # Build Gemini request
-    response = client.models.generate_content(
-        model=model,
-        contents=[
-            {
-                "parts": [
-                    {"text": prompt},
-                    {
-                        "inline_data": {
-                            "mime_type": "image/jpeg",
-                            "data": base64_data,
-                        }
-                    },
-                ]
-            }
-        ],
-    )
-
+    _require_gemini()
+    data, frame = _current_frame_jpeg()
+    with resolve_gate.released():  # the model round trip needs no Resolve call
+        text = llm.call_text("vision", prompt, images=[(data, "image/jpeg")])
     result = {
-        "analysis": response.text,
-        "timecode": frame.get("timecode", "unknown"),
-        "timeline": frame.get("timeline", "unknown"),
+        "analysis": text,
+        "timecode": frame.get("timecode") or "unknown",
+        "timeline": frame.get("timeline") or "unknown",
+        "data_sent": _data_sent(1),
     }
-
-    # Clean up exported file
-    import os
-
-    path = frame.get("path")
-    if path and os.path.isfile(path):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-
     return json.dumps(result, indent=2)
 
 
@@ -82,7 +111,7 @@ def cutmaster_analyze_frame(
     """Analyze the current timeline frame using Gemini vision AI.
 
     Exports the frame at the playhead and sends it to Gemini for analysis.
-    Requires GEMINI_API_KEY to be set.
+    Requires GEMINI_API_KEY to be set. Sends 1 frame to the Google Gemini API.
 
     Args:
         prompt: Custom analysis prompt. Default provides a comprehensive description.
@@ -98,7 +127,7 @@ def cutmaster_ocr_frame(
     """Extract text from the current frame using Gemini OCR.
 
     Reads any visible text in the current frame — titles, lower thirds,
-    signs, subtitles, watermarks, etc.
+    signs, subtitles, watermarks, etc. Sends 1 frame to the Google Gemini API.
 
     Args:
         language: Expected language of the text. Helps improve accuracy.
@@ -120,6 +149,7 @@ def cutmaster_describe_shot() -> str:
 
     Analyzes shot type, camera angle, lens, lighting, and composition.
     Useful for logging, metadata, or editorial notes.
+    Sends 1 frame to the Google Gemini API.
     """
     prompt = (
         "Analyze this video frame from a cinematography perspective. Describe:\n"
@@ -145,43 +175,15 @@ def cutmaster_compare_frames(
 
     Exports the current frame and sends both images to Gemini for comparison.
     Useful for color matching, continuity checking, or A/B review.
+    Sends 2 images (the frame and the reference) to the Google Gemini API.
 
     Args:
-        reference_path: Path to the reference image file.
+        reference_path: Path to the reference image (jpg, png, tif, webp; up to 20 MB).
         comparison_prompt: Custom comparison prompt. Default compares color and composition.
     """
-    import base64 as b64
-    import os
-
-    client = _require_gemini()
-
-    # Export current frame
-    frame = export_current_frame(format="jpg")
-    if "error" in frame:
-        return f"Error exporting frame: {frame['error']}"
-
-    current_b64 = frame.get("base64")
-    if not current_b64:
-        return "Error: Could not encode current frame."
-
-    # Load reference image
-    if not os.path.isfile(reference_path):
-        return f"Error: Reference file '{reference_path}' not found."
-
-    with open(reference_path, "rb") as f:
-        ref_bytes = f.read()
-    ref_b64 = b64.b64encode(ref_bytes).decode("utf-8")
-
-    # Determine reference mime type
-    ext = os.path.splitext(reference_path)[1].lower()
-    mime_map = {
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".png": "image/png",
-        ".tif": "image/tiff",
-        ".tiff": "image/tiff",
-    }
-    ref_mime = mime_map.get(ext, "image/jpeg")
+    _require_gemini()
+    ref_bytes, ref_mime = _load_reference(reference_path)
+    data, frame = _current_frame_jpeg()
 
     prompt = comparison_prompt or (
         "Compare these two video frames:\n"
@@ -195,44 +197,15 @@ def cutmaster_compare_frames(
         "5. Suggest CDL adjustments (slope, offset, power, saturation) to make "
         "the current frame match the reference."
     )
-
-    response = client.models.generate_content(
-        model="gemini-2.0-flash",
-        contents=[
-            {
-                "parts": [
-                    {"text": prompt},
-                    {
-                        "inline_data": {
-                            "mime_type": "image/jpeg",
-                            "data": current_b64,
-                        }
-                    },
-                    {
-                        "inline_data": {
-                            "mime_type": ref_mime,
-                            "data": ref_b64,
-                        }
-                    },
-                ]
-            }
-        ],
-    )
+    with resolve_gate.released():
+        text = llm.call_text("vision", prompt, images=[(data, "image/jpeg"), (ref_bytes, ref_mime)])
 
     result = {
-        "comparison": response.text,
-        "timecode": frame.get("timecode", "unknown"),
+        "comparison": text,
+        "timecode": frame.get("timecode") or "unknown",
         "reference": reference_path,
+        "data_sent": _data_sent(2),
     }
-
-    # Clean up
-    path = frame.get("path")
-    if path and os.path.isfile(path):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-
     return json.dumps(result, indent=2)
 
 
@@ -242,7 +215,445 @@ def cutmaster_frame_info() -> str:
     """Get metadata about the current frame without AI analysis.
 
     Returns timecode, timeline name, and current clip info.
-    No Gemini API key required.
+    No Gemini API key required; sends nothing off this machine.
     """
     info = get_timeline_frame_info()
     return json.dumps(info, indent=2)
+
+
+# ---------------------------------------------------------------------------
+# Key-free vision: the calling model looks at the pixels itself (L7 P-002, P-004, P-005)
+# ---------------------------------------------------------------------------
+#
+# These tools send nothing off the machine and need no Gemini key.  They return image
+# content plus a JSON legend that says what each part of the picture is: Resolve labels a
+# native sheet itself, ffmpeg (no drawtext here) draws nothing, so the legend is the label.
+# Evidence, not a verdict: they never say what happened in a frame.
+
+_MIME = {"jpg": "jpeg", "png": "png"}
+
+
+def _image(path: str, ext: str) -> Image:
+    with open(path, "rb") as fh:
+        return Image(data=fh.read(), format=_MIME[ext])
+
+
+def _json(obj: dict) -> str:
+    return json.dumps(obj, separators=(",", ":"), default=str)
+
+
+def _pixel_crop(crop, size) -> list[int] | None:
+    """Validate ``[x, y, w, h]`` (pixels) against ``size`` (w, h) when it is known."""
+    if not crop:
+        return None
+    try:
+        x, y, w, h = (int(v) for v in crop)
+    except (TypeError, ValueError):
+        raise ValueError("crop must be [x, y, width, height] in pixels") from None
+    if x < 0 or y < 0 or w < 1 or h < 1:
+        raise ValueError(f"crop {list(crop)!r} must have x, y >= 0 and a positive size")
+    if size and (x + w > size[0] or y + h > size[1]):
+        raise ValueError(f"crop {list(crop)!r} reaches outside the {size[0]}x{size[1]} frame")
+    return [x, y, w, h]
+
+
+def _roi(crop, size) -> tuple[float, float, float, float] | None:
+    if not crop:
+        return None
+    if not size:
+        raise ValueError("the timeline resolution is unreadable, so a crop cannot be placed")
+    x, y, w, h = crop
+    return (x / size[0], y / size[1], w / size[0], h / size[1])
+
+
+def _frame_of(tl, frame, timecode):
+    """Absolute frame from ``frame`` or ``timecode``; None means the playhead."""
+    if frame is not None and timecode:
+        raise ValueError("pass frame or timecode, not both")
+    if timecode:
+        fps = addressing.timeline_frame_rate(tl)
+        if fps is None:
+            raise FrameExportError(
+                "the timeline frame rate is unreadable, so a timecode cannot be placed"
+            )
+        return addressing.timecode_to_frames(timecode, fps, drop=addressing.timeline_drop_frame(tl))
+    return frame
+
+
+@mcp.tool(output_schema=None)
+@safe_resolve_call(mcp_errors=True)  # a string reply would not be an image
+def cutmaster_capture_frame(
+    frame: int | None = None,
+    timecode: str = "",
+    path: str = "",
+    crop: list[int] | None = None,
+    max_width: int = 0,
+    format: str = "jpg",
+    timeline: str = "",
+) -> list:
+    """Return one frame as an image for you to look at. No Gemini key; sends nothing off-machine.
+
+    Timeline mode (default): ``frame`` is an absolute timeline frame (the space of an item's
+    start), ``timecode`` an alternative, neither = the playhead (current timeline only). Needs
+    Resolve 21.1.2+ to leave the playhead and page alone. The image is the viewer's processed
+    output at timeline resolution: grade, Fusion and titles included; whether a subtitle track is
+    burned in is not measured. ``path`` = a media or render file instead: ``frame`` is its
+    0-based frame index.
+
+    Args:
+        frame: Absolute timeline frame, or a 0-based file frame with ``path``.
+        timecode: Timeline timecode (timeline mode only).
+        path: A media or render file, read with ffmpeg; empty = the timeline.
+        crop: [x, y, w, h] in pixels of the timeline (or file) to zoom into a prop.
+        max_width: Longest edge in pixels; 0 keeps the size.
+        format: jpg or png.
+        timeline: Timeline id, name or index; empty = current.
+    """
+    ext = media.image_ext(format)
+    if path:
+        if timecode or timeline:
+            raise ValueError(
+                "timecode and timeline are for timeline mode; with path give a frame index"
+            )
+        res = media.extract_file_frame(
+            path,
+            frame or 0,
+            crop=_pixel_crop(crop, None),
+            max_dimension=max_width,
+            format=ext,
+        )
+        try:
+            image = _image(res["path"], ext)
+        finally:
+            media._remove_staging(res["staging_dir"])
+        legend = {
+            "path": path,
+            "frame": res["frame"],
+            "timecode": res["timecode"],
+            "crop": crop or None,
+            "size": [res["width"], res["height"]],
+            "route": res["route"],
+        }
+        return [image, _json(legend)]
+
+    resolve, project, _ = _boilerplate()
+    tl = media._timeline_handle(project, timeline)
+    absolute = _frame_of(tl, frame, timecode)
+    if absolute is None:
+        if timeline and not media._same_timeline(project.GetCurrentTimeline(), tl):
+            raise InvalidAddress(
+                "a playhead is only readable on the current timeline; pass frame or timecode"
+            )
+        absolute = media.playhead_frame(tl)
+        if absolute is None:
+            raise FrameExportError(
+                "the current page has no readable playhead; pass frame or timecode, "
+                "or open the Edit page"
+            )
+    size = media.timeline_resolution(tl)
+    pixels = _pixel_crop(crop, size)
+    with media.captured_frames(
+        [absolute], timeline=tl, format=ext, roi=_roi(pixels, size), max_dimension=max_width
+    ) as rows:
+        row = rows[0]
+        if "error" in row:
+            raise FrameExportError(row["error"])
+        image = _image(row["path"], ext)
+    try:
+        page = str(resolve.GetCurrentPage() or "").lower() or None
+    except Exception:
+        page = None
+    legend = {
+        "timeline": tl.GetName(),
+        "frame": row["frame"],
+        "timecode": row["timecode"],
+        "relative_frame": row["relative_frame"],
+        "page": page,
+        "crop": pixels,
+        "size": [row["width"], row["height"]],
+        "route": row["route"],
+    }
+    return [image, _json(legend)]
+
+
+def _sheet_reply(sheet: dict, legend: dict, ext: str) -> list:
+    """Save the sheet and its sidecar, return ``[Image, legend JSON]``."""
+    full = {
+        **legend,
+        "cols": sheet["cols"],
+        "rows": sheet["rows"],
+        "cell_px": sheet["cell_px"],
+        "size": [sheet["width"], sheet["height"]],
+        "route": sheet["route"],
+        "labelled": sheet["labelled"],
+        "cells": sheet["cells"],
+    }
+    try:
+        saved = media.save_sheet(sheet, full)
+    finally:
+        media._remove_staging(sheet.get("staging_dir"))
+    full["path"], full["sidecar"] = saved["path"], saved["sidecar"]
+    return [_image(saved["path"], ext), _json(full)]
+
+
+def _frame_range(first: int, last: int, step: int) -> list[int]:
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in (first, last, step)):
+        raise ValueError("first, last and step must be integers")
+    if step < 1 or last < first:
+        raise ValueError(
+            f"need first <= last and step >= 1; got first={first}, last={last}, step={step}"
+        )
+    frames = list(range(first, last + 1, step))
+    if len(frames) > media.SHEET_MAX_CELLS:
+        need = -(-(last - first + 1) // media.SHEET_MAX_CELLS)
+        raise ValueError(
+            f"{len(frames)} cells is over the {media.SHEET_MAX_CELLS}-cell cap; "
+            f"use step={need} or larger"
+        )
+    return frames
+
+
+def _sheet_from_timeline(tl, frames, *, pixels, size, cols, width, ext, labels=None):
+    """Native sheet when allowed, else capture + ffmpeg; returns ``(sheet, extra legend keys)``."""
+    extra: dict = {}
+    if not pixels and api_has(tl, "ExportThumbnails"):
+        try:
+            sheet = media.native_sheet(
+                tl,
+                frames,
+                labels=labels,
+                max_dimension=width or media.SHEET_TARGET_WIDTH,
+                format=ext,
+            )
+            return sheet, extra
+        except FrameExportError as exc:
+            extra["native_error"] = str(exc)
+    with media.captured_frames(
+        frames, timeline=tl, format="jpg", roi=_roi(pixels, size), max_dimension=0
+    ) as rows:
+        good = [(i, r) for i, r in enumerate(rows) if "error" not in r]
+        failed = [{"frame": r["frame"], "error": r["error"]} for r in rows if "error" in r]
+        if not good:
+            raise FrameExportError(f"no frame could be captured: {failed[0]['error']}")
+        cells = []
+        for i, r in good:
+            cell = {k: r[k] for k in ("frame", "relative_frame", "timecode", "route") if k in r}
+            if labels is not None:
+                cell["label"] = labels[i]
+            cells.append(cell)
+        sheet = media.build_sheet(  # releases the Resolve gate around ffmpeg itself
+            images=[r["path"] for _, r in good], cells=cells, cols=cols, width=width, format=ext
+        )
+    if failed:
+        extra["failed"] = failed
+    return sheet, extra
+
+
+@mcp.tool(output_schema=None)
+@safe_resolve_call(mcp_errors=True)  # a string reply would not be an image
+def cutmaster_contact_sheet(
+    first: int,
+    last: int,
+    step: int = 1,
+    path: str = "",
+    crop: list[int] | None = None,
+    cols: int = 4,
+    width: int = 0,
+    format: str = "jpg",
+    timeline: str = "",
+) -> list:
+    """Return a contact sheet of a frame range as one image for you to look at. No key; local.
+
+    Timeline mode: ``first``..``last`` inclusive, every ``step``, absolute timeline frames. On
+    Resolve 21.2+ with no crop the sheet is Resolve's own grid with each cell labelled by its
+    timecode, from one call that moves nothing; otherwise frames are exported and tiled with
+    ffmpeg (no drawn labels; the legend says which frame is in which cell: ``cells[i]`` has
+    ``row``, ``col``, ``frame``, ``timecode``, ``relative_frame``). ``path`` = a media or render
+    file: frame indexes are 0-based in that file. At most 48 cells; the sheet is also saved with
+    a ``.json`` sidecar under the resolve-exports ``contact-sheets`` folder. For one frame at
+    native size, zoomed on a prop, use ``cutmaster_capture_frame``. Evidence, not a verdict.
+
+    Args:
+        first: First frame, inclusive.
+        last: Last frame, inclusive.
+        step: Take every ``step``-th frame.
+        path: A media or render file instead of the timeline.
+        crop: [x, y, w, h] pixels applied to every cell (ffmpeg route).
+        cols: Columns (ffmpeg route; on the native route Resolve picks the grid).
+        width: ffmpeg route: width of one cell; native route: longest edge of the whole sheet.
+        format: jpg or png.
+        timeline: Timeline id, name or index; empty = current.
+    """
+    ext = media.image_ext(format)
+    frames = _frame_range(first, last, step)
+    if path:
+        if timeline:
+            raise ValueError("timeline is for timeline mode; path reads a file")
+        sheet = media.build_sheet(
+            path=path,
+            first=first,
+            last=last,
+            step=step,
+            crop=_pixel_crop(crop, None),
+            cols=cols,
+            width=width,
+            format=ext,
+        )
+        legend = {"source": path, "frame_space": "0-based frames of the file", "crop": crop or None}
+        return _sheet_reply(sheet, legend, ext)
+
+    _, project, _ = _boilerplate()
+    tl = media._timeline_handle(project, timeline)
+    size = media.timeline_resolution(tl)
+    pixels = _pixel_crop(crop, size)
+    sheet, extra = _sheet_from_timeline(
+        tl, frames, pixels=pixels, size=size, cols=cols, width=width, ext=ext
+    )
+    legend = {
+        "timeline": tl.GetName(),
+        "frame_space": "frame is absolute (the space of an item's start); relative_frame counts "
+        "from the timeline start (marker space)",
+        "first": first,
+        "last": last,
+        "step": step,
+        "crop": pixels,
+        **extra,
+    }
+    return _sheet_reply(sheet, legend, ext)
+
+
+def _who(row: dict) -> dict:
+    return {"id": row.get("unique_id"), "name": row.get("name")}
+
+
+def _cuts_from_track(tl, track: int) -> tuple[list[dict], list[dict]]:
+    """``(cuts, not_a_cut)`` from a video track: only a clip meeting a clip is a cut."""
+    from ..tools.timeline_edit import describe_track_items
+
+    rows = describe_track_items(tl, "video", track)
+    clips = [r for r in rows if r["kind"] == "clip"]
+    transitions = [r for r in rows if r["kind"] == "transition"]
+    cuts, skipped = [], []
+    for a, b in zip(clips, clips[1:], strict=False):
+        if b["start"] == a["end"]:
+            if not any(t["start"] < b["start"] < t["end"] for t in transitions):
+                cuts.append({"frame": b["start"], "outgoing": _who(a), "incoming": _who(b)})
+        elif b["start"] > a["end"]:
+            skipped.append(
+                {"frame": a["end"], "reason": "gap", "outgoing": _who(a), "incoming": _who(b)}
+            )
+    skipped += [
+        {"frame": t["start"], "reason": "transition", "name": t["name"]} for t in transitions
+    ]
+    return cuts, sorted(skipped, key=lambda s: s["frame"])
+
+
+@mcp.tool(output_schema=None)
+@safe_resolve_call(mcp_errors=True)  # a string reply would not be an image
+def cutmaster_review_cuts(
+    track: int = 1,
+    first_cut: int = 1,
+    max_cuts: int = 8,
+    frames_each_side: int = 1,
+    cuts: list[int] | None = None,
+    path: str = "",
+    crop: list[int] | None = None,
+    width: int = 0,
+    timeline: str = "",
+) -> list:
+    """Return the frames either side of each cut as one image, to look at every cut. No key; local.
+
+    Cuts come from the video track's clips that meet; gaps and transitions are listed in the
+    legend as not a cut and are not framed. Each cut shows ``frames_each_side`` frames before it
+    (outgoing) then as many from the cut on (incoming). On the ffmpeg route that is one row per
+    cut; with Resolve's native labelled grid (21.2+, no crop) the layout is Resolve's, so read the
+    labels ``c<N> out/in <timecode>`` and the legend. The image is the full timeline composite,
+    not the single track. ``cuts`` (absolute frames; 0-based file frames with ``path``) overrides
+    the track. One call shows at most ``max_cuts`` cuts within the 48-cell cap;
+    ``next_first_cut`` continues.
+
+    Args:
+        track: Video track the cuts come from.
+        first_cut: 1-based number of the first cut to show.
+        max_cuts: Cuts per call.
+        frames_each_side: Frames before and after each cut.
+        cuts: Cut frames, instead of deriving them.
+        path: A rendered file instead of the timeline (needs ``cuts``).
+        crop: [x, y, w, h] pixels applied to every cell (ffmpeg route).
+        width: ffmpeg route: width of one cell; native route: longest edge of the sheet.
+        timeline: Timeline id, name or index; empty = current.
+    """
+    ext = "jpg"
+    k = frames_each_side
+    if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= 24:
+        raise ValueError("frames_each_side must be an integer from 1 to 24")
+    if isinstance(first_cut, bool) or not isinstance(first_cut, int) or first_cut < 1:
+        raise ValueError("first_cut must be a positive integer")
+    if isinstance(max_cuts, bool) or not isinstance(max_cuts, int) or max_cuts < 1:
+        raise ValueError("max_cuts must be a positive integer")
+    per_call = min(max_cuts, media.SHEET_MAX_CELLS // (2 * k))
+
+    legend: dict = {}
+    tl = size = None
+    skipped: list[dict] = []
+    if path:
+        if timeline:
+            raise ValueError("timeline is for timeline mode; path reads a file")
+        if not cuts:
+            raise ValueError("with path, pass cuts (0-based frames of the file where cuts happen)")
+        all_cuts = [{"frame": int(c)} for c in sorted(cuts)]
+    else:
+        _, project, _ = _boilerplate()
+        tl = media._timeline_handle(project, timeline)
+        size = media.timeline_resolution(tl)
+        legend["timeline"] = tl.GetName()
+        if cuts:
+            all_cuts = [{"frame": int(c)} for c in sorted(cuts)]
+        else:
+            all_cuts, skipped = _cuts_from_track(tl, track)
+    chosen = all_cuts[first_cut - 1 : first_cut - 1 + per_call]
+    if not chosen:
+        raise InvalidAddress(
+            f"no cut number {first_cut}: found {len(all_cuts)} cut(s)"
+            + (f" and {len(skipped)} place(s) that are not a cut" if skipped else "")
+        )
+    frames: list[int] = []
+    cut_rows: list[dict] = []
+    for n, cut in enumerate(chosen, first_cut):
+        first_cell = len(frames)
+        frames += [cut["frame"] + off for off in range(-k, k)]
+        cut_rows.append({"cut": n, **cut, "cells": list(range(first_cell, len(frames)))})
+    following = first_cut + len(chosen)
+    legend.update(
+        frame_space="absolute timeline frames" if tl is not None else "0-based frames of the file",
+        frames_each_side=k,
+        cuts=cut_rows,
+        not_a_cut=skipped,
+        next_first_cut=following if following <= len(all_cuts) else None,
+    )
+    if tl is not None:
+        legend["track"] = track
+        legend["composite"] = "the full timeline composite, not only the track"
+
+    if path:
+        sheet = media.build_sheet(
+            path=path,
+            frames=frames,
+            crop=_pixel_crop(crop, None),
+            cols=2 * k,
+            width=width,
+            format=ext,
+        )
+        return _sheet_reply(sheet, legend, ext)
+
+    labels = [
+        f"c{row['cut']} {'out' if i < k else 'in'} {media._timecode_of(tl, frames[c]) or frames[c]}"
+        for row in cut_rows
+        for i, c in enumerate(row["cells"])
+    ]
+    pixels = _pixel_crop(crop, size)
+    sheet, extra = _sheet_from_timeline(
+        tl, frames, pixels=pixels, size=size, cols=2 * k, width=width, ext=ext, labels=labels
+    )
+    legend.update(extra, crop=pixels, rows_are_cuts=sheet["route"] == "ffmpeg")
+    return _sheet_reply(sheet, legend, ext)

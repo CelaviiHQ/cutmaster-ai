@@ -57,14 +57,43 @@ log = logging.getLogger("cutmaster-ai.cutmaster.director")
 # Phase 7 once telemetry shows zero legacy-preset traffic.
 
 
-def _use_resolved_axes() -> bool:
-    """True when ``CUTMASTER_USE_RESOLVED_AXES`` is set to a truthy value."""
-    return os.environ.get("CUTMASTER_USE_RESOLVED_AXES", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
+def _render_persona(profile_role: str, intent_role_override: str | None) -> str:
+    """Fix 2 from Implementation/optimizaiton/prompt-surface-v1.
+
+    Persona block for the Director prompt. When a cut intent supplies a
+    ``role_override``, render two sentences so the model sees BOTH the
+    cut intent's role and the content type's role — instead of the
+    legacy override-wins logic that threw away the content-type
+    context.
+
+    Example (vlog × assembled_short)::
+
+        You are a TikTok / Reels editor specialising in punchy, jump-cut
+        shorts assembled from scattered moments. The source material is
+        the kind a YouTube retention expert and documentary editor would
+        normally edit.
+
+    Returns the legacy single-sentence form when no intent override is
+    set (preserves narrative × any-content-type byte-for-byte).
+    """
+    if not intent_role_override:
+        return f"You are a {profile_role}."
+    return (
+        f"You are a {intent_role_override}. "
+        f"The source material is the kind a {profile_role} would normally edit."
     )
+
+
+def _persona_text(preset_view) -> str:
+    """Persona for the prompt. Prefers the facade's merged ``_persona_text``
+    when present (flag-on path with resolved axes), falls back to the
+    legacy ``You are a {role}.`` rendering for the flag-off path where
+    ``preset_view`` is a real :class:`PresetBundle` without intent.
+    """
+    explicit = getattr(preset_view, "_persona_text", None)
+    if explicit:
+        return explicit
+    return f"You are a {preset_view.role}."
 
 
 def _resolved_prompt_view(resolved: ResolvedAxes) -> SimpleNamespace:
@@ -74,7 +103,10 @@ def _resolved_prompt_view(resolved: ResolvedAxes) -> SimpleNamespace:
     preset object (``role``, ``hook_rule``, ``min_segment_s``, ...).
     This facade gives them the same attribute shape but routes pacing
     and reorder from ``resolved`` and lets :class:`CutIntentBundle`
-    overrides win for role / hook_rule / marker_vocabulary.
+    overrides win for hook_rule / marker_vocabulary. The persona
+    (``You are a ...``) is merged via :func:`_render_persona` so the
+    model sees both axes — stored in ``_persona_text`` and read at the
+    prompt sites via :func:`_persona_text`.
     """
     from ..data.content_profiles import get_content_profile
     from ..data.cut_intents import get_cut_intent
@@ -85,6 +117,7 @@ def _resolved_prompt_view(resolved: ResolvedAxes) -> SimpleNamespace:
         key=profile.key,
         label=profile.label,
         role=intent.role_override or profile.role,
+        _persona_text=_render_persona(profile.role, intent.role_override),
         hook_rule=intent.hook_rule_override or profile.hook_rule,
         pacing=profile.pacing,
         min_segment_s=resolved.segment_pacing.min,
@@ -110,12 +143,15 @@ def _pick_preset_view(
     preset: PresetBundle | None,
     resolved: ResolvedAxes | None,
 ) -> PresetBundle | SimpleNamespace | None:
-    """Pick the preset-facade for a prompt call honouring the feature flag.
+    """Pick the preset-facade for a prompt call.
 
-    Returns the ResolvedAxes facade when the flag is on and ``resolved``
-    was supplied; otherwise returns ``preset`` unchanged (legacy path).
+    Returns the ResolvedAxes facade when ``resolved`` is supplied;
+    otherwise returns ``preset`` unchanged. The ``resolved=None``
+    fallback isn't legacy behaviour — it's the runtime path used when
+    :func:`pipeline.stash_resolved_axes` fails on bad data (unknown
+    content_type, incompatible content × intent × mode).
     """
-    if resolved is not None and _use_resolved_axes():
+    if resolved is not None:
         return _resolved_prompt_view(resolved)
     return preset
 
@@ -1265,6 +1301,225 @@ def _format_issue_lines(issues: list[dict]) -> list[str]:
     return out
 
 
+_PROSE_MARKER_EVERY = 15
+
+
+# Fix 3 from Implementation/optimizaiton/prompt-surface-v1 — one worked
+# example demonstrating the assembled-mode output shape. Default off;
+# flip via ``CUTMASTER_DIRECTOR_FEW_SHOT=1``. The example uses
+# deliberately out-of-range ``item_index`` values (9001/9002/9003) so
+# the validator catches any accidental echo of the example into the
+# real plan; the validator's "item_index does not match any input
+# take" check is the safety net.
+_ASSEMBLED_FEW_SHOT_EXAMPLE = """\
+EXAMPLE OF GOOD OUTPUT — for reference only, NOT data to cut.
+The TAKE item_index values below (9001/9002/9003) are deliberately
+out of range; never echo them in your real output.
+
+Example input — 3 fictional takes:
+  TAKE 9001 — example_a.mov — 0.0s–7.0s — Speaker A
+    [W0] Hi everyone, thanks for tuning in today.
+    [W7] I'm going to talk about something important.
+  TAKE 9002 — example_b.mov — 7.0s–22.0s — Speaker A
+    [W0] Here's the thing — most people get this completely wrong.
+    [W10] They think the answer is X, but it's actually Y.
+    [W21] Let me show you why.
+  TAKE 9003 — example_c.mov — 22.0s–28.0s — Speaker A
+    [W0] Anyway, that's all. Smash that like button.
+
+Example output:
+{
+  "selections": [
+    {"item_index": 9002, "kept_word_spans": [[0, 22]]},
+    {"item_index": 9001, "kept_word_spans": [[7, 13]]}
+  ],
+  "hook_index": 0,
+  "reasoning": "Take 9002 opens with the hook ('Here's the thing...'). Take 9001's intro skipped — generic greeting. Take 9003 dropped — CTA boilerplate."
+}
+
+Notes on the example output:
+- selections were REORDERED — take 9002 plays first because it carries the hook
+- one take was DROPPED entirely (9003 — boilerplate)
+- hook_index=0 points at the first entry of selections (which IS the hook)
+- kept_word_spans uses inclusive [a, b] indices from each take's word list
+- one selection has a single span; the other could have multiple — both shapes are valid
+— end of example —"""
+
+
+def _few_shot_block_assembled() -> str:
+    """Return the assembled-mode few-shot example, or empty string.
+
+    Gated by ``CUTMASTER_DIRECTOR_FEW_SHOT=1``. Empty when off so the
+    prompt is byte-identical to the pre-Fix-3 shape.
+    """
+    if not _few_shot_enabled():
+        return ""
+    return _ASSEMBLED_FEW_SHOT_EXAMPLE
+
+
+def _few_shot_enabled() -> bool:
+    """Shared env-var gate for all few-shot blocks."""
+    return os.environ.get("CUTMASTER_DIRECTOR_FEW_SHOT", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+# Clip-hunter few-shot — fictional excerpt shows the rules of "self-contained
+# moment + verbatim timestamps + short quote + engagement_score". Out-of-range
+# sentinel timestamps (9001+) so any accidental echo lands a span the
+# validator's "outside transcript range" check catches.
+_CLIP_HUNTER_FEW_SHOT_EXAMPLE = """\
+EXAMPLE OF GOOD OUTPUT — for reference only, NOT data to score.
+The timestamps below (9001+ s) are deliberately out of range; never
+echo them in your real output.
+
+Example transcript excerpt (real prompt has the full transcript):
+  9001.5s  "So we tested whether the model would refuse the prompt
+  9006.2s   or comply, and what we found was that 87 percent of the
+  9012.4s   time it complied even after three layers of guardrails.
+  9020.0s   That's the problem with current alignment methods — they're
+  9025.7s   shallow. They look like guardrails but they're more like
+  9032.5s   decals."
+
+Example output (target ~30s, num_clips=1):
+{
+  "candidates": [
+    {
+      "start_s": 9001.5,
+      "end_s": 9032.5,
+      "quote": "guardrails but they're more like decals",
+      "engagement_score": 0.88,
+      "suggested_caption": "Why 87% of AI safety measures fail — \\"more like decals than guardrails\\"",
+      "reasoning": "Self-contained punch: sets up the test, lands the metric (87%), closes with a sticky metaphor."
+    }
+  ],
+  "reasoning": "Top pick lands a quotable metaphor over a hard number."
+}
+
+Notes on the example:
+- `quote` is 4–10 words pulled VERBATIM from the clip (no paraphrase)
+- `engagement_score` is your confidence the clip will retain (1.0 = certain hit)
+- `suggested_caption` ≤ 120 chars, ready to paste into a Shorts upload
+- `reasoning` names WHY this moment self-contains — what hook + payoff structure
+— end of example —"""
+
+
+def _few_shot_block_clip_hunter() -> str:
+    """Clip Hunter few-shot example, env-gated."""
+    if not _few_shot_enabled():
+        return ""
+    return _CLIP_HUNTER_FEW_SHOT_EXAMPLE
+
+
+# Short-generator few-shot — three spans composing one assembled short.
+# Demonstrates: theme through-line, jump-cut assembly, verbatim span
+# timestamps, descending-engagement ordering. Same out-of-range sentinels.
+_SHORT_GENERATOR_FEW_SHOT_EXAMPLE = """\
+EXAMPLE OF GOOD OUTPUT — for reference only, NOT data to compose.
+Timestamps below (9001+ s) are deliberately out of range; never echo.
+
+Example transcript excerpt (real prompt has the full transcript):
+  9001.5s  "Most founders see free trials as friction-reduction."
+  9006.0s  "I treated mine the same way at first."
+  9145.2s  "The operator answer is the opposite — don't lower the
+           trial unit."
+  9152.0s  "Run the operation at cost, not as a giveaway."
+  9210.0s  "The cheap thing keeps production loaded, the brand
+           visible, and pulls in the customers who buy the
+           profitable stuff."
+
+Example output (target ~30s short, num_shorts=1, theme = "loss-leader flywheel"):
+{
+  "candidates": [
+    {
+      "spans": [
+        {"start_s": 9001.5, "end_s": 9007.0},
+        {"start_s": 9145.2, "end_s": 9156.0},
+        {"start_s": 9210.0, "end_s": 9223.0}
+      ],
+      "total_s": 26.3,
+      "engagement_score": 0.82,
+      "suggested_caption": "Stop reducing friction — start running ops at cost. The loss-leader flywheel for AI builders.",
+      "reasoning": "Setup (founders' default) → contrarian operator answer → mechanic that makes it work. Three spans, one through-line."
+    }
+  ],
+  "reasoning": "Hook lands the contrarian framing; mechanic span lands the proof."
+}
+
+Notes on the example:
+- Each `span` references VERBATIM word start_time / end_time from the transcript
+- Spans within a short tell ONE story — setup → twist → payoff or pattern → exception → rule
+- `total_s` is computed server-side; you can omit or estimate, validator checks
+- `suggested_caption` ≤ 120 chars
+— end of example —"""
+
+
+def _few_shot_block_short_generator() -> str:
+    """Short Generator few-shot example, env-gated."""
+    if not _few_shot_enabled():
+        return ""
+    return _SHORT_GENERATOR_FEW_SHOT_EXAMPLE
+
+
+def _render_takes_prose(takes: list[dict]) -> str:
+    """Render shaped takes as prose with inline [W{i}] markers.
+
+    Alternative to the JSON dump in :func:`_assembled_prompt` — gated by
+    ``CUTMASTER_DIRECTOR_PROMPT_MODE=prose``. The model still emits
+    word-index spans (``kept_word_spans: [[a, b], ...]``) referencing
+    the inline ``[W{i}]`` markers; the output schema is unchanged.
+
+    On Ep02 (258 takes, ~1.3k words) prose is ~17% the size of compact
+    JSON — the win comes from shedding per-word ``{"start_time":...,"
+    end_time":...,"speaker_id":...}`` overhead that the model doesn't
+    need to reason about cut points.
+
+    Markers are placed at position 0, every :data:`_PROSE_MARKER_EVERY`
+    words after, and on speaker change. The model can still construct
+    any valid span — kept_word_spans references the underlying ``i``
+    values, not the marker positions.
+    """
+    out: list[str] = []
+    for take in takes:
+        item_index = take.get("item_index", "?")
+        source = take.get("source_name", "?")
+        s_start = float(take.get("start_s") or 0.0)
+        s_end = float(take.get("end_s") or 0.0)
+        words = take.get("transcript") or []
+
+        first_spk = words[0].get("speaker_id", "?") if words else "?"
+        out.append(
+            f"TAKE {item_index} — {source} — {s_start:.1f}s–{s_end:.1f}s — Speaker {first_spk}"
+        )
+
+        body: list[str] = []
+        last_marker_at = -_PROSE_MARKER_EVERY
+        current_spk = first_spk
+        for pos, w in enumerate(words):
+            i = w.get("i", pos)
+            text = w.get("word", "")
+            spk = w.get("speaker_id", current_spk)
+
+            if spk != current_spk:
+                body.append(f"[Speaker {spk}]")
+                current_spk = spk
+                last_marker_at = pos
+
+            if pos == 0 or pos - last_marker_at >= _PROSE_MARKER_EVERY:
+                body.append(f"[W{i}]")
+                last_marker_at = pos
+
+            body.append(text)
+
+        out.append(" ".join(body))
+        out.append("")  # blank line between takes
+
+    return "\n".join(out)
+
+
 def _shape_takes_for_prompt(
     takes: list[dict],
     user_settings: dict | None,
@@ -1468,9 +1723,17 @@ def _reorder_mode_block(
     return ""
 
 
-def _take_groups_block(transcript: list[dict]) -> str:
-    """Render TAKE GROUPS rule when near-duplicate takes exist."""
+def _take_groups_block(transcript: list[dict], user_settings: dict | None = None) -> str:
+    """Render TAKE GROUPS rule when near-duplicate takes exist.
+
+    Each group also lists fluency evidence per take (L8-E-014): fillers per minute, false
+    starts, longest clean run. The pipeline computes it from the raw transcript (fillers
+    still in) and passes it as ``user_settings["take_evidence"]`` (what ``run["take_evidence"]``
+    holds); without that it is computed from ``transcript``, which on a scrubbed transcript
+    reads every take as clean. The evidence never picks: the Director still chooses.
+    """
     from ..analysis.take_dedup import detect_take_groups
+    from ..analysis.take_ranking import render_take_evidence, take_evidence_for_groups
 
     groups = detect_take_groups(transcript)
     if not groups:
@@ -1479,6 +1742,12 @@ def _take_groups_block(transcript: list[dict]) -> str:
     for i, g in enumerate(groups, start=1):
         lines.append(f"  - Group {i}: clip_index {g} — duplicate takes of the same line")
     joined = "\n".join(lines)
+    evidence = (user_settings or {}).get("take_evidence") or take_evidence_for_groups(
+        transcript, groups
+    )
+    evidence_text = render_take_evidence(evidence)
+    if evidence_text:
+        joined = f"{joined}\n{evidence_text}"
     return (
         "### TAKE GROUPS — NON-NEGOTIABLE\n"
         "The editor put multiple takes of the same content on the timeline. "
@@ -1583,7 +1852,7 @@ def _prompt(
     hook = _selected_hook_block(user_settings)
     pacing = _pacing_block(preset_view)
     coverage = _coverage_block(transcript)
-    take_groups = _take_groups_block(transcript)
+    take_groups = _take_groups_block(transcript, user_settings)
     chapters = (user_settings or {}).get("chapters") if user_settings else None
     reorder = _reorder_mode_block(preset_view, chapters)
     arc_roles = _arc_role_instruction() if preset_view is not preset else ""
@@ -1595,7 +1864,7 @@ def _prompt(
     recipe_section = f"\n\n{recipe_section}" if recipe_section else ""
     relabelled = _maybe_relabel_transcript(transcript, user_settings)
     sentences = _coalesce_to_sentences(relabelled)
-    return f"""You are a {preset_view.role}.
+    return f"""{_persona_text(preset_view)}
 
 You will receive a SENTENCES array where each row is one sentence with an index `i`, speaker `spk`, time range `t=[t_start, t_end]` in seconds, and the sentence `text`. Your job is to select a contiguous RANGE of sentences (one or more) per CutSegment and emit the range's outer timestamps. Stitched together, the segments form a compelling cut.{recipe_section}
 
@@ -1800,7 +2069,22 @@ def _assembled_prompt(
     optional_section = f"\n\n{optional_blocks}" if optional_blocks else ""
     takes_for_prompt = _shape_takes_for_prompt(takes, user_settings)
 
-    return f"""You are a {preset_view.role}.
+    # Fix 1 from Implementation/optimizaiton/prompt-surface-v1: render takes
+    # as prose to shed per-word JSON overhead. Default off — flip via
+    # CUTMASTER_DIRECTOR_PROMPT_MODE=prose after manual verification.
+    if os.environ.get("CUTMASTER_DIRECTOR_PROMPT_MODE", "json").lower() == "prose":
+        takes_block_header = "TAKES (prose with [W{i}] word-index markers):"
+        takes_block_body = _render_takes_prose(takes_for_prompt)
+    else:
+        takes_block_header = "TAKES (JSON array):"
+        takes_block_body = json.dumps(takes_for_prompt, separators=(",", ":"))
+
+    # Fix 3 — optional few-shot example block. Empty string when the flag
+    # is off so the prompt is byte-identical to the pre-Fix-3 shape.
+    few_shot = _few_shot_block_assembled()
+    few_shot_section = f"\n\n{few_shot}" if few_shot else ""
+
+    return f"""{_persona_text(preset_view)}
 
 The editor has pre-cut this timeline into takes on the video track. Each TAKE below is one timeline item — a self-contained clip. Your job is to choose which takes survive and which word-index spans inside each take are kept.
 
@@ -1811,13 +2095,13 @@ RULES — follow exactly:
 4. kept_word_spans must reference valid `i` values from that take's transcript. Spans are inclusive on both ends: [a, b] keeps words i=a through i=b.
 5. Within a take, spans must be non-overlapping and in ascending order of `a`.
 6. Omit takes entirely when they don't belong in the cut — do NOT include empty `kept_word_spans` arrays.
-7. {_reorder_instruction(reorder_allowed)}
+7. {_reorder_instruction(reorder_allowed)}{few_shot_section}
 
 USER SETTINGS
 {_user_settings_block(user_settings)}{optional_section}
 
-TAKES (JSON array):
-{json.dumps(takes_for_prompt, separators=(",", ":"))}
+{takes_block_header}
+{takes_block_body}
 
 Return an `AssembledDirectorPlan` with:
 - `selections`: list of {{item_index, kept_word_spans}} entries in play order (hook's take at position `hook_index`).
@@ -2047,9 +2331,12 @@ def _clip_hunter_prompt(
     )
     optional_section = f"\n\n{optional_blocks}" if optional_blocks else ""
     transcript_for_prompt = _shape_for_prompt(transcript, user_settings)
+    # Fix 3 — optional few-shot example block, env-gated.
+    few_shot = _few_shot_block_clip_hunter()
+    few_shot_section = f"\n\n{few_shot}" if few_shot else ""
     low = target_clip_length_s * 0.6
     high = target_clip_length_s * 1.4
-    return f"""You are a {preset_view.role}.
+    return f"""{_persona_text(preset_view)}
 
 You will receive a transcript array. Your job is to surface the {num_clips} most viral-worthy, self-contained moments as a ranked list of clip candidates.
 
@@ -2063,7 +2350,7 @@ RULES — follow exactly:
 7. Pacing note: {preset_view.pacing}.
 8. `quote` should be 4–10 words drawn from the clip — use it to identify the moment.
 9. `suggested_caption` ≤ 120 characters, ready to paste on TikTok / Shorts / Reels.
-10. Prefer candidates that touch the DETECTED THEMES block (when present) — they reflect the episode's real subject matter, not just surface-level drama.
+10. Prefer candidates that touch the DETECTED THEMES block (when present) — they reflect the episode's real subject matter, not just surface-level drama.{few_shot_section}
 
 USER SETTINGS
 {_user_settings_block(user_settings)}
@@ -2321,24 +2608,33 @@ def _short_generator_prompt(
     )
     optional_section = f"\n\n{optional_blocks}" if optional_blocks else ""
     transcript_for_prompt = _shape_for_prompt(transcript, user_settings)
-    # Recipe approach: pre-solve the arithmetic for the model. Don't ask it to
-    # sum spans — tell it exactly how many spans and what length each should be.
-    # Lite models satisfice on numeric constraints; a concrete recipe gives
-    # them something deterministic to imitate instead of a range to minimise.
-    low = max(target_short_length_s * 0.75, target_short_length_s - 15)  # aspirational floor
-    min_spans = max(6, min(8, round(target_short_length_s / 8)))  # ~8s avg spans
-    avg_span = target_short_length_s / min_spans
-    return f"""You are a {preset_view.role}.
+    # Fix 3 — optional few-shot example block, env-gated.
+    _few_shot_short_generator_block = _few_shot_block_short_generator()
+    _few_shot_short_generator_section = (
+        f"\n\n{_few_shot_short_generator_block}" if _few_shot_short_generator_block else ""
+    )
+    # Recipe derived from preset_view's pacing bounds — when resolver is on,
+    # these reflect content_type × cut_intent × timeline_mode (e.g. Presentation
+    # × Assembled-Short collapses target_segment_s from 45s to ~15s via pacing×0.3).
+    # Previously this used a hardcoded 8s/span recipe that contradicted the
+    # resolver and forced mid-sentence cuts on deliberate-pacing presets.
+    min_seg = preset_view.min_segment_s
+    target_seg = preset_view.target_segment_s
+    max_seg = preset_view.max_segment_s
+    ideal_spans = max(3, min(8, round(target_short_length_s / max(target_seg, 1.0))))
+    avg_span = target_short_length_s / ideal_spans
+    low = target_short_length_s * 0.85  # prompt-side aspirational floor
+    return f"""{_persona_text(preset_view)}
 
 You receive a transcript and will **compose {num_shorts} punchy assembled shorts** — each a list of source spans jump-cut together around a single through-line theme.
 
 ### TARGET LENGTH — NON-NEGOTIABLE
-Each short runs **{target_short_length_s:.0f} seconds** on screen. Not 20s. Not 30s. **{target_short_length_s:.0f}s.** This is a YouTube/TikTok/Reels short — editors pay you to fill the full runtime with the best moments, not to deliver the minimum viable cut.
+Each short runs **{target_short_length_s:.0f} seconds** on screen. **{target_short_length_s:.0f}s.** This is a YouTube/TikTok/Reels short — editors pay you to fill the full runtime with the best moments, not to deliver the minimum viable cut.
 
 ### RECIPE — follow exactly to hit the target:
-- Pick **at least {min_spans} spans** per short (you can go up to 8).
-- Each span should average **~{avg_span:.0f} seconds** (individual spans 3–25s are legal; aim for 5–12s).
-- The {min_spans} × {avg_span:.0f}s math lands you on {target_short_length_s:.0f}s. If your short comes in below {low:.0f}s you picked too few spans — go back and add more from the transcript.
+- Pick **{ideal_spans} spans** per short (3–8 range allowed; aim for {ideal_spans}).
+- Each span should average **~{avg_span:.0f} seconds**. Individual spans must be **{min_seg:.0f}–{max_seg:.0f}s** (this preset's pacing band).
+- The {ideal_spans} × {avg_span:.0f}s math lands you on {target_short_length_s:.0f}s. If your short comes in below {low:.0f}s you picked too few spans — go back and add more from the transcript.
 
 If the transcript genuinely does not have {target_short_length_s:.0f}s of content worth keeping on a given theme, skip that theme and pick a different one with enough material. This transcript is long enough — find {num_shorts} themes that each have {target_short_length_s:.0f}s of worthwhile content.
 
@@ -2348,13 +2644,13 @@ If the transcript genuinely does not have {target_short_length_s:.0f}s of conten
 3. Subsequent spans advance the short: setup → payoff, claim → callback, question → answer. Mark the role on each span.
 4. Each span's `start_s` MUST equal the `start_time` of its first word; `end_s` MUST equal `end_time` of its last word. Verbatim — no rounding.
 5. Within a short, spans MUST NOT overlap each other in source time. Across shorts, overlap is allowed.
-6. Pacing: {preset_view.pacing}.
+6. Pacing: {preset_view.pacing}. Choose span boundaries at sentence/clause ends — never mid-argument.
 7. Return candidates in descending engagement order.
-8. `suggested_caption` ≤ 120 chars, social-ready.
+8. `suggested_caption` ≤ 120 chars, social-ready.{_few_shot_short_generator_section}
 
 USER SETTINGS
 {_user_settings_block(user_settings)}
-- Target short length: {target_short_length_s:.0f}s (≥ {min_spans} spans, aim for ~{avg_span:.0f}s each)
+- Target short length: {target_short_length_s:.0f}s ({ideal_spans} spans of ~{avg_span:.0f}s, range {min_seg:.0f}–{max_seg:.0f}s)
 - Number of shorts: {num_shorts}{optional_section}
 
 TRANSCRIPT (JSON array):
@@ -2371,7 +2667,8 @@ def validate_short_generator_plan(
     transcript: list[dict],
     target_short_length_s: float,
     num_shorts: int,
-    duration_tolerance: float = 0.5,
+    duration_tolerance: float = 0.25,
+    preset_view: PresetBundle | SimpleNamespace | None = None,
 ) -> list[str]:
     """Validate a ShortGeneratorPlan.
 
@@ -2379,7 +2676,9 @@ def validate_short_generator_plan(
       1. Candidate count is ``num_shorts`` (±1 leniency).
       2. Each candidate has 3–8 spans.
       3. Every span's ``start_s`` / ``end_s`` matches a verbatim word boundary.
-      4. Per span: ``end_s > start_s``, span ≤ 25 s.
+      4. Per span: ``end_s > start_s``, span within preset pacing bounds
+         (``min_segment_s``–``max_segment_s`` from ``preset_view`` when
+         provided; otherwise 3–25 s).
       5. Per candidate: spans are non-overlapping in source time.
       6. Per candidate: **computed** span-sum within ±tolerance of target.
          The model's ``total_s`` field is ignored and overwritten — Gemini's
@@ -2397,11 +2696,15 @@ def validate_short_generator_plan(
     if abs(len(plan.candidates) - num_shorts) > 1:
         errors.append(f"expected {num_shorts} candidates (±1), got {len(plan.candidates)}")
 
-    # Asymmetric bounds: shorts can be meaningfully shorter than target (20s is a
-    # valid TikTok/Reels short) but runaway-long shorts defeat the format. Floor
-    # is min(target*(1-tol), 20s) so a 60s target still accepts 20-30s shorts
-    # when the content's natural breakpoints land there.
-    low = min(target_short_length_s * (1.0 - duration_tolerance), 15.0)
+    # Per-span bounds — pull from preset_view when supplied so the validator
+    # agrees with what the resolver/prompt told the model. Fallback constants
+    # match the prompt's "3–25s legal" claim on the no-resolver path.
+    min_span_s = preset_view.min_segment_s if preset_view is not None else 3.0
+    max_span_s = preset_view.max_segment_s if preset_view is not None else 25.0
+
+    # Honor the user's target. Old behavior accepted ≥15s for any target;
+    # new floor is target*(1-tol) so a 60s target rejects a 36s short.
+    low = target_short_length_s * (1.0 - duration_tolerance)
     high = target_short_length_s * (1.0 + duration_tolerance)
 
     # Diagnostic: dump the shape the model returned so we can see whether it's
@@ -2437,10 +2740,16 @@ def validate_short_generator_plan(
             if span.end_s <= span.start_s:
                 errors.append(f"candidate[{i}].spans[{j}]: end_s {span.end_s} must be > start_s")
                 continue
-            if span.end_s - span.start_s > 25.0:
+            span_dur = span.end_s - span.start_s
+            if span_dur < min_span_s:
                 errors.append(
-                    f"candidate[{i}].spans[{j}]: {span.end_s - span.start_s:.1f}s — "
-                    "single span over 25 s defeats the jump-cut format"
+                    f"candidate[{i}].spans[{j}]: {span_dur:.1f}s — "
+                    f"below {min_span_s:.0f}s minimum (preset pacing floor)"
+                )
+            if span_dur > max_span_s:
+                errors.append(
+                    f"candidate[{i}].spans[{j}]: {span_dur:.1f}s — "
+                    f"single span over {max_span_s:.0f}s defeats the jump-cut format"
                 )
             if not _close_to_any(span.start_s, starts):
                 errors.append(
@@ -2485,12 +2794,13 @@ def build_short_generator_plan(
     prompt = _short_generator_prompt(
         preset, transcript, user_settings, target_short_length_s, num_shorts, resolved=resolved
     )
+    preset_view = _pick_preset_view(preset, resolved)
     return llm.call_structured(
         agent="director",
         prompt=prompt,
         response_schema=ShortGeneratorPlan,
         validate=lambda plan: validate_short_generator_plan(
-            plan, transcript, target_short_length_s, num_shorts
+            plan, transcript, target_short_length_s, num_shorts, preset_view=preset_view
         ),
         temperature=0.5,
         max_retries=5,
@@ -2632,7 +2942,7 @@ def _curated_prompt(
     optional_section = f"\n\n{optional_blocks}" if optional_blocks else ""
     takes_for_prompt = _shape_takes_for_prompt(takes, user_settings)
 
-    return f"""You are a {preset_view.role}.
+    return f"""{_persona_text(preset_view)}
 
 The editor has curated their final takes (A-roll picked — no duplicates). Your job is to arrange them into the strongest narrative. You may split a take into multiple non-contiguous spans and interleave those spans with other takes' spans.
 
@@ -2796,7 +3106,7 @@ def _rough_cut_prompt(
         for g in groups
     ]
 
-    return f"""You are a {preset_view.role}.
+    return f"""{_persona_text(preset_view)}
 
 The editor has delivered a rough cut — candidate takes with A/B (or more) alternates for the same moment. Each GROUP below is a set of alternate takes the editor wants considered together. Your job: pick a winner per group (or intercut two when dramatically stronger), then sequence the winners into the strongest narrative.
 

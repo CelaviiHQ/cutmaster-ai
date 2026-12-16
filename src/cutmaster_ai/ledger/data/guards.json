@@ -1,0 +1,123 @@
+{
+ "GalleryStillAlbum.ExportStills": {
+  "guard": null,
+  "lane_step": [
+   "L4-R-022"
+  ]
+ },
+ "Graph.ApplyGradeFromDRX": {
+  "guard": null,
+  "lane_step": [
+   "L4-R-010"
+  ]
+ },
+ "Graph.SetLUT": {
+  "guard": null,
+  "lane_step": [
+   "L4-R-008"
+  ]
+ },
+ "MediaPool.AppendToTimeline": {
+  "guard": "cutmaster_ai.clipinfo.validate_clip_infos",
+  "lane_step": [
+   "L0-F-049",
+   "L3-R-056"
+  ]
+ },
+ "MediaPool.CreateTimelineFromClips": {
+  "guard": "cutmaster_ai.clipinfo.validate_clip_infos",
+  "lane_step": [
+   "L0-F-049"
+  ]
+ },
+ "MediaPool.ImportTimelineFromFile": {
+  "guard": null,
+  "lane_step": [
+   "L3-W-004"
+  ]
+ },
+ "Project.GetRenderJobStatus": {
+  "guard": null,
+  "lane_step": [
+   "L1-R-028"
+  ]
+ },
+ "Project.SetCurrentTimeline": {
+  "guard": "cutmaster_ai.readback.set_current_timeline_checked",
+  "lane_step": [
+   "L3-R-002"
+  ]
+ },
+ "Project.SetRenderSettings": {
+  "guard": null,
+  "lane_step": [
+   "L1-R-029"
+  ]
+ },
+ "ProjectManager.ArchiveProject": {
+  "guard": null,
+  "lane_step": [
+   "L1-R-002"
+  ]
+ },
+ "ProjectManager.CreateProject": {
+  "guard": null,
+  "lane_step": [
+   "L1-R-006"
+  ]
+ },
+ "ProjectManager.DeleteProject": {
+  "guard": null,
+  "lane_step": [
+   "L1-R-005"
+  ]
+ },
+ "ProjectManager.SaveProject": {
+  "guard": "cutmaster_ai.readback.save_project_if_safe",
+  "lane_step": [
+   "L1-R-001"
+  ]
+ },
+ "Resolve.OpenPage": {
+  "guard": "cutmaster_ai.readback.open_page_checked",
+  "lane_step": [
+   "L1-R-008"
+  ]
+ },
+ "Timeline.DeleteClips": {
+  "guard": null,
+  "lane_step": [
+   "L3-P-006"
+  ]
+ },
+ "Timeline.DuplicateTimeline": {
+  "guard": "cutmaster_ai.context.restoring_timeline",
+  "lane_step": [
+   "L3-R-003"
+  ]
+ },
+ "Timeline.Export": {
+  "guard": null,
+  "lane_step": [
+   "L3-R-001"
+  ]
+ },
+ "TimelineItem.CopyGrades": {
+  "guard": null,
+  "lane_step": [
+   "L4-R-009"
+  ]
+ },
+ "TimelineItem.ExportLUT": {
+  "guard": null,
+  "lane_step": [
+   "L4-P-007"
+  ]
+ },
+ "TimelineItem.SetCDL": {
+  "guard": null,
+  "lane_step": [
+   "L4-R-004"
+  ]
+ }
+}

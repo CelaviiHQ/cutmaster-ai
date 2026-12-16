@@ -4,6 +4,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 
@@ -85,11 +87,44 @@ class TestFileIO:
         result = install.read_json(tmp_path / "nonexistent.json")
         assert result == {}
 
-    def test_read_invalid_json_returns_empty(self, tmp_path):
+    def test_read_invalid_json_is_refused(self, tmp_path):
         bad = tmp_path / "bad.json"
         bad.write_text("not json {{{")
-        result = install.read_json(bad)
-        assert result == {}
+        with pytest.raises(install.ConfigUnreadable, match="bad.json"):
+            install.read_json(bad)
+
+    def test_commented_vscode_settings_are_read_with_everything_in_them(self, tmp_path):
+        f = tmp_path / "settings.json"
+        f.write_text(
+            '{\n  // editor\n  "editor.fontSize": 14, /* inline */\n'
+            '  "url": "http://x.test//a,]",\n  "servers": {"a": {"command": "x",},},\n}\n'
+        )
+        assert install.read_json(f) == {
+            "editor.fontSize": 14,
+            "url": "http://x.test//a,]",
+            "servers": {"a": {"command": "x"}},
+        }
+
+    def test_configure_client_keeps_settings_and_refuses_a_corrupt_file(self, tmp_path):
+        client = {"name": "T", "get_path": lambda: tmp_path / "c.json", "config_key": "servers"}
+        (tmp_path / "c.json").write_text('{"keep": 1, // note\n "servers": {"other": {}}}')
+        ok, _ = install.configure_client(client, "/py")
+        data = json.loads((tmp_path / "c.json").read_text())
+        assert ok and data["keep"] == 1 and set(data["servers"]) == {"other", install.SERVER_NAME}
+        assert (tmp_path / "c.json.backup").is_file()
+
+        (tmp_path / "c.json").write_text('{"keep": ')
+        ok, msg = install.configure_client(client, "/py")
+        assert not ok and "c.json" in msg
+        assert (tmp_path / "c.json").read_text() == '{"keep": '
+
+    def test_write_is_atomic_and_leaves_no_temp_file(self, tmp_path):
+        target = tmp_path / "c.json"
+        assert install.write_json(target, {"a": 1})
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["c.json"]
+
+    def test_empty_env_values_are_dropped(self):
+        assert install._drop_empty({"A": "1", "B": "", "C": None}) == {"A": "1"}
 
     def test_read_valid_json(self, tmp_path):
         good = tmp_path / "good.json"

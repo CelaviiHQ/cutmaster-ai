@@ -10,6 +10,7 @@ from .base import (
     TranscriptResponse,
     TranscriptWord,
     available_providers,
+    provider_info,
     transcribe_audio,
 )
 
@@ -18,5 +19,6 @@ __all__ = [
     "TranscriptResponse",
     "TranscriptWord",
     "available_providers",
+    "provider_info",
     "transcribe_audio",
 ]

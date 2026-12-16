@@ -1,0 +1,203 @@
+{
+ "build": "21.2.1.7",
+ "built": {
+  "extras": {
+   "generator": true,
+   "title": true,
+   "adjustment": true,
+   "fusion_comp_clip": true
+  },
+  "transition": "{'ok': True, 'value': <BlackmagicFusion.PyRemoteObject object at 0x10b237bf0>}"
+ },
+ "item_types": {
+  "count": 8,
+  "by_track_and_type": {
+   "audio1": {
+    "audio": 1
+   },
+   "video1": {
+    "generator": 3,
+    "transition": 1,
+    "video": 3
+   }
+  },
+  "names": [
+   [
+    "video1",
+    "Solid Color",
+    "generator"
+   ],
+   [
+    "video1",
+    "Cross Dissolve",
+    "transition"
+   ],
+   [
+    "video1",
+    "Text",
+    "generator"
+   ],
+   [
+    "video1",
+    "Adjustment Clip",
+    "generator"
+   ],
+   [
+    "video1",
+    "Fusion Composition",
+    "video"
+   ],
+   [
+    "video1",
+    "red_24.mov",
+    "video"
+   ],
+   [
+    "video1",
+    "blue_24.mov",
+    "video"
+   ],
+   [
+    "audio1",
+    "tone_997.wav",
+    "audio"
+   ]
+  ]
+ },
+ "GetItemsByUniqueIds": {
+  "all_ids_order_preserved": true,
+  "video_ids": true,
+  "audio_ids": true,
+  "transition_ids_resolve": true,
+  "mixed_with_unknown": true,
+  "unknown_only_returns": "{'ok': True, 'value': [None]}",
+  "empty_list_returns": "{'ok': True, 'value': []}",
+  "duplicate_id": [
+   "735b21a3-4c50-4938-9064-5955b684d091",
+   "735b21a3-4c50-4938-9064-5955b684d091"
+  ],
+  "empty_string_id": "{'ok': True, 'value': [None]}",
+  "id_from_another_timeline": [
+   null
+  ]
+ },
+ "cost_s": {
+  "items_appended": 300,
+  "items": 300,
+  "by_ids": 0.0011,
+  "walk_all_tracks": 0.0839,
+  "lookup_complete": true
+ },
+ "GetTimelineFromUniqueId": {
+  "unknown_id": "{'ok': True, 'value': None}",
+  "empty_string": "{'ok': True, 'value': None}",
+  "deleted_timeline": "{'ok': True, 'value': None}",
+  "timelines_checked": 63,
+  "all_returned_the_right_timeline": true,
+  "current_changed_by_any": false
+ },
+ "DuplicateTimeline": {
+  "new_timeline_id": true,
+  "item_ids_differ_from_original": true
+ },
+ "offsets_by_item": {
+  "video1:Solid Color": {
+   "type": "generator",
+   "GetLeftOffset": "None",
+   "GetRightOffset": "None",
+   "SetLeftOffset_same": "{'ok': True, 'value': False}",
+   "SetRightOffset_same": "{'ok': True, 'value': False}",
+   "SetStart_same": "{'ok': True, 'value': True}",
+   "SetEnd_same": "{'ok': True, 'value': True}",
+   "unchanged_after": true
+  },
+  "video1:Cross Dissolve": {
+   "type": "transition",
+   "GetLeftOffset": "None",
+   "GetRightOffset": "None",
+   "SetLeftOffset_same": "{'ok': True, 'value': False}",
+   "SetRightOffset_same": "{'ok': True, 'value': False}",
+   "SetStart_same": "{'ok': True, 'value': True}",
+   "SetEnd_same": "{'ok': True, 'value': True}",
+   "unchanged_after": true
+  },
+  "video1:Text": {
+   "type": "generator",
+   "GetLeftOffset": "None",
+   "GetRightOffset": "None",
+   "SetLeftOffset_same": "{'ok': True, 'value': False}",
+   "SetRightOffset_same": "{'ok': True, 'value': False}",
+   "SetStart_same": "{'ok': True, 'value': True}",
+   "SetEnd_same": "{'ok': True, 'value': True}",
+   "unchanged_after": true
+  },
+  "video1:Adjustment Clip": {
+   "type": "generator",
+   "GetLeftOffset": "None",
+   "GetRightOffset": "None",
+   "SetLeftOffset_same": "{'ok': True, 'value': False}",
+   "SetRightOffset_same": "{'ok': True, 'value': False}",
+   "SetStart_same": "{'ok': True, 'value': True}",
+   "SetEnd_same": "{'ok': True, 'value': True}",
+   "unchanged_after": true
+  },
+  "video1:Fusion Composition": {
+   "type": "video",
+   "GetLeftOffset": "None",
+   "GetRightOffset": "None",
+   "SetLeftOffset_same": "{'ok': True, 'value': False}",
+   "SetRightOffset_same": "{'ok': True, 'value': False}",
+   "SetStart_same": "{'ok': True, 'value': True}",
+   "SetEnd_same": "{'ok': True, 'value': True}",
+   "unchanged_after": true
+  },
+  "video1:red_24.mov": {
+   "type": "video",
+   "GetLeftOffset": "0",
+   "GetRightOffset": "0",
+   "SetLeftOffset_same": "{'ok': True, 'value': True}",
+   "SetRightOffset_same": "{'ok': True, 'value': True}",
+   "SetStart_same": "{'ok': True, 'value': True}",
+   "SetEnd_same": "{'ok': True, 'value': True}",
+   "unchanged_after": true
+  },
+  "video1:blue_24.mov": {
+   "type": "video",
+   "GetLeftOffset": "0",
+   "GetRightOffset": "0",
+   "SetLeftOffset_same": "{'ok': True, 'value': True}",
+   "SetRightOffset_same": "{'ok': True, 'value': True}",
+   "SetStart_same": "{'ok': True, 'value': True}",
+   "SetEnd_same": "{'ok': True, 'value': True}",
+   "unchanged_after": true
+  },
+  "audio1:tone_997.wav": {
+   "type": "audio",
+   "GetLeftOffset": "0",
+   "GetRightOffset": "0",
+   "SetLeftOffset_same": "{'ok': True, 'value': True}",
+   "SetRightOffset_same": "{'ok': True, 'value': True}",
+   "SetStart_same": "{'ok': True, 'value': True}",
+   "SetEnd_same": "{'ok': True, 'value': True}",
+   "unchanged_after": true
+  }
+ },
+ "GetSelectedClips": {
+  "value": "{'ok': True, 'value': []}",
+  "manual": "whether selected transitions are returned needs a UI selection"
+ },
+ "ids_after_save": {
+  "saved": true,
+  "timeline_ids_same": true
+ },
+ "evidence": "LIVE 21.2.1.7",
+ "captured_utc": "2026-12-12",
+ "manual_pending": [
+  "GetSelectedClips returning selected transitions (needs a UI selection)"
+ ],
+ "ids_after_reopen": {
+  "closed": true,
+  "timeline_ids_same": true,
+  "item_ids_same": true
+ }
+}

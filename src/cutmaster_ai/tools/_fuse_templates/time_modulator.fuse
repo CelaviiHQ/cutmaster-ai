@@ -13,37 +13,39 @@ FuRegisterClass("{{CLASS_ID}}", CT_Tool, {
     REGS_Name        = "{{NAME}}",
 })
 
+-- Defined before Process(): Lua has no forward declarations. `mod` comes from the parameter table
+-- passed to MultiProcessPixels.
+local function pixel_op(x, y, p1, p2)
+    p1.R = p1.R * mod
+    p1.G = p1.G * mod
+    p1.B = p1.B * mod
+    return p1
+end
+
 function Create()
-    self.Input = self:AddInput("Input", "Input", {
+    InImage = self:AddInput("Input", "Input", {
         LINKID_DataType = "Image",
         LINK_Main       = 1,
     })
-    self.Frequency = self:AddInput("Frequency", "Frequency", {
+    InFrequency = self:AddInput("Frequency", "Frequency", {
         LINKID_DataType = "Number",
         INPID_InputControl = "SliderControl",
         INP_MinScale = 0.0,
         INP_MaxScale = 10.0,
         INP_Default  = 1.0,
     })
-    self.Output = self:AddOutput("Output", "Output", {
+    OutImage = self:AddOutput("Output", "Output", {
         LINKID_DataType = "Image",
         LINK_Main       = 1,
     })
 end
 
 function Process(req)
-    local img = self.Input:GetValue(req)
-    local freq = self.Frequency:GetValue(req).Value
-    local t = req:GetTime() or 0
-    local mod = 0.5 + 0.5 * math.sin(2 * math.pi * freq * t)
-    local out = Image({IMG_Like = img})
-    out:ProcessPixels(0, 0, img.Width, img.Height, img,
-        function(p, x, y)
-            p.R = p.R * mod
-            p.G = p.G * mod
-            p.B = p.B * mod
-            return p
-        end
-    )
-    self.Output:Set(req, out)
+    local img = InImage:GetValue(req)
+    local freq = InFrequency:GetValue(req).Value
+    local mod = 0.5 + 0.5 * math.sin(2 * math.pi * freq * req.Time)
+    local out = Image({ IMG_Like = img })
+    out:MultiProcessPixels(nil, { mod = mod },
+                           0, 0, img.Width, img.Height, img, img, pixel_op)
+    OutImage:Set(req, out)
 end

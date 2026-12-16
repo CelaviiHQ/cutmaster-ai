@@ -22,6 +22,7 @@ from fastapi import APIRouter, HTTPException
 from ....cutmaster.core import state
 from ....cutmaster.data.axis_resolution import ResolvedAxes
 from ....intelligence import story_critic
+from ._models import RunId
 from .build import _emit_completed, _persist_plan, _wrap_coherence
 
 log = logging.getLogger("cutmaster-ai.http.cutmaster")
@@ -67,7 +68,7 @@ def _reconstruct_plan(plan_dict: dict):
         500: {"description": "Critic LLM failed"},
     },
 )
-async def recritique(run_id: str) -> dict:
+async def recritique(run_id: RunId) -> dict:
     """Re-run the story-critic against an already-built plan.
 
     Returns the wrapped coherence envelope (``{"kind": ..., "report": ...}``)

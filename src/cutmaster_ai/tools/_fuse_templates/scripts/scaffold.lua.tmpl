@@ -1,0 +1,21 @@
+-- {{NAME}}: starting scaffold for a Resolve Lua script (Workspace > Scripts).
+-- Scripts started from inside Resolve already have `fusion`, `bmd` and `resolve` as globals (Lua 5.1).
+-- Pattern after davinci-resolve-mcp v5.14.48 (MIT; Copyright (c) 2025-2026 DaVinci Resolve MCP Contributors and Bradford Operations LLC).
+
+local resolve = resolve or (fusion and fusion:GetResolve())
+if not resolve then
+    print("[{{NAME}}] No Resolve handle.")
+    return
+end
+
+local function main()
+    local project = resolve:GetProjectManager():GetCurrentProject()
+    if not project then
+        print("[{{NAME}}] No project open.")
+        return
+    end
+    print("[{{NAME}}] Resolve " .. resolve:GetVersionString() .. ", project " .. project:GetName())
+    -- Implement your logic here.
+end
+
+main()

@@ -114,9 +114,14 @@ def find_python() -> str | None:
 # MCP Client definitions
 # ---------------------------------------------------------------------------
 
+# A "surface" key marks a client that sends every definition on every turn; those get `search`
+# (about 7k tokens at session start instead of about 127k for `slim`, measured 2026-12-16 in
+# `docs/tool-surface.md`).  `--slim-surface` keeps them on the server default `slim`.  Clients
+# that defer or search tools themselves (Claude Code, Cursor, VS Code) always get `slim`.
 MCP_CLIENTS = [
     {
         "id": "claude-desktop",
+        "surface": "search",  # loads every tool definition up front
         "name": "Claude Desktop",
         "get_path": lambda: {
             "Darwin": home()
@@ -149,6 +154,7 @@ MCP_CLIENTS = [
     },
     {
         "id": "windsurf",
+        "surface": "search",  # loads every tool definition up front
         "name": "Windsurf",
         "get_path": lambda: {
             "Darwin": home() / ".codeium" / "windsurf" / "mcp_config.json",
@@ -159,18 +165,21 @@ MCP_CLIENTS = [
     },
     {
         "id": "cline",
+        "surface": "search",  # loads every tool definition up front
         "name": "Cline",
         "get_path": lambda: None,  # VS Code global storage — varies
         "config_key": "mcpServers",
     },
     {
         "id": "roo-code",
+        "surface": "search",  # loads every tool definition up front
         "name": "Roo Code",
         "get_path": lambda: None,  # VS Code global storage — varies
         "config_key": "mcpServers",
     },
     {
         "id": "zed",
+        "surface": "search",  # loads every tool definition up front
         "name": "Zed",
         "get_path": lambda: {
             "Darwin": home() / ".config" / "zed" / "settings.json",
@@ -181,12 +190,14 @@ MCP_CLIENTS = [
     },
     {
         "id": "continue",
+        "surface": "search",  # loads every tool definition up front
         "name": "Continue",
         "get_path": lambda: home() / ".continue" / "config.json",
         "config_key": "mcpServers",
     },
     {
         "id": "jetbrains",
+        "surface": "search",  # loads every tool definition up front
         "name": "JetBrains IDEs",
         "get_path": lambda: None,  # Manual — Settings > Tools > AI Assistant > MCP
         "config_key": "mcpServers",
@@ -199,22 +210,34 @@ MCP_CLIENTS = [
 # ---------------------------------------------------------------------------
 
 
-def build_server_entry(python_path: str, server_dir: str) -> dict:
-    """Standard MCP server config entry."""
-    return {
+def _drop_empty(env: dict) -> dict:
+    """An environment block without empty values (an empty value overrides a real one)."""
+    return {k: v for k, v in env.items() if v not in (None, "")}
+
+
+def build_server_entry(python_path: str, server_dir: str, surface: str | None = None) -> dict:
+    """Standard MCP server config entry.
+
+    ``surface`` is written as ``CUTMASTER_SURFACE`` (``src/cutmaster_ai/surface.py``); None leaves
+    the server default (``slim``).
+    """
+    entry = {
         "command": python_path,
         "args": ["-m", SERVER_MODULE],
         "cwd": server_dir,
     }
+    if surface:
+        entry["env"] = {"CUTMASTER_SURFACE": surface}
+    return entry
 
 
-def build_zed_entry(python_path: str, server_dir: str) -> dict:
+def build_zed_entry(python_path: str, server_dir: str, surface: str | None = None) -> dict:
     """Zed-specific server config entry."""
     return {
         "command": {
             "path": python_path,
             "args": ["-m", SERVER_MODULE],
-            "env": {"PYTHONPATH": str(SRC_DIR)},
+            "env": _drop_empty({"PYTHONPATH": str(SRC_DIR), "CUTMASTER_SURFACE": surface}),
         },
         "settings": {},
     }
@@ -225,32 +248,107 @@ def build_zed_entry(python_path: str, server_dir: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
+class ConfigUnreadable(Exception):
+    """An existing client config does not parse; it must not be overwritten."""
+
+
+def strip_jsonc(text: str) -> str:
+    """Remove ``//`` and ``/* */`` comments and trailing commas, leaving strings alone."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i : j + 1])
+            i = j + 1
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+        else:
+            out.append(ch)
+            i += 1
+    cleaned = "".join(out)
+    # a trailing comma: a comma followed only by whitespace and a closing bracket,
+    # found outside strings (strings were copied whole above, so rescan the same way)
+    result: list[str] = []
+    i, n = 0, len(cleaned)
+    while i < n:
+        ch = cleaned[i]
+        if ch == '"':
+            j = i + 1
+            while j < n and cleaned[j] != '"':
+                j += 2 if cleaned[j] == "\\" else 1
+            result.append(cleaned[i : j + 1])
+            i = j + 1
+        elif ch == ",":
+            k = i + 1
+            while k < n and cleaned[k].isspace():
+                k += 1
+            if k < n and cleaned[k] in "}]":
+                i += 1
+            else:
+                result.append(ch)
+                i += 1
+        else:
+            result.append(ch)
+            i += 1
+    return "".join(result)
+
+
 def read_json(path: Path) -> dict:
-    """Read a JSON file, returning empty dict if missing/invalid."""
+    """Read a JSON or JSONC file.  A missing or empty file is ``{}``.
+
+    A file that exists but does not parse raises :class:`ConfigUnreadable`
+    instead of reading as ``{}``: the caller would then rewrite it with only our
+    server entry and wipe the user's other settings.
+    """
     if not path.is_file():
         return {}
     try:
-        return json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError):
+        text = path.read_text()
+    except OSError as exc:
+        raise ConfigUnreadable(f"cannot read {path}: {exc}") from exc
+    if not text.strip():
         return {}
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        try:
+            data = json.loads(strip_jsonc(text))
+        except json.JSONDecodeError as exc:
+            raise ConfigUnreadable(f"{path} is not valid JSON ({exc}); not overwriting it") from exc
+    if not isinstance(data, dict):
+        raise ConfigUnreadable(f"{path} does not hold a JSON object; not overwriting it")
+    return data
 
 
 def write_json(path: Path, data: dict, dry_run: bool = False) -> bool:
-    """Write JSON with backup. Returns True on success."""
+    """Write JSON atomically, keeping a ``.backup`` of the previous file.  True on success.
+
+    Comments in a JSONC file are not preserved (the ``.backup`` copy keeps them).
+    """
     if dry_run:
         print(f"  [DRY RUN] Would write to {path}")
         print(textwrap.indent(json.dumps(data, indent=2), "    "))
         return True
+    tmp = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        # Backup existing
         if path.is_file():
             backup = path.with_suffix(path.suffix + ".backup")
             shutil.copy2(path, backup)
-        path.write_text(json.dumps(data, indent=2) + "\n")
+        tmp.write_text(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, path)
         return True
     except OSError as exc:
         print(f"  ERROR: Failed to write {path}: {exc}")
+        tmp.unlink(missing_ok=True)
         return False
 
 
@@ -352,7 +450,9 @@ def verify_resolve_connection(python_path: str) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 
 
-def configure_client(client: dict, venv_python: str, dry_run: bool = False) -> tuple[bool, str]:
+def configure_client(
+    client: dict, venv_python: str, dry_run: bool = False, search_surface: bool = True
+) -> tuple[bool, str]:
     """Write MCP config for a specific client. Returns (success, message)."""
     config_path = client["get_path"]()
     if config_path is None:
@@ -361,10 +461,11 @@ def configure_client(client: dict, venv_python: str, dry_run: bool = False) -> t
     config_key = client["config_key"]
     is_zed = client.get("format") == "zed"
 
+    surface = client.get("surface") if search_surface else None
     if is_zed:
-        server_entry = build_zed_entry(venv_python, str(PROJECT_DIR))
+        server_entry = build_zed_entry(venv_python, str(PROJECT_DIR), surface)
     else:
-        server_entry = build_server_entry(venv_python, str(PROJECT_DIR))
+        server_entry = build_server_entry(venv_python, str(PROJECT_DIR), surface)
 
     if dry_run:
         preview = {config_key: {SERVER_NAME: server_entry}}
@@ -372,7 +473,10 @@ def configure_client(client: dict, venv_python: str, dry_run: bool = False) -> t
         print(textwrap.indent(json.dumps(preview, indent=2), "    "))
         return True, str(config_path)
 
-    existing = read_json(config_path)
+    try:
+        existing = read_json(config_path)
+    except ConfigUnreadable as exc:
+        return False, str(exc)
     if config_key not in existing:
         existing[config_key] = {}
     existing[config_key][SERVER_NAME] = server_entry
@@ -387,8 +491,15 @@ def print_manual_config(venv_python: str):
     entry = build_server_entry(venv_python, str(PROJECT_DIR))
     zed_entry = build_zed_entry(venv_python, str(PROJECT_DIR))
 
-    print("\n--- Standard MCP Config (Claude Desktop, Cursor, Windsurf, etc.) ---")
+    print("\n--- Standard MCP Config (Cursor and most clients) ---")
     print(json.dumps({"mcpServers": {SERVER_NAME: entry}}, indent=2))
+
+    print(
+        "\n--- Optional, for clients that send every tool up front (Claude Desktop, Windsurf,"
+        " Cline, Roo Code, Continue): a short list plus tool search ---"
+    )
+    search_entry = build_server_entry(venv_python, str(PROJECT_DIR), "search")
+    print(json.dumps({"mcpServers": {SERVER_NAME: search_entry}}, indent=2))
 
     print("\n--- VS Code (Copilot) ---")
     print(json.dumps({"servers": {SERVER_NAME: entry}}, indent=2))
@@ -401,6 +512,7 @@ def print_manual_config(venv_python: str):
     print(f"  Command: {venv_python}")
     print(f"  Args: -m {SERVER_MODULE}")
     print(f"  Working dir: {PROJECT_DIR}")
+    print("  Environment (optional, short list plus tool search): CUTMASTER_SURFACE=search")
 
 
 # ---------------------------------------------------------------------------
@@ -418,6 +530,17 @@ def main():
         default="",
         help="Comma-separated client IDs (e.g. 'claude-desktop,cursor'), "
         "'all' for all detected, or 'manual' for config snippets",
+    )
+    parser.add_argument(
+        "--slim-surface",
+        action="store_true",
+        help="Keep clients that load every tool up front on the default slim surface "
+        "instead of writing CUTMASTER_SURFACE=search for them",
+    )
+    parser.add_argument(
+        "--search-surface",
+        action="store_true",
+        help=argparse.SUPPRESS,  # the default since 2026-12-16; kept so old commands still run
     )
     parser.add_argument("--dry-run", action="store_true", help="Preview without writing files")
     parser.add_argument("--no-venv", action="store_true", help="Skip virtual environment creation")
@@ -518,7 +641,7 @@ def main():
     print(f"\n  Configuring {len(selected)} client(s)...\n")
     results = []
     for client in selected:
-        success, msg = configure_client(client, venv_python, args.dry_run)
+        success, msg = configure_client(client, venv_python, args.dry_run, not args.slim_surface)
         status = "OK" if success else "FAILED"
         print(f"    {client['name']:20s} [{status}] {msg}")
         results.append((client["name"], success))
@@ -535,6 +658,8 @@ def main():
 
     print(f"  Start the server: {venv_python} -m {SERVER_MODULE}")
     print()
+    if fail_count:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,18 @@
+// Matrix DCTL — out = M * in, nine constants (row r, column c = M{r}{c}).
+// Default is the identity matrix.
+// CutMaster AI · L5 Phase 3 · template id: matrix
+// Behaviour adapted from davinci-resolve-mcp v5.14.48 (MIT, (c) 2025-2026 DaVinci Resolve MCP Contributors and Bradford Operations LLC).
+
+__CONSTANT__ float M[3][3] = {
+    { {{M00}}, {{M01}}, {{M02}} },
+    { {{M10}}, {{M11}}, {{M12}} },
+    { {{M20}}, {{M21}}, {{M22}} }
+};
+
+__DEVICE__ float3 transform(int p_Width, int p_Height, int p_X, int p_Y, float p_R, float p_G, float p_B)
+{
+    const float r = M[0][0] * p_R + M[0][1] * p_G + M[0][2] * p_B;
+    const float g = M[1][0] * p_R + M[1][1] * p_G + M[1][2] * p_B;
+    const float b = M[2][0] * p_R + M[2][1] * p_G + M[2][2] * p_B;
+    return make_float3(r, g, b);
+}

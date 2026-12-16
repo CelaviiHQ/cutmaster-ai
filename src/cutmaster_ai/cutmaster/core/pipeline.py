@@ -12,8 +12,9 @@ import asyncio
 import logging
 from pathlib import Path
 
+from ... import compat
 from ..analysis.scrubber import ScrubParams, scrub
-from . import state
+from . import cuts, state
 from .timeouts import MARKER_TIMEOUT_S, STT_TIMEOUT_S, with_timeout
 
 log = logging.getLogger("cutmaster-ai.cutmaster.pipeline")
@@ -73,9 +74,50 @@ def _find_timeline_by_name(project, name: str):
     return None
 
 
+def _find_timeline(project, timeline_id: str | None, name: str | None):
+    """The run's source timeline: by unique id when recorded, else by name (L8-E-005).
+
+    Prefers the id (``Project.GetTimelineFromUniqueId`` where callable, else a walk), falls
+    back to the name, and raises ``AmbiguousAddress`` listing the ids when the name matches
+    more than one timeline instead of picking the first. ``None`` when nothing matches.
+    """
+    from ..resolve_ops.timeline_fingerprint import find_timeline  # noqa: PLC0415
+
+    return find_timeline(project, timeline_id, name)
+
+
+def _record_source_identity(run: dict, tl) -> None:
+    """Store the source timeline's id and cut-structure fingerprint on the run (L8-E-005).
+
+    Execute recomputes both. A failed read stores nothing (the run then reports the check as
+    not recorded rather than failing the analyze).
+    """
+    from ..resolve_ops.timeline_fingerprint import source_fingerprint  # noqa: PLC0415
+
+    try:
+        run["source_timeline_id"] = tl.GetUniqueId()
+        run["source_fingerprint"] = source_fingerprint(tl)
+    except Exception as exc:
+        log.warning("analyze: could not record the source timeline identity (%s)", exc)
+
+
+def _record_estimate(run: dict, tl, settings: dict) -> None:
+    """Store the analyze cost estimate on the run (``run["estimate"]``, L8-E-032).
+
+    Priced from the timeline's own counts (one read of its items) before any paid stage
+    starts. A failure stores nothing: the estimate is information, never a gate here.
+    """
+    from .estimate import estimate_for_run  # noqa: PLC0415
+
+    try:
+        run["estimate"] = estimate_for_run(run, tl, settings)
+    except Exception as exc:
+        log.warning("analyze: could not estimate the cost (%s)", exc)
+
+
 def _read_int_setting(obj, key: str) -> int:
     try:
-        v = obj.GetSetting(key)
+        v = compat.get_setting(obj, key)
     except Exception:
         return 0
     try:
@@ -86,7 +128,7 @@ def _read_int_setting(obj, key: str) -> int:
 
 def _read_float_setting(obj, key: str) -> float:
     try:
-        v = obj.GetSetting(key)
+        v = compat.get_setting(obj, key)
     except Exception:
         return 0.0
     try:
@@ -114,8 +156,38 @@ def _read_source_meta(tl, items: list) -> dict:
     }
 
 
+def _read_vfr_sources(tl, run: dict, video_track: int) -> list[str]:
+    """Resolve section of the VFR check: read the track, return unique source paths.
+
+    Transitions are dropped from the item list so ``clip_count`` counts clips
+    (one interview clip with a fade-in is a raw capture, not an assembled
+    timeline). Persists ``run["source_meta"]`` so auto-detect Tier 0 and the
+    ``/source-aspect`` endpoint can read it without re-querying Resolve. ffprobe
+    runs afterwards, outside this function, and holds no Resolve handle.
+    """
+    from ..resolve_ops.track_items import non_transition_items
+
+    items = non_transition_items(tl, "video", video_track)
+    run["source_meta"] = _read_source_meta(tl, items)
+    state.save(run)
+
+    seen: list[str] = []
+    for item in items:
+        mp_item = item.GetMediaPoolItem()
+        if not mp_item:
+            continue
+        src = compat.get_clip_property(mp_item, "File Path")
+        if src and src not in seen:
+            seen.append(src)
+    return seen
+
+
 async def _vfr_check(tl, run, emit, *, video_track: int = 1) -> bool:
-    """Scan source files on ``video_track`` for VFR. Returns True on pass."""
+    """Scan source files on ``video_track`` for VFR. Returns True on pass.
+
+    Resolve section: ``_read_vfr_sources`` only. The ffprobe loop below holds no
+    Resolve handle.
+    """
     await emit(
         run,
         stage="vfr_check",
@@ -125,23 +197,11 @@ async def _vfr_check(tl, run, emit, *, video_track: int = 1) -> bool:
 
     from ..media.vfr import detect_vfr  # lazy — avoids ffprobe requirement at import
 
-    items = tl.GetItemListInTrack("video", video_track) or []
+    paths = _read_vfr_sources(tl, run, video_track)
 
-    # Persist source metadata up-front so auto-detect Tier 0 and the
-    # /source-aspect endpoint can read it without re-querying Resolve.
-    run["source_meta"] = _read_source_meta(tl, items)
-    state.save(run)
-
-    seen: set[str] = set()
+    seen: set[str] = set(paths)
     problems: list[dict] = []
-    for item in items:
-        mp_item = item.GetMediaPoolItem()
-        if not mp_item:
-            continue
-        src = mp_item.GetClipProperty("File Path")
-        if not src or src in seen:
-            continue
-        seen.add(src)
+    for src in paths:
         try:
             result = await asyncio.to_thread(detect_vfr, Path(src))
         except Exception as exc:
@@ -211,6 +271,8 @@ async def _transcribe_per_clip(
     stt_provider: str | None = None,
     *,
     audio_track: int | None = None,
+    stt_model: str | None = None,
+    stt_language: str | None = None,
 ) -> list[dict] | None:
     """v2-6: run STT per timeline audio item, stitch the results.
 
@@ -269,6 +331,9 @@ async def _transcribe_per_clip(
     from ..stt import DEFAULT_PROVIDER
 
     effective_provider = (stt_provider or DEFAULT_PROVIDER).lower()
+    # The model and language the provider will use, named: they are part of each clip's cache
+    # signature, so an env change (``CUTMASTER_DEEPGRAM_LANGUAGE``) must change the key.
+    model, language = _effective_stt(effective_provider, stt_model, stt_language)
     await emit(
         run,
         stage="stt",
@@ -282,6 +347,8 @@ async def _transcribe_per_clip(
             transcribe_per_clip(
                 specs,
                 provider=effective_provider,
+                model=model,
+                language=language,
             ),
             STT_TIMEOUT_S,
             f"per-clip STT ({effective_provider})",
@@ -312,6 +379,124 @@ async def _transcribe_per_clip(
         },
     )
     return stitched
+
+
+def _effective_stt(
+    provider: str, model: str | None, language: str | None
+) -> tuple[str | None, str | None]:
+    """``(model, language)`` the provider would use: the caller's choice, else its default."""
+    from ..stt import registry  # lazy
+
+    return (
+        model or registry.default_model(provider),
+        language or registry.default_language(provider),
+    )
+
+
+async def _transcribe_multitrack(
+    tl,
+    run,
+    emit,
+    tracks: list[int],
+    *,
+    per_clip: bool = False,
+    mix: bool = False,
+    stt_provider: str | None = None,
+    stt_model: str | None = None,
+    stt_language: str | None = None,
+) -> list[dict] | None:
+    """L8-E-038: transcribe several dialogue tracks and merge them by timeline time.
+
+    One call into ``stt.multitrack.transcribe_timeline_tracks`` (Resolve is read once at its
+    start, ffmpeg and speech-to-text hold no handle). Each word carries its ``track`` and the
+    speaker is the track's place in ``tracks`` (``S1`` for the first), not a diarization
+    guess; ``mix`` mixes the tracks down and transcribes once. Word times stay timeline times.
+    A track that had nothing to read is reported ``unverified``, never dropped silently.
+    """
+    from ..stt import DEFAULT_PROVIDER  # lazy
+    from ..stt.multitrack import transcribe_timeline_tracks
+
+    effective_provider = (stt_provider or DEFAULT_PROVIDER).lower()
+    model, language = _effective_stt(effective_provider, stt_model, stt_language)
+    names = ", ".join(f"A{t}" for t in tracks)
+    await emit(
+        run,
+        stage="audio_extract",
+        status="started",
+        message=f"Reading {len(tracks)} audio tracks ({names}) via ffmpeg",
+    )
+    await emit(
+        run,
+        stage="stt",
+        status="started",
+        message=f"Transcribing {len(tracks)} tracks ({effective_provider})",
+        data={"provider": effective_provider, "tracks": tracks},
+    )
+    try:
+        result = await with_timeout(
+            asyncio.to_thread(
+                transcribe_timeline_tracks,
+                tl,
+                tracks,
+                None,
+                mode="mix" if mix else "separate",
+                per_clip=per_clip,
+                provider=effective_provider,
+                model=model,
+                language=language,
+            ),
+            STT_TIMEOUT_S,
+            f"multi-track STT ({effective_provider})",
+        )
+    except Exception as exc:
+        await emit(run, stage="audio_extract", status="failed", message=f"track read failed: {exc}")
+        await emit(run, stage="stt", status="failed", message=f"multi-track STT failed: {exc}")
+        return None
+
+    words = result["words"]
+    left_out = {int(t): why for t, why in (result.get("left_out") or {}).items()}
+    stats = result.get("stats") or {}
+    run["transcript"] = words
+    run["multitrack"] = {
+        "mode": result["mode"],
+        "per_clip": result["per_clip"],
+        "tracks": [
+            {k: row.get(k) for k in ("track", "name", "speaker_id", "words")}
+            for row in result["tracks"]
+        ],
+        "left_out": {str(t): why for t, why in left_out.items()},
+        "cross_track_duplicates": stats.get("cross_track_duplicates", 0),
+    }
+    cuts.add_unverified(
+        run,
+        [
+            cuts.Unverified(what=f"audio track A{t}", why=f"not transcribed: {why}")
+            for t, why in left_out.items()
+        ],
+    )
+    state.save(run)
+    await emit(
+        run,
+        stage="audio_extract",
+        status="complete",
+        message=f"Read {len(result['tracks'])} track(s)"
+        + (f"; {len(left_out)} left out (see unverified)" if left_out else ""),
+        data={"tracks": tracks, "left_out": run["multitrack"]["left_out"]},
+    )
+    await emit(
+        run,
+        stage="stt",
+        status="complete",
+        message=f"Transcribed {len(words)} words across {len(result['tracks'])} track(s) "
+        f"via {effective_provider}",
+        data={
+            "word_count": len(words),
+            "provider": effective_provider,
+            "tracks": tracks,
+            "cross_track_duplicates": run["multitrack"]["cross_track_duplicates"],
+        },
+    )
+    return words
 
 
 async def _reconcile_speakers(
@@ -455,6 +640,8 @@ async def _transcribe(
     run,
     emit,
     stt_provider: str | None = None,
+    stt_model: str | None = None,
+    stt_language: str | None = None,
 ) -> list[dict] | None:
     from ..stt import DEFAULT_PROVIDER, transcribe_audio  # lazy
 
@@ -472,8 +659,10 @@ async def _transcribe(
             asyncio.to_thread(
                 transcribe_audio,
                 wav_path,
-                None,
+                stt_model,
                 effective_provider,
+                # only when the caller chose one: the provider's own default applies otherwise
+                **({"language": stt_language} if stt_language else {}),
             ),
             STT_TIMEOUT_S,
             f"STT ({effective_provider})",
@@ -518,6 +707,10 @@ async def _scrub_stage(words: list[dict], params: ScrubParams, run, emit) -> lis
 
     result = await asyncio.to_thread(scrub, words, params)
     run["scrubbed"] = result.kept
+    # Typed record of what the scrubber took out (E-006), with the stage that wrote it so a
+    # re-run replaces rather than duplicates.
+    cuts.set_stage_records(run, "scrubber", cuts.scrub_stage_records(result))
+    run["tightness"] = params.tightness  # read by the audio-cue gate and the cut snapper
     # Persist the scrubber counts so auto-detect Tier 1 (structure scorer)
     # can read filler / restart / dead-air rates without re-running the
     # scrubber. Also used by future telemetry on scrub aggressiveness.
@@ -684,6 +877,33 @@ async def _shot_tag_attach(
     return annotated_scrubbed
 
 
+async def _take_evidence_stage(words: list[dict], run: dict) -> None:
+    """Fluency evidence per take group (L8-E-014), from the RAW transcript.
+
+    On scrubbed words every take reads clean (fillers and false starts are already gone), so
+    this runs on ``words`` before scrub's output replaces them. Stored as ``run["take_evidence"]``
+    (``[]`` when there are no near-duplicate takes); the build-plan route passes it to the
+    Director as ``user_settings["take_evidence"]``. Evidence informs, it never picks, and a
+    failure here costs nothing but the evidence.
+    """
+    from ..analysis.take_dedup import detect_take_groups
+    from ..analysis.take_ranking import take_evidence_for_groups
+
+    def compute() -> list[dict]:
+        groups = detect_take_groups(words)
+        return take_evidence_for_groups(words, groups) if groups else []
+
+    try:
+        run["take_evidence"] = await asyncio.to_thread(compute)
+    except Exception as exc:
+        log.warning("take evidence failed: %s", exc)
+        cuts.add_unverified(
+            run,
+            [cuts.Unverified(what="take fluency evidence", why=f"could not be computed: {exc}")],
+        )
+    state.save(run)
+
+
 async def _audio_cues_stage(
     tl, scrubbed_words: list[dict], run, emit, *, audio_track: int | None = None
 ) -> list[dict]:
@@ -703,8 +923,8 @@ async def _audio_cues_stage(
     returns the unmodified scrubbed words so the pipeline continues.
     """
     from ..analysis.audio_cues import (
+        analyze_audio_cues,
         attach_cues_to_transcript,
-        compute_audio_cues,
         summarise_cues,
     )
 
@@ -735,7 +955,13 @@ async def _audio_cues_stage(
             return scrubbed_words
 
     try:
-        cues = await asyncio.to_thread(compute_audio_cues, wav_path, scrubbed_words)
+        cue_result = await asyncio.to_thread(
+            analyze_audio_cues,
+            wav_path,
+            scrubbed_words,
+            tightness=run.get("tightness"),
+            gate="auto",
+        )
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -752,7 +978,14 @@ async def _audio_cues_stage(
     # mirroring how shot_tag stores shot_tags alongside the annotated
     # transcript. Keeps the full signal accessible without scanning
     # every transcript word.
+    cues = cue_result.cues
     run["audio_cues"] = list(cues)
+    # The evidence the cues came from (E-010): the cut snapper and the report read it. An
+    # unusable gate leaves ``is_silence_tail`` off every cue and says why under ``unverified``.
+    run["audio_gate"] = cue_result.gate.to_dict() if cue_result.gate else None
+    run["silences"] = [[round(a, 3), round(b, 3)] for a, b in cue_result.silences]
+    run["envelope"] = [[round(t, 2), round(db, 1)] for t, db in cue_result.envelope]
+    cuts.add_unverified(run, [cuts.Unverified(**u) for u in cue_result.unverified])
 
     # Attach to BOTH transcript + scrubbed so downstream consumers see
     # them regardless of which word list they read. Attach is a pure
@@ -802,12 +1035,30 @@ async def run_analyze(
     layer_audio_enabled: bool = False,
     video_track: int | None = None,
     audio_track: int | None = None,
+    audio_tracks: list[int] | None = None,
+    mix_tracks: bool = False,
+    stt_model: str | None = None,
+    stt_language: str | None = None,
 ) -> None:
     """Top-level analyze orchestrator.
 
     Loads state by run_id, runs stages in sequence, emits events. Exceptions
     are caught and converted to a final ``error`` event so the SSE stream
     always terminates cleanly.
+
+    Resolve sections (the only places a Resolve handle is touched; transcription,
+    Director, shot-frame extraction, audio cues and boundary validation hold none):
+    ``_boilerplate()`` + ``_find_timeline_by_name`` + ``_record_source_identity`` (the
+    timeline's id and fingerprint) + ``_record_estimate`` (its item counts) + ``pick_video_track`` / ``pick_audio_tracks``; ``_read_vfr_sources``; the item listing inside
+    ``extract_timeline_audio`` (``read_audio_sources``); and
+    ``shot_tagger.build_video_item_specs``; with ``audio_tracks`` the track and item reads at
+    the start of ``stt.multitrack.transcribe_timeline_tracks`` (``read_audio_tracks``,
+    ``build_clip_audio_specs``, ``_track_name``).
+
+    ``audio_tracks`` (two or more 1-based audio tracks, L8-E-038): each is transcribed on its
+    own and the words are merged by timeline time with a ``track`` label and the track's speaker
+    id (``mix_tracks`` mixes them down and transcribes once). One entry is the same as
+    ``audio_track``. ``stt_model`` / ``stt_language`` override the provider's defaults.
     """
     run = state.load(run_id)
     if run is None:
@@ -838,6 +1089,7 @@ async def run_analyze(
             state.save(run)
             return
 
+        _record_source_identity(run, tl)
         state.raise_if_cancelled(run_id)
 
         # Auto-pick source tracks from the timeline, or honour explicit
@@ -866,8 +1118,12 @@ async def run_analyze(
             await state.emit(run, stage="done", status="failed", message="halted")
             return
 
+        tracks = list(dict.fromkeys(int(t) for t in audio_tracks or []))
+        multitrack = len(tracks) >= 2
+        if len(tracks) == 1 and not audio_track:
+            audio_track = tracks[0]
         try:
-            picked_audio = audio_track or pick_audio_tracks(tl)[0]
+            picked_audio = tracks[0] if multitrack else audio_track or pick_audio_tracks(tl)[0]
         except NoDialogueTrackError as exc:
             await state.emit(
                 run,
@@ -886,6 +1142,24 @@ async def run_analyze(
 
         run["video_track"] = int(picked_video)
         run["audio_track"] = int(picked_audio)
+        if multitrack:
+            run["audio_tracks"] = tracks
+        _record_estimate(
+            run,
+            tl,
+            {
+                "layer_c_enabled": layer_c_enabled,
+                "layer_audio_enabled": layer_audio_enabled,
+                "stt_provider": stt_provider,
+                "stt_model": stt_model,
+                "per_clip_stt": per_clip_stt,
+            },
+        )
+        if multitrack and isinstance(run.get("estimate"), dict):
+            run["estimate"].setdefault("assumptions", []).append(
+                f"stt: priced for one audio track; {len(tracks)} tracks are transcribed, "
+                f"so about {len(tracks)}x that audio is billed"
+            )
         state.save(run)
         log.info(
             "run_analyze: using V%d + A%d for run %s",
@@ -925,7 +1199,31 @@ async def run_analyze(
                 shot_tag_task.cancel()
             await state.emit(run, stage="done", status="failed", message=msg)
 
-        if per_clip_stt:
+        if multitrack:
+            # L8-E-038: one transcript from several dialogue tracks. The speaker is the track
+            # (the mic), so the speaker-count reconciliation does not apply.
+            words = await _transcribe_multitrack(
+                tl,
+                run,
+                state.emit,
+                tracks,
+                per_clip=per_clip_stt,
+                mix=mix_tracks,
+                stt_provider=stt_provider,
+                stt_model=stt_model,
+                stt_language=stt_language,
+            )
+            if words is None:
+                await _abort_chain("multitrack_stt_failed", "halted on multi-track STT")
+                return
+            if expected_speakers:
+                run["speaker_reconciliation"] = {
+                    "expected_speakers": expected_speakers,
+                    "strategy": "by_track",
+                    "reasoning": "multi-track transcript: each track is one speaker (S1, S2, ...)",
+                }
+                state.save(run)
+        elif per_clip_stt:
             # v2-6: skip the global concat, run STT per timeline item, and
             # attach clip_index + clip_metadata to every word.
             words = await _transcribe_per_clip(
@@ -934,6 +1232,8 @@ async def run_analyze(
                 state.emit,
                 stt_provider=stt_provider,
                 audio_track=picked_audio,
+                stt_model=stt_model,
+                stt_language=stt_language,
             )
             if words is None:
                 await _abort_chain("per_clip_stt_failed", "halted on per-clip STT")
@@ -964,6 +1264,8 @@ async def run_analyze(
                 run,
                 state.emit,
                 stt_provider=stt_provider,
+                stt_model=stt_model,
+                stt_language=stt_language,
             )
             if words is None:
                 await _abort_chain("stt_failed", "halted on STT")
@@ -982,6 +1284,7 @@ async def run_analyze(
         state.raise_if_cancelled(run_id)
 
         scrubbed = await _scrub_stage(words, scrub_params or ScrubParams(), run, state.emit)
+        await _take_evidence_stage(words, run)
 
         # Phase A — join the parallel shot_tag work. ``_shot_tag_collect``
         # already emitted started/progress/failed events; we only need to
@@ -999,7 +1302,21 @@ async def run_analyze(
                 tagged_all, stats = collected
                 scrubbed = await _shot_tag_attach(tagged_all, stats, scrubbed, run, state.emit)
 
-        if layer_audio_enabled:
+        if layer_audio_enabled and multitrack:
+            # The silence gate and the cue envelope are measured on one track's audio; words
+            # spoken on another track would read as silence. Say so instead of guessing.
+            cuts.add_unverified(
+                run,
+                [
+                    cuts.Unverified(
+                        what="audio cues",
+                        why="not computed for a multi-track transcript (the gate is measured "
+                        "on one track)",
+                    )
+                ],
+            )
+            state.save(run)
+        elif layer_audio_enabled:
             state.raise_if_cancelled(run_id)
             await _audio_cues_stage(tl, scrubbed, run, state.emit, audio_track=picked_audio)
 

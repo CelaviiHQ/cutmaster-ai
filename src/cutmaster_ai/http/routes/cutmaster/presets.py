@@ -12,7 +12,7 @@ from ....cutmaster.core import state
 from ....cutmaster.data.presets import PRESETS, all_presets, get_preset
 from ....cutmaster.media.formats import all_formats
 from ._helpers import _require_scrubbed
-from ._models import AnalyzeThemesRequest, DetectPresetRequest
+from ._models import AnalyzeThemesRequest, DetectPresetRequest, RunId
 
 router = APIRouter()
 
@@ -31,27 +31,30 @@ async def list_formats() -> dict:
 
 @router.get("/stt-providers")
 async def list_stt_providers() -> dict:
-    """Report which STT backends are configured + which is the current default.
+    """Report which STT backends exist, which are usable and which is the default.
 
-    Drives the Preset screen's provider picker: if both Gemini and
-    Deepgram have keys present, the user sees a selector; otherwise we
-    hide the choice and just use whichever is available.
+    The list comes from the provider registry (``stt.provider_info``), so a provider added
+    there appears here with no change to this route. ``default`` and ``providers[].key`` /
+    ``label`` / ``configured`` are the shape CutMaster Studio reads; ``available`` (same as
+    ``configured``), ``reason`` (why not, empty when usable), ``install_hint`` and ``offline``
+    are additions. An unavailable provider is listed, never hidden, so the picker can grey it
+    out with its install guidance (detect, never install).
     """
-    from ....cutmaster.stt import DEFAULT_PROVIDER, available_providers
+    from ....cutmaster.stt import DEFAULT_PROVIDER, provider_info
 
-    status = available_providers()
     return {
         "default": DEFAULT_PROVIDER,
         "providers": [
             {
                 "key": name,
-                "label": {
-                    "gemini": "Gemini Flash-Lite (≤ 8 min audio validated)",
-                    "deepgram": "Deepgram Nova-3 (long-form, diarized)",
-                }.get(name, name),
-                "configured": configured,
+                "label": info.get("label") or name,
+                "configured": bool(info.get("available")),
+                "available": bool(info.get("available")),
+                "reason": info.get("reason") or "",
+                "install_hint": info.get("install_hint") or "",
+                "offline": bool(info.get("offline")),
             }
-            for name, configured in status.items()
+            for name, info in provider_info().items()
         ],
     }
 
@@ -89,7 +92,7 @@ async def analyze_themes(body: AnalyzeThemesRequest) -> dict:
 
 
 @router.get("/themes-cache/{run_id}")
-async def themes_cache(run_id: str) -> dict:
+async def themes_cache(run_id: RunId) -> dict:
     """Return the last-cached StoryAnalysis for this run, or 404 if none.
 
     Used by the Review screen's Regenerate panel to render hook candidates

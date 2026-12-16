@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { formatRelativeTime } from "../persist";
-import type { RunSummary } from "../types";
+import type { RunSummary, UsageTotals } from "../types";
+import { usageLine } from "../usageFormat";
 
 interface Props {
     /** Called with the run_id the user picked — parent hydrates from /state. */
@@ -24,6 +25,8 @@ export default function RunsDrawer({ onReopen }: Props) {
     const [loading, setLoading] = useState(false);
     const [err, setErr] = useState<string | null>(null);
     const [busyId, setBusyId] = useState<string | null>(null);
+    // What each run's model and speech-to-text calls used (L9-E-010); empty when unavailable.
+    const [usage, setUsage] = useState<Record<string, UsageTotals>>({});
 
     const refresh = async () => {
         setLoading(true);
@@ -33,6 +36,9 @@ export default function RunsDrawer({ onReopen }: Props) {
             setRuns(r.runs);
             setTotal(r.total);
             setTruncated(r.truncated);
+            api.usageByRun()
+                .then((u) => setUsage(u.runs))
+                .catch(() => setUsage({}));
         } catch (e) {
             setErr(String(e));
         } finally {
@@ -133,6 +139,7 @@ export default function RunsDrawer({ onReopen }: Props) {
                                             <code>{r.preset}</code> · {r.status} · {age}
                                             {r.has_plan && " · plan"}
                                             {cuts > 0 && ` · ${cuts} cut${cuts === 1 ? "" : "s"}`}
+                                            {usage[r.run_id] && ` · ${usageLine(usage[r.run_id])}`}
                                         </div>
                                     </div>
                                     <div

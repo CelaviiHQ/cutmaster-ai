@@ -1,8 +1,15 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { api, ApiError, errorText, HttpError } from "../api";
 import type { ExecuteResult } from "../api";
 import MascotLoading from "./MascotLoading";
 import CutHealthCard from "../components/CutHealthCard";
+import CutRecordsCard from "../components/CutRecordsCard";
+import ExecuteAccountingCard from "../components/ExecuteAccountingCard";
+import PlanReportBar from "../components/PlanReportBar";
+import StaleSourceCard from "../components/StaleSourceCard";
+import TakeEvidenceCard from "../components/TakeEvidenceCard";
+import { ACCOUNTING_HEADLINE, accountingFlag, accountingKind } from "../accounting";
+import { hasTakeEvidence } from "../planEvidence";
 import { formatRelativeTime } from "../persist";
 import { useBuildProgress } from "../useBuildProgress";
 import type {
@@ -123,6 +130,8 @@ interface Props {
     // (resume-direct-to-Review skips Configure's detect step). Optional so
     // the screen still works in isolation.
     onPresetChange?: (p: PresetKey) => void;
+    // Opens another run at the step it left off (the stale-source card's "Re-analyze").
+    onReopenRun?: (runId: string) => void | Promise<void>;
 }
 
 export default function ReviewScreen({
@@ -138,6 +147,7 @@ export default function ReviewScreen({
     onBuildSuccess,
     onCutNameChange,
     onPresetChange,
+    onReopenRun,
 }: Props) {
     const [analysis, setAnalysis] = useState<StoryAnalysis | null>(null);
     const [regenerating, setRegenerating] = useState(false);
@@ -189,8 +199,16 @@ export default function ReviewScreen({
     // mount from the run's scrubbed transcript; one row at a time can be
     // expanded to surface the words that fall inside its [start_s, end_s].
     const [transcript, setTranscript] = useState<
-        Array<{ word: string; start_time: number; end_time: number }>
+        Array<{
+            word: string;
+            start_time: number;
+            end_time: number;
+            clip_index?: number | null;
+        }>
     >([]);
+    // L9-E-002: the source timeline changed since analysis (409 SOURCE_TIMELINE_CHANGED).
+    const [staleMessage, setStaleMessage] = useState<string | null>(null);
+    const [staleBusy, setStaleBusy] = useState(false);
     const [expandedSegment, setExpandedSegment] = useState<number | null>(null);
     // Director-prompt viewer. Loaded lazily on first open via
     // GET /cutmaster/debug/prompt/{run_id}.
@@ -217,13 +235,14 @@ export default function ReviewScreen({
         setRecritiqueBusy(true);
         setRecritiqueErr(null);
         try {
-            const res = await fetch(`/cutmaster/critique/${runId}`, {
-                method: "POST",
-            });
-            if (!res.ok) {
-                const body = await res.text();
-                setRecritiqueErr(`${res.status} — ${body || "no detail"}`);
-                return;
+            try {
+                await api.critique(runId);
+            } catch (e) {
+                if (e instanceof HttpError) {
+                    setRecritiqueErr(`${e.status} — ${e.body || "no detail"}`);
+                    return;
+                }
+                throw e;
             }
             // Refresh the persisted plan so the card re-renders with the
             // new envelope.
@@ -246,25 +265,14 @@ export default function ReviewScreen({
         setPromptLoading(true);
         setPromptErr(null);
         setPromptText(null);
-        const passQuery =
-            pass === undefined
-                ? null
-                : typeof pass === "number"
-                  ? String(pass)
-                  : pass;
-        const url = passQuery
-            ? `/cutmaster/debug/prompt/${runId}?pass=${passQuery}`
-            : `/cutmaster/debug/prompt/${runId}`;
         try {
-            const res = await fetch(url);
-            if (!res.ok) {
-                const body = await res.text();
-                setPromptErr(`${res.status} — ${body || "no prompt cached"}`);
-                return;
-            }
-            setPromptText(await res.text());
+            setPromptText(await api.debugPrompt(runId, pass));
         } catch (e) {
-            setPromptErr(String(e));
+            if (e instanceof HttpError) {
+                setPromptErr(`${e.status} — ${e.body || "no prompt cached"}`);
+            } else {
+                setPromptErr(String(e));
+            }
         } finally {
             setPromptLoading(false);
         }
@@ -286,6 +294,7 @@ export default function ReviewScreen({
                     word: w.word,
                     start_time: w.start_time,
                     end_time: w.end_time,
+                    clip_index: (w as { clip_index?: number | null }).clip_index ?? null,
                 })),
             );
         } catch {
@@ -456,6 +465,36 @@ export default function ReviewScreen({
         }
     };
 
+    /** Pull the stored plan again (another tab rebuilt it) so the confirm button matches it. */
+    const reloadPlan = async () => {
+        const fresh = await api.getState(runId);
+        if (fresh.plan) setPlan(fresh.plan as BuildPlanResult);
+    };
+
+    /**
+     * Turn a refused execute into the right screen state. Returns true when it was one of the
+     * two structured refusals (the caller shows nothing more); false for any other error.
+     */
+    const handleExecuteRefusal = async (e: unknown): Promise<boolean> => {
+        if (e instanceof ApiError && e.code === "SOURCE_TIMELINE_CHANGED") {
+            setStaleMessage(e.friendly);
+            return true;
+        }
+        if (e instanceof ApiError && e.code === "PLAN_CHANGED") {
+            try {
+                await reloadPlan();
+                setBuildErr(
+                    "The plan was rebuilt since you reviewed it (another tab or client). " +
+                        "The new plan is loaded; review it and build again.",
+                );
+            } catch (reloadErr) {
+                setBuildErr(errorText(reloadErr));
+            }
+            return true;
+        }
+        return false;
+    };
+
     if (loading) {
         return (
             <MascotLoading
@@ -525,8 +564,53 @@ export default function ReviewScreen({
               )
         : appliedExcludes;
 
+    const latestAccounting =
+        buildResult?.accounting ??
+        [...executeHistory].reverse().find((h) => !h.aborted && h.accounting)?.accounting ??
+        null;
+
+    /** One build of this run: the Build button, and "Build anyway" after a stale-source refusal. */
+    const buildSingle = async (acknowledgeStale = false) => {
+        setBuilding(true);
+        setBuildErr(null);
+        try {
+            const res = await api.execute(
+                runId,
+                clipHunter ? selectedCandidate : undefined,
+                cutName,
+                replaceExisting,
+                { planFingerprint: plan.plan_fingerprint, acknowledgeStale },
+            );
+            setStaleMessage(null);
+            setBuildResult(res);
+            refreshTimelineNames();
+            refreshHistory();
+            onBuildSuccess?.();
+        } catch (e) {
+            if (!(await handleExecuteRefusal(e))) setBuildErr(errorText(e));
+        } finally {
+            setBuilding(false);
+        }
+    };
+
+    /** "Re-analyze": a fresh run that keeps this run's transcript, then open it. */
+    const reanalyze = async () => {
+        setStaleBusy(true);
+        try {
+            const cloned = await api.cloneRun(runId);
+            if (onReopenRun) await onReopenRun(cloned.run_id);
+            else onBack();
+        } catch (e) {
+            setBuildErr(errorText(e));
+        } finally {
+            setStaleBusy(false);
+        }
+    };
+
     return (
         <div>
+            <PlanReportBar runId={runId} plan={plan} accounting={latestAccounting} />
+
             {/* "Plan details" — kept for clipHunter / timeline_state /
                 tightener / exclusions metadata that doesn't belong on the
                 primary cut card. Renders only when there's something to show. */}
@@ -711,6 +795,93 @@ export default function ReviewScreen({
                     )}
                 </div>
             )}
+
+            {/* Resolved-axes chip — surfaces what the system ACTUALLY ran
+                vs. what the user picked. Catches "I picked Assembled but
+                the system used raw_dump" silent-override issues. */}
+            {plan.resolved_axes && (() => {
+                const ra = plan.resolved_axes!;
+                const tlMode = plan.user_settings?.timeline_mode ?? "raw_dump";
+                const userPickedIntent = plan.user_settings?.cut_intent;
+                const ciSrc = ra.cut_intent_source ?? "auto";
+                const overridden =
+                    ciSrc === "forced" ||
+                    (userPickedIntent != null && userPickedIntent !== ra.cut_intent);
+                const chipStyle = (active: boolean): React.CSSProperties => ({
+                    display: "inline-block",
+                    padding: "2px 8px",
+                    borderRadius: 6,
+                    background: active ? "var(--surface-3)" : "var(--surface-2)",
+                    border: `1px solid ${active ? "var(--accent-2)" : "var(--border-1)"}`,
+                    fontSize: "var(--fs-2)",
+                    marginRight: 6,
+                });
+                return (
+                    <details className="card" style={{ padding: "var(--s-3) var(--s-4)" }}>
+                        <summary style={{ cursor: "pointer", userSelect: "none" }}>
+                            <span style={{ marginRight: 8 }}>
+                                <strong>Resolved as</strong>
+                            </span>
+                            <span style={chipStyle(false)}>
+                                content: <strong>{ra.content_type}</strong>
+                            </span>
+                            <span style={chipStyle(overridden)}>
+                                cut: <strong>{ra.cut_intent}</strong>
+                                {ciSrc !== "user" && (
+                                    <span className="muted"> · {ciSrc}</span>
+                                )}
+                            </span>
+                            <span style={chipStyle(false)}>
+                                timeline: <strong>{tlMode}</strong>
+                            </span>
+                            <span style={chipStyle(false)}>
+                                builder: <code>{ra.prompt_builder}</code>
+                            </span>
+                            {overridden && (
+                                <span
+                                    style={{
+                                        marginLeft: 8,
+                                        color: "var(--warn-fg, #f5a623)",
+                                        fontSize: "var(--fs-2)",
+                                    }}
+                                >
+                                    ⚠ system overrode your pick
+                                </span>
+                            )}
+                        </summary>
+                        <div style={{ marginTop: "var(--s-3)" }}>
+                            <p className="muted" style={{ fontSize: "var(--fs-2)" }}>
+                                Why these axes:
+                            </p>
+                            <ul
+                                style={{
+                                    fontSize: "var(--fs-2)",
+                                    marginTop: "var(--s-2)",
+                                    paddingLeft: 18,
+                                }}
+                            >
+                                {ra.rationale.map((line, i) => (
+                                    <li key={i}>{line}</li>
+                                ))}
+                            </ul>
+                            {overridden && userPickedIntent && (
+                                <p
+                                    style={{
+                                        marginTop: "var(--s-2)",
+                                        fontSize: "var(--fs-2)",
+                                    }}
+                                >
+                                    You picked <code>{userPickedIntent}</code>; the
+                                    resolver chose <code>{ra.cut_intent}</code>{" "}
+                                    because <code>cut_intent_source = {ciSrc}</code>.
+                                    Adjust Configure → Override cut intent if this
+                                    isn't what you wanted.
+                                </p>
+                            )}
+                        </div>
+                    </details>
+                );
+            })()}
 
             {(() => {
                 const segs = clipHunter
@@ -1105,6 +1276,97 @@ export default function ReviewScreen({
                     />
                 );
             })()}
+
+            {/* What the cut removes, how sure each call is, and what was not checked
+                (L9-E-005). Every field is optional: an older run shows nothing here. */}
+            <CutRecordsCard
+                records={plan.cut_records ?? []}
+                unverified={plan.unverified ?? []}
+                skipped={plan.skipped ?? []}
+            />
+
+            {/* "Why this take" (L9-E-006): fluency evidence per take of a duplicate group. */}
+            {hasTakeEvidence(plan.take_evidence) && (
+                <TakeEvidenceCard
+                    groups={plan.take_evidence!}
+                    segments={
+                        clipHunter
+                            ? (clipHunter.candidates[selectedCandidate]?.resolved_segments ?? [])
+                            : plan.director.selected_clips
+                    }
+                    words={transcript}
+                />
+            )}
+
+            {/* Cut script — the full cut as continuous prose so the editor
+                can read what it actually SAYS without expanding 10 segment
+                cards one at a time. */}
+                {transcript.length > 0 && (() => {
+                    const segs = clipHunter
+                        ? (clipHunter.candidates[selectedCandidate]
+                              ?.resolved_segments ?? []
+                          ).map((s) => ({ start_s: s.start_s, end_s: s.end_s }))
+                        : plan.director.selected_clips;
+                    const lines = segs
+                        .map((c, i) => {
+                            const words = transcript.filter(
+                                (w) =>
+                                    w.start_time >= c.start_s - 0.001 &&
+                                    w.end_time <= c.end_s + 0.001,
+                            );
+                            const text = words.map((w) => w.word).join(" ").trim();
+                            if (!text) return null;
+                            const isHook = !clipHunter && i === plan.director.hook_index;
+                            return { i, text, isHook };
+                        })
+                        .filter((x): x is { i: number; text: string; isHook: boolean } => x != null);
+                    if (lines.length === 0) return null;
+                    return (
+                        <div className="card">
+                            <h2>Cut script</h2>
+                            <p
+                                className="muted"
+                                style={{ fontSize: "var(--fs-2)", marginBottom: "var(--s-3)" }}
+                            >
+                                The full cut, read as a continuous transcript.
+                                Click a segment below for timing.
+                            </p>
+                            <div
+                                style={{
+                                    fontSize: "var(--fs-3)",
+                                    lineHeight: 1.6,
+                                    color: "var(--text-1)",
+                                }}
+                            >
+                                {lines.map((l, idx) => (
+                                    <span key={l.i}>
+                                        {idx > 0 ? " · " : ""}
+                                        {l.isHook && (
+                                            <span
+                                                className="seg-badge seg-badge--filled"
+                                                style={{
+                                                    marginRight: 6,
+                                                    fontSize: "var(--fs-1)",
+                                                }}
+                                            >
+                                                HOOK
+                                            </span>
+                                        )}
+                                        <a
+                                            href={`#seg-${l.i}`}
+                                            style={{
+                                                color: "inherit",
+                                                textDecoration: "none",
+                                            }}
+                                        >
+                                            {l.text}
+                                        </a>
+                                    </span>
+                                ))}
+                            </div>
+                        </div>
+                    );
+                })()}
 
             <div className="card">
                 <h2>Segments</h2>
@@ -1566,32 +1828,64 @@ export default function ReviewScreen({
                 </div>
             </details>
 
-            {buildResult && (
+            {buildResult && (() => {
+                const accKind = accountingKind(buildResult.accounting);
+                const accBad = accKind !== "none" && accKind !== "verified";
+                return (
                 <div
                     className="card"
-                    style={{ borderColor: "var(--ok)", textAlign: "center" }}
+                    style={{
+                        borderColor: accBad ? "var(--err)" : "var(--ok)",
+                        textAlign: "center",
+                    }}
                 >
                     {/* v3-4.5 preview — celebration mascot plays once on the
-                        post-build success card. */}
-                    <video
-                        className="mascot mascot--celebrate"
-                        src="/mascot/celebration-960.webm"
-                        autoPlay
-                        muted
-                        playsInline
-                        aria-hidden="true"
-                    />
-                    <h2>✓ Timeline created</h2>
+                        post-build success card. Not when the readback found the
+                        placement is not as planned: that is not a celebration. */}
+                    {!accBad && (
+                        <video
+                            className="mascot mascot--celebrate"
+                            src="/mascot/celebration-960.webm"
+                            autoPlay
+                            muted
+                            playsInline
+                            aria-hidden="true"
+                        />
+                    )}
+                    <h2>
+                        {accBad
+                            ? `Timeline created: ${ACCOUNTING_HEADLINE[accKind as keyof typeof ACCOUNTING_HEADLINE].toLowerCase()}`
+                            : "✓ Timeline created"}
+                    </h2>
                     <p>
                         New timeline:&nbsp;<code>{buildResult.new_timeline_name}</code>
                     </p>
+                    {buildResult.accounting ? (
+                        <div style={{ textAlign: "left" }}>
+                            <ExecuteAccountingCard
+                                runId={runId}
+                                accounting={buildResult.accounting}
+                                appended={buildResult.appended}
+                                sourceUnchanged={
+                                    buildResult.source_unchanged ??
+                                    buildResult.accounting.source_unchanged
+                                }
+                            />
+                        </div>
+                    ) : (
+                        <p className="muted">
+                            {buildResult.appended} segment(s) appended
+                        </p>
+                    )}
                     <p className="muted">
-                        {buildResult.appended} segment(s) appended
                         {buildResult.markers_added > 0 && (
-                            <> · {buildResult.markers_added} marker(s) placed</>
+                            <>{buildResult.markers_added} marker(s) placed</>
                         )}
                         {buildResult.markers_skipped.length > 0 && (
-                            <> · {buildResult.markers_skipped.length} skipped (cut out)</>
+                            <>
+                                {buildResult.markers_added > 0 ? " · " : ""}
+                                {buildResult.markers_skipped.length} skipped (cut out)
+                            </>
                         )}
                     </p>
                     {buildResult.format && (
@@ -1909,6 +2203,18 @@ export default function ReviewScreen({
                         <button onClick={onReset}>Start a new run →</button>
                     </div>
                 </div>
+                );
+            })()}
+
+            {staleMessage !== null && (
+                <StaleSourceCard
+                    message={staleMessage}
+                    busy={staleBusy || building}
+                    onReanalyze={reanalyze}
+                    onNewRun={onReset}
+                    onBuildAnyway={() => buildSingle(true)}
+                    onDismiss={() => setStaleMessage(null)}
+                />
             )}
 
             {buildErr && <div className="error-box">{buildErr}</div>}
@@ -1924,6 +2230,11 @@ export default function ReviewScreen({
                                 {r.captions?.enabled && r.captions.lines
                                     ? ` · ${r.captions.lines} captions`
                                     : ""}
+                                {accountingFlag(r.accounting) && (
+                                    <strong style={{ color: "var(--err)" }}>
+                                        {" "}· {accountingFlag(r.accounting)}
+                                    </strong>
+                                )}
                             </span>
                         </p>
                     ))}
@@ -1995,6 +2306,12 @@ export default function ReviewScreen({
                                                         {" · "}
                                                         snapshot on disk
                                                     </>
+                                                )}
+                                                {accountingFlag(h.accounting) && (
+                                                    <strong style={{ color: "var(--err)" }}>
+                                                        {" · "}
+                                                        {accountingFlag(h.accounting)}
+                                                    </strong>
                                                 )}
                                             </div>
                                         </div>
@@ -2077,13 +2394,14 @@ export default function ReviewScreen({
                                                 i,
                                                 cutName,
                                                 replaceExisting,
+                                                { planFingerprint: plan.plan_fingerprint },
                                             );
                                             results.push(res);
                                         }
                                         setBuildAllResults(results);
                                         if (results.length > 0) onBuildSuccess?.();
                                     } catch (e) {
-                                        setBuildErr(String(e));
+                                        if (!(await handleExecuteRefusal(e))) setBuildErr(errorText(e));
                                         if (results.length > 0) {
                                             setBuildAllResults(results);
                                             onBuildSuccess?.();
@@ -2106,26 +2424,7 @@ export default function ReviewScreen({
                             <button
                                 disabled={building}
                                 data-hotkey="primary"
-                                onClick={async () => {
-                                    setBuilding(true);
-                                    setBuildErr(null);
-                                    try {
-                                        const res = await api.execute(
-                                            runId,
-                                            clipHunter ? selectedCandidate : undefined,
-                                            cutName,
-                                            replaceExisting,
-                                        );
-                                        setBuildResult(res);
-                                        refreshTimelineNames();
-                                        refreshHistory();
-                                        onBuildSuccess?.();
-                                    } catch (e) {
-                                        setBuildErr(String(e));
-                                    } finally {
-                                        setBuilding(false);
-                                    }
-                                }}
+                                onClick={() => buildSingle(false)}
                             >
                                 {buildLabel}
                             </button>

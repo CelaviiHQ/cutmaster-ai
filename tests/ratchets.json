@@ -1,0 +1,21 @@
+{
+  "bare_hasattr_on_resolve": {},
+  "deprecated_conventions": {
+    "http/routes/cutmaster/info.py": 1,
+    "tools/media_storage.py": 1
+  },
+  "discarded_returns": {
+    "readback.py": 1
+  },
+  "error_literal_returns": {},
+  "ffmpeg_without_nostdin": {},
+  "jobstatus_string_compares": {},
+  "keyword_args_on_resolve_calls": {},
+  "stdout_prints": {
+    "__init__.py": 2,
+    "http/app.py": 1
+  },
+  "subprocess_without_stdin": {
+    "utils/proc.py": 2
+  }
+}

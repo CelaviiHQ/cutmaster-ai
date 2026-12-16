@@ -13,7 +13,9 @@ verdicts surface as warnings on the plan so the editor sees them in
 Review.
 
 Cache: boundary frames land under
-``~/.cutmaster/cutmaster/boundary-frames/v1/<sha1(source_path)>/<ts_ms>.jpg``.
+``~/.cutmaster/cutmaster/boundary-frames/v2/<sha1(source_path)>/<ts_ms>.jpg``, with a
+``meta.json`` beside them holding the source file's size and mtime (:mod:`core.cache_sig`):
+when the source was re-rendered to the same path the old frames are dropped.
 Different retries often propose the same boundary (the Director may
 only shift one cut), so the cache hit rate is lower than Layer C's tag
 cache but still meaningful.
@@ -24,6 +26,7 @@ so cost telemetry + retry logic stay centralised.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,12 +34,13 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from ..core import cache_sig
 from ._sanitize import sanitize_prose
 
 log = logging.getLogger("cutmaster-ai.cutmaster.boundary_validator")
 
 
-CACHE_ROOT = Path.home() / ".cutmaster" / "cutmaster" / "boundary-frames" / "v1"
+CACHE_ROOT = Path.home() / ".cutmaster" / "cutmaster" / "boundary-frames" / "v2"
 
 
 # ---------------------------------------------------------------------------
@@ -328,9 +332,37 @@ list MUST appear in the response. Do not add extra keys or commentary."""
 
 
 def _cache_dir_for(source_path: str) -> Path:
+    """The frame cache directory for ``source_path``, emptied first if the file has changed.
+
+    The frames are pixels of the source at a timestamp, so only the source file decides whether
+    they are current (not the model or the prompt): a size or mtime that differs from the
+    ``meta.json`` written with them is ``source_modified`` and the cached JPEGs are removed.
+    """
     from ..media.ffmpeg_frames import source_key
 
-    return CACHE_ROOT / source_key(source_path)
+    cache_dir = CACHE_ROOT / source_key(source_path)
+    current = cache_sig.build_meta("boundary_frames", **cache_sig.source_parts(source_path))
+    meta_path = cache_dir / "meta.json"
+    try:
+        stored = json.loads(meta_path.read_text()) if meta_path.exists() else None
+    except (OSError, ValueError):
+        stored = None
+    if stored is not None and cache_sig.check(
+        stored, current, f"boundary frames {Path(source_path).name}"
+    ):
+        for jpg in cache_dir.glob("*.jpg"):
+            try:
+                jpg.unlink()
+            except OSError:
+                pass
+        stored = None
+    if stored is None:
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            meta_path.write_text(json.dumps(current))
+        except OSError as exc:
+            log.debug("boundary frame meta write skipped: %s", exc)
+    return cache_dir
 
 
 def validate_boundaries(samples: list[BoundarySample]) -> list[BoundaryVerdict]:

@@ -7,10 +7,10 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+from _panel_client import make_client  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from cutmaster_ai.cutmaster.core import state  # noqa: E402
-from cutmaster_ai.http.app import create_app  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +28,7 @@ def isolated_state(tmp_path, monkeypatch):
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(create_app())
+    return make_client()
 
 
 def _make_run(
@@ -151,7 +151,7 @@ def test_delete_run_removes_json_and_audio(client: TestClient):
 
 
 def test_delete_run_returns_404_for_unknown_id(client: TestClient):
-    r = client.post("/cutmaster/delete-run", json={"run_id": "nonexistent"})
+    r = client.post("/cutmaster/delete-run", json={"run_id": "000000000000"})
     assert r.status_code == 404
 
 
@@ -209,7 +209,7 @@ def test_clone_run_sets_status_pending_when_no_scrubbed(client: TestClient):
 
 
 def test_clone_run_returns_404_for_unknown_id(client: TestClient):
-    r = client.post("/cutmaster/clone-run", json={"run_id": "nonexistent"})
+    r = client.post("/cutmaster/clone-run", json={"run_id": "000000000000"})
     assert r.status_code == 404
 
 
@@ -232,3 +232,48 @@ def test_clone_run_preserves_top_level_user_settings(client: TestClient):
     cloned = state.load(r.json()["run_id"])
     assert cloned["user_settings"] == src_reloaded["user_settings"]
     assert "plan" not in cloned
+
+
+def test_clone_run_keeps_the_source_identity_so_a_stale_clone_is_still_flagged(
+    client: TestClient, monkeypatch
+):
+    """The clone's transcript is the analysed timeline's words, so it carries the id and the
+    fingerprint recorded at analyze (L8-E-005): re-cut the source and the clone is stale too."""
+    from unittest.mock import MagicMock
+
+    from cutmaster_ai.cutmaster.core import execute as execute_mod
+    from cutmaster_ai.cutmaster.core import pipeline as pipeline_mod
+
+    src = _make_run("T1")
+    stored = state.load(src["run_id"])
+    stored.update(source_timeline_id="tl-uid-1", source_fingerprint="abc123")
+    state.save(stored)
+
+    r = client.post("/cutmaster/clone-run", json={"run_id": src["run_id"]})
+    assert r.status_code == 200, r.text
+    cloned = state.load(r.json()["run_id"])
+    assert cloned["source_timeline_id"] == "tl-uid-1"
+    assert cloned["source_fingerprint"] == "abc123"
+
+    # /build-plan's source check now runs for the clone and reports the change.
+    import cutmaster_ai.resolve as resolve_mod
+
+    monkeypatch.setattr(
+        resolve_mod, "_boilerplate", lambda: (MagicMock(), MagicMock(), MagicMock())
+    )
+    monkeypatch.setattr(pipeline_mod, "_find_timeline", lambda _p, _id, _name: MagicMock())
+    monkeypatch.setattr(
+        execute_mod, "check_source_fingerprint", lambda *_a, **_k: "source timeline changed"
+    )
+    from cutmaster_ai.http.routes.cutmaster._gate import open_source_timeline
+
+    probe = state.load(cloned["run_id"])
+    open_source_timeline(probe)
+    assert probe["_source_check"] == {"unchanged": False, "warning": "source timeline changed"}
+
+
+def test_clone_run_without_a_recorded_identity_stays_unchecked(client: TestClient):
+    src = _make_run("T1")  # analysed before fingerprints existed
+    r = client.post("/cutmaster/clone-run", json={"run_id": src["run_id"]})
+    cloned = state.load(r.json()["run_id"])
+    assert "source_fingerprint" not in cloned and "source_timeline_id" not in cloned

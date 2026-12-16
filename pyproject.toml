@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "cutmaster-ai"
 version = "0.6.0"
-description = "Maximum-control MCP server for DaVinci Resolve Studio — 241 tools, AI-enhanced workflows, skills, and agents."
+description = "Maximum-control MCP server for DaVinci Resolve Studio — AI-enhanced workflows, skills, and agents."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -23,7 +23,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "fastmcp>=3.0.0",
+    "fastmcp>=3.4,<4",
     "pydantic>=2.0",
     "python-dotenv>=1.2.1",
 ]
@@ -42,20 +42,26 @@ panel = [
     "sse-starlette>=2.0",
     "anthropic>=0.40",
 ]
+qc = [
+    "numpy>=1.26",
+]
 all = [
-    "cutmaster-ai[ai,interchange,panel]",
+    "cutmaster-ai[ai,interchange,panel,qc]",
 ]
 dev = [
+    "numpy>=1.26",
     "ruff>=0.9.0",
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
     "pyright>=1.1",
     "pre-commit>=3.0",
+    "pip-audit>=2.7",
 ]
 
 [project.scripts]
 cutmaster-ai = "cutmaster_ai:main"
 cutmaster-ai-panel = "cutmaster_ai.http.app:main"
+cutmaster-ai-transcribe = "cutmaster_ai.cutmaster.stt.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/CelaviiHQ/cutmaster-ai"
@@ -63,6 +69,8 @@ Repository = "https://github.com/CelaviiHQ/cutmaster-ai"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cutmaster_ai"]
+# The built panel (apps/panel `npm run build`) is gitignored; ship it when present.
+artifacts = ["src/cutmaster_ai/http/static/**"]
 
 [tool.ruff]
 target-version = "py311"
@@ -88,4 +96,9 @@ typeCheckingMode = "basic"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # tests import shared helpers as `tests.<module>`
 asyncio_mode = "auto"
+addopts = "-m 'not live'"
+markers = [
+    "live: needs a running Resolve and the scratch project (set CUTMASTER_LIVE=1)",
+]

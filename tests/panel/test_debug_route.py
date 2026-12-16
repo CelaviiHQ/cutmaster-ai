@@ -12,10 +12,10 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+from _panel_client import make_client  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from cutmaster_ai.cutmaster.core import state  # noqa: E402
-from cutmaster_ai.http.app import create_app  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -29,13 +29,13 @@ def isolated_state(tmp_path, monkeypatch):
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(create_app())
+    return make_client()
 
 
 def test_director_prompt_returns_dumped_text(client: TestClient) -> None:
     """When a build has dumped its prompt, the route returns it verbatim."""
     state.RUN_ROOT.mkdir(parents=True, exist_ok=True)
-    run_id = "run-with-prompt"
+    run_id = "a00000000001"
     body = "You are a podcast editor.\n\nSENTENCES: [...]"
     (state.RUN_ROOT / f"{run_id}.director_prompt.txt").write_text(body, encoding="utf-8")
 
@@ -48,17 +48,17 @@ def test_director_prompt_returns_dumped_text(client: TestClient) -> None:
 
 def test_director_prompt_returns_404_when_missing(client: TestClient) -> None:
     """No build run yet → no dump → 404 with a helpful detail string."""
-    response = client.get("/cutmaster/debug/prompt/never-built")
+    response = client.get("/cutmaster/debug/prompt/000000000000")
     assert response.status_code == 404
     detail = response.json()["detail"]
-    assert "never-built" in detail
+    assert "000000000000" in detail
     assert "build" in detail.lower()
 
 
 def test_director_prompt_rework_pass_returns_rework_dump(client: TestClient) -> None:
     """``?pass=rework`` serves the rework-pass dump (Phase 6 of story-critic)."""
     state.RUN_ROOT.mkdir(parents=True, exist_ok=True)
-    run_id = "run-with-rework"
+    run_id = "a00000000002"
     first = "You are a podcast editor.\n\nSENTENCES: [...]"
     rework = first + "\n\nPREVIOUS ATTEMPT — REWORK NEEDED: ..."
     (state.RUN_ROOT / f"{run_id}.director_prompt.txt").write_text(first, encoding="utf-8")
@@ -78,7 +78,7 @@ def test_director_prompt_rework_pass_returns_rework_dump(client: TestClient) -> 
 def test_director_prompt_rework_pass_404_when_no_rework_run(client: TestClient) -> None:
     """When the build didn't trigger rework, ``?pass=rework`` returns 404."""
     state.RUN_ROOT.mkdir(parents=True, exist_ok=True)
-    run_id = "ship-on-first"
+    run_id = "a00000000003"
     (state.RUN_ROOT / f"{run_id}.director_prompt.txt").write_text("first", encoding="utf-8")
 
     r = client.get(f"/cutmaster/debug/prompt/{run_id}?pass=rework")
@@ -86,7 +86,7 @@ def test_director_prompt_rework_pass_404_when_no_rework_run(client: TestClient) 
 
 
 def test_director_prompt_unknown_pass_rejected_with_400(client: TestClient) -> None:
-    r = client.get("/cutmaster/debug/prompt/anything?pass=garbage")
+    r = client.get("/cutmaster/debug/prompt/000000000000?pass=garbage")
     assert r.status_code == 400
     assert "garbage" in r.json()["detail"]
 
@@ -94,7 +94,7 @@ def test_director_prompt_unknown_pass_rejected_with_400(client: TestClient) -> N
 def test_director_prompt_numbered_pass_serves_per_iteration_dump(client: TestClient) -> None:
     """`?pass=N` serves the iterative-loop's per-iteration dump."""
     state.RUN_ROOT.mkdir(parents=True, exist_ok=True)
-    run_id = "iterative"
+    run_id = "a00000000004"
     pass1 = "iteration 1 prompt"
     pass2 = "iteration 2 prompt"
     pass3 = "iteration 3 prompt"
@@ -111,7 +111,7 @@ def test_director_prompt_numbered_pass_serves_per_iteration_dump(client: TestCli
 def test_director_prompt_pass_rework_aliases_pass_1(client: TestClient) -> None:
     """`?pass=rework` resolves to the numbered pass=1 dump for back-compat."""
     state.RUN_ROOT.mkdir(parents=True, exist_ok=True)
-    run_id = "alias"
+    run_id = "a00000000005"
     body = "iteration 1 prompt"
     (state.RUN_ROOT / f"{run_id}.director_prompt.1.txt").write_text(body, encoding="utf-8")
 
@@ -124,7 +124,7 @@ def test_director_prompt_pass_1_falls_back_to_legacy_rework_dump(client: TestCli
     """For runs persisted before the numbered convention, `?pass=1` reads
     the legacy ``.rework.txt`` sidecar."""
     state.RUN_ROOT.mkdir(parents=True, exist_ok=True)
-    run_id = "legacy"
+    run_id = "a00000000006"
     body = "legacy rework dump"
     (state.RUN_ROOT / f"{run_id}.director_prompt.rework.txt").write_text(body, encoding="utf-8")
 
@@ -137,7 +137,7 @@ def test_director_prompt_numbered_pass_404_when_iteration_didnt_fire(
     client: TestClient,
 ) -> None:
     state.RUN_ROOT.mkdir(parents=True, exist_ok=True)
-    run_id = "two-passes"
+    run_id = "a00000000007"
     (state.RUN_ROOT / f"{run_id}.director_prompt.1.txt").write_text("p1", encoding="utf-8")
 
     r = client.get(f"/cutmaster/debug/prompt/{run_id}?pass=3")
@@ -146,6 +146,6 @@ def test_director_prompt_numbered_pass_404_when_iteration_didnt_fire(
 
 
 def test_director_prompt_pass_zero_rejected(client: TestClient) -> None:
-    r = client.get("/cutmaster/debug/prompt/x?pass=0")
+    r = client.get("/cutmaster/debug/prompt/000000000000?pass=0")
     assert r.status_code == 400
     assert "≥ 1" in r.json()["detail"]

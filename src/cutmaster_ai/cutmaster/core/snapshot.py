@@ -15,10 +15,19 @@ import json
 from pathlib import Path
 
 from ...config import mcp
-from ...errors import safe_resolve_call
+from ...errors import ResolveError, WriteNotApplied, safe_resolve_call
+from ...readback import save_project_if_safe
 from ...resolve import _boilerplate
 
 DEFAULT_SNAPSHOT_DIR = Path.home() / "Documents" / "cutmaster-snapshots"
+
+
+class SnapshotUnavailable(ResolveError, RuntimeError):
+    """The project cannot be snapshotted yet (it has never been saved)."""
+
+    code = "SNAPSHOT_UNAVAILABLE"
+    category = "refused"
+    remediation = "Save the project once (File > Save Project As) so CutMaster can snapshot it."
 
 
 def snapshot_project(
@@ -32,14 +41,24 @@ def snapshot_project(
     Returns ``{"path": str, "size_kb": float, "project": str, "label": str}``.
 
     Raises:
-        RuntimeError: SaveProject or ExportProject returned False, or the
+        SnapshotUnavailable: the project is "Untitled Project". ``SaveProject``
+            returns False on it in the GUI and never returns headless, and
+            exporting without saving would export the stale database state
+            (empty tracks), so nothing is attempted.
+        WriteNotApplied: SaveProject or ExportProject returned False, or the
             file does not exist after the call.
     """
     pm = resolve.GetProjectManager()
     orig_name = project.GetName()
 
-    if not pm.SaveProject():
-        raise RuntimeError("SaveProject() returned False before snapshot.")
+    saved = save_project_if_safe(pm, project)
+    if saved["skipped"]:
+        raise SnapshotUnavailable(
+            "save the project once (File > Save Project As) so CutMaster can snapshot it "
+            f"({saved['skipped']})"
+        )
+    if not saved["saved"]:
+        raise WriteNotApplied("SaveProject() returned False before snapshot.")
 
     target_dir = Path(snapshot_dir) if snapshot_dir else DEFAULT_SNAPSHOT_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -48,9 +67,11 @@ def snapshot_project(
     out_path = target_dir / f"{orig_name}_{label}_{ts}.drp"
 
     if not pm.ExportProject(orig_name, str(out_path), False):
-        raise RuntimeError(f"ExportProject returned False for '{orig_name}'.")
+        raise WriteNotApplied(f"ExportProject returned False for '{orig_name}'.")
     if not out_path.exists():
-        raise RuntimeError(f"ExportProject reported success but no file at {out_path}.")
+        raise WriteNotApplied(f"ExportProject reported success but no file at {out_path}.")
+    if out_path.stat().st_size == 0:
+        raise WriteNotApplied(f"ExportProject wrote an empty file at {out_path}.")
 
     return {
         "path": str(out_path),
@@ -80,6 +101,7 @@ def cutmaster_snapshot_project(snapshot_dir: str = "", label: str = "pre_cutmast
         label: Short label baked into the filename (default ``pre_cutmaster``).
 
     Returns a JSON payload with ``path``, ``size_kb``, ``project``, ``label``.
+    Refuses (``SNAPSHOT_UNAVAILABLE``) on a project that has never been saved.
     """
     resolve, project, _ = _boilerplate()
     sdir = Path(snapshot_dir).expanduser() if snapshot_dir else None

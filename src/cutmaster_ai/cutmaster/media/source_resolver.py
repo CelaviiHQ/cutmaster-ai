@@ -25,6 +25,8 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
+from ... import compat
+from ..resolve_ops.track_items import non_transition_items
 from .frame_math import _source_fps, _timeline_fps, _timeline_start_frame
 
 log = logging.getLogger("cutmaster-ai.cutmaster.source_resolver")
@@ -66,16 +68,17 @@ def count_effective_cuts(project, tl, *, max_depth: int = _MAX_DEPTH) -> int:
 
 
 def _count(project, tl, *, depth: int, max_depth: int) -> int:
+    # Transitions are not cuts: a dissolve between two clips must not count as a third.
+    items = non_transition_items(tl, "video", 1)
     if depth > max_depth:
-        return len(tl.GetItemListInTrack("video", 1) or [])
-    items = tl.GetItemListInTrack("video", 1) or []
+        return len(items)
     total = 0
     for item in items:
         mp = item.GetMediaPoolItem()
         if mp is None:
             total += 1
             continue
-        if mp.GetClipProperty("Type") == "Timeline":
+        if compat.get_clip_property(mp, "Type") == "Timeline":
             inner = _find_timeline_by_name(project, mp.GetName() or "")
             if inner is not None:
                 total += _count(project, inner, depth=depth + 1, max_depth=max_depth)
@@ -144,7 +147,7 @@ def _resolve(
     if mp_item is None or depth > _MAX_DEPTH:
         return []
 
-    file_path = mp_item.GetClipProperty("File Path") or ""
+    file_path = compat.get_clip_property(mp_item, "File Path") or ""
     if file_path:
         # Leaf: file-backed media pool item.
         src = Path(file_path)

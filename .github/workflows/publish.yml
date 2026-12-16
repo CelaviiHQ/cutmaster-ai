@@ -9,33 +9,77 @@ name: Publish to PyPI
 # Environment:  pypi
 #
 # Tagging convention: `vX.Y.Z` matching the pyproject.toml version.
+#
+# Gating (L0-F-035): the full CI workflow runs first and `build` needs it, so a
+# tag on a red tree cannot ship. The tagged commit must also be on `main`.
+# `workflow_dispatch` re-runs the publish for an existing tag (for example when
+# the OIDC exchange failed) with a fresh token; CI runs again first.
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish (vX.Y.Z)"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
+  ci:
+    name: CI gate
+    uses: ./.github/workflows/ci.yml
+    with:
+      skip_macos: true
+
   build:
     name: Build sdist + wheel
+    needs: ci
     runs-on: ubuntu-latest
+    env:
+      TAG_NAME: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
+      - name: Tagged commit is on main
+        run: |
+          git fetch origin main
+          if ! git merge-base --is-ancestor "$(git rev-parse HEAD)" origin/main; then
+            echo "::error::Tag $TAG_NAME points at a commit that is not on main" >&2
+            exit 1
+          fi
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/panel/package-lock.json
+
+      - name: Build the panel (shipped inside the wheel)
+        working-directory: apps/panel
+        run: |
+          npm ci
+          npm run build
+
       - name: Install build tools
         run: python -m pip install --upgrade build
 
       - name: Verify tag matches package version
         run: |
-          TAG="${GITHUB_REF_NAME#v}"
+          TAG="${TAG_NAME#v}"
           PKG=$(python -c "import tomllib,pathlib;print(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])")
           if [ "$TAG" != "$PKG" ]; then
             echo "::error::Tag v$TAG does not match pyproject version $PKG" >&2

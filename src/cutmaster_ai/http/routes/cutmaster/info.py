@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import re
+
 from fastapi import APIRouter, HTTPException
 
 from ....cutmaster.core import state
+from ....errors import ResolveBusy, ResolveHung
+from ._gate import READ_TIMEOUT_S, gated_thread
 from ._models import (
     ProjectInfoResponse,
+    RunId,
     SourceAspectResponse,
     SpeakerRosterEntry,
     SpeakerRosterResponse,
@@ -19,7 +24,7 @@ router = APIRouter()
 
 
 @router.get("/source-aspect/{run_id}", response_model=SourceAspectResponse)
-async def source_aspect(run_id: str) -> SourceAspectResponse:
+async def source_aspect(run_id: RunId) -> SourceAspectResponse:
     """Read the source timeline's pixel dimensions and recommend a Format.
 
     Used by the Configure screen to preselect the Format picker and to
@@ -41,37 +46,42 @@ async def source_aspect(run_id: str) -> SourceAspectResponse:
     if w <= 0 or h <= 0:
         # Pre-Phase 2 runs (analyzed before source_meta existed) fall
         # back to a live Resolve query — same code path as before.
-        from ....cutmaster.core.pipeline import _find_timeline_by_name
-        from ....resolve import _boilerplate  # lazy
+        def _read_size() -> tuple[int, int]:
+            from ....cutmaster.core.pipeline import _find_timeline_by_name
+            from ....resolve import _boilerplate  # lazy
 
-        try:
-            _, project, _ = _boilerplate()
-        except Exception as exc:
-            raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
+            try:
+                _, project, _ = _boilerplate()
+            except (ResolveBusy, ResolveHung):
+                raise
+            except Exception as exc:
+                raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
 
-        tl = _find_timeline_by_name(project, run["timeline_name"])
-        if tl is None:
-            raise HTTPException(
-                status_code=400,
-                detail=f"timeline '{run['timeline_name']}' not found",
+            tl = _find_timeline_by_name(project, run["timeline_name"])
+            if tl is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"timeline '{run['timeline_name']}' not found",
+                )
+
+            def _read_int(obj, key: str) -> int:
+                try:
+                    v = obj.GetSetting(key)
+                except Exception:
+                    return 0
+                try:
+                    return int(v) if v else 0
+                except (TypeError, ValueError):
+                    return 0
+
+            return (
+                _read_int(tl, "timelineResolutionWidth")
+                or _read_int(project, "timelineResolutionWidth"),
+                _read_int(tl, "timelineResolutionHeight")
+                or _read_int(project, "timelineResolutionHeight"),
             )
 
-        def _read_int(obj, key: str) -> int:
-            try:
-                v = obj.GetSetting(key)
-            except Exception:
-                return 0
-            try:
-                return int(v) if v else 0
-            except (TypeError, ValueError):
-                return 0
-
-        w = _read_int(tl, "timelineResolutionWidth") or _read_int(
-            project, "timelineResolutionWidth"
-        )
-        h = _read_int(tl, "timelineResolutionHeight") or _read_int(
-            project, "timelineResolutionHeight"
-        )
+        w, h = await gated_thread("panel:source-aspect", _read_size, gate_timeout=READ_TIMEOUT_S)
 
     if w <= 0 or h <= 0:
         raise HTTPException(
@@ -89,7 +99,7 @@ async def source_aspect(run_id: str) -> SourceAspectResponse:
 
 
 @router.get("/director-prompt/{run_id}")
-async def director_prompt(run_id: str) -> dict:
+async def director_prompt(run_id: RunId) -> dict:
     """Return the last-rendered Director prompt for this run (debug helper)."""
     path = state.RUN_ROOT / f"{run_id}.director_prompt.txt"
     if not path.exists():
@@ -104,19 +114,30 @@ async def director_prompt(run_id: str) -> dict:
     }
 
 
-@router.get("/project-info", response_model=ProjectInfoResponse)
-async def project_info() -> ProjectInfoResponse:
-    """Return the open project's name + every timeline in it.
+def _subtitle_track_available(resolve) -> bool | None:
+    """Whether execute can add a subtitle track on this build (L9-E-013 capability flag).
 
-    Drives the Preset screen's timeline picker: instead of typing a name
-    free-hand, the user sees every timeline in the current project and
-    which one is active in Resolve. Returns a 503 when Resolve isn't
-    reachable so the UI can fall back to the legacy text input.
+    Appending a subtitle-type clip aborts Resolve 21.x (L8 keeps it gated off), so the Captions
+    checkbox must not promise a track there.  ``None`` when the version cannot be read.
     """
+    try:
+        raw = resolve.GetVersionString()
+    except Exception:
+        return None
+    match = re.match(r"\s*(\d+)", str(raw or ""))
+    if match is None:
+        return None
+    return int(match.group(1)) < 21
+
+
+def _read_project_info() -> ProjectInfoResponse:
+    """Resolve section of ``GET /project-info``: runs under the gate."""
     from ....resolve import _boilerplate  # lazy
 
     try:
-        _, project, _ = _boilerplate()
+        resolve, project, _ = _boilerplate()
+    except (ResolveBusy, ResolveHung):
+        raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
 
@@ -153,17 +174,31 @@ async def project_info() -> ProjectInfoResponse:
             )
         )
 
-    return ProjectInfoResponse(project_name=project_name, timelines=timelines)
+    return ProjectInfoResponse(
+        project_name=project_name,
+        timelines=timelines,
+        capabilities={"subtitle_track": _subtitle_track_available(resolve)},
+    )
 
 
-@router.get("/tracks/{timeline_name}", response_model=TrackListResponse)
-async def tracks(timeline_name: str) -> TrackListResponse:
-    """Return the video + audio track roster for a timeline.
+@router.get("/project-info", response_model=ProjectInfoResponse)
+async def project_info() -> ProjectInfoResponse:
+    """Return the open project's name + every timeline in it.
 
-    Feeds the Preset-screen override picker. Auto-picked defaults are
-    marked via ``picked_by_default`` so the UI can collapse to the
-    heuristic result unless the editor expands to override.
+    Drives the Preset screen's timeline picker: instead of typing a name
+    free-hand, the user sees every timeline in the current project and
+    which one is active in Resolve. Returns a 503 when Resolve isn't
+    reachable so the UI can fall back to the legacy text input, and a 503
+    ``RESOLVE_BUSY`` when another caller holds the Resolve gate.
+
+    ``capabilities.subtitle_track`` says whether execute can add a subtitle
+    track on the connected build (``null`` when unknown).
     """
+    return await gated_thread("panel:project-info", _read_project_info, gate_timeout=READ_TIMEOUT_S)
+
+
+def _read_tracks(timeline_name: str) -> TrackListResponse:
+    """Resolve section of ``GET /tracks/{timeline_name}``: runs under the gate."""
     from ....cutmaster.core.pipeline import _find_timeline_by_name
     from ....cutmaster.resolve_ops.track_picker import (
         NoDialogueTrackError,
@@ -177,6 +212,8 @@ async def tracks(timeline_name: str) -> TrackListResponse:
 
     try:
         _, project, _ = _boilerplate()
+    except (ResolveBusy, ResolveHung):
+        raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Resolve unreachable: {exc}")
 
@@ -207,8 +244,21 @@ async def tracks(timeline_name: str) -> TrackListResponse:
     )
 
 
+@router.get("/tracks/{timeline_name}", response_model=TrackListResponse)
+async def tracks(timeline_name: str) -> TrackListResponse:
+    """Return the video + audio track roster for a timeline.
+
+    Feeds the Preset-screen override picker. Auto-picked defaults are
+    marked via ``picked_by_default`` so the UI can collapse to the
+    heuristic result unless the editor expands to override.
+    """
+    return await gated_thread(
+        "panel:tracks", _read_tracks, timeline_name, gate_timeout=READ_TIMEOUT_S
+    )
+
+
 @router.get("/speakers/{run_id}", response_model=SpeakerRosterResponse)
-async def speakers(run_id: str) -> SpeakerRosterResponse:
+async def speakers(run_id: RunId) -> SpeakerRosterResponse:
     """Return the speaker roster detected in this run's scrubbed transcript.
 
     Drives the Configure screen's speaker-rename form (v2-5): entries are

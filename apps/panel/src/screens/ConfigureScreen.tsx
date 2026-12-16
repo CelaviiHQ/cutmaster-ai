@@ -25,6 +25,7 @@ import type {
     SpeakerRosterEntry,
     StoryAnalysis,
     TimelineMode,
+    Tightness,
     UserSettings,
 } from "../types";
 
@@ -108,6 +109,12 @@ interface Props {
     onNext: () => void;
 }
 
+const TIGHTNESS_HELP: Record<Tightness, string> = {
+    generous: "Generous leaves more room around pauses and cuts: first cuts that run long.",
+    balanced: "Balanced sits between generous and tight.",
+    tight: "Tight removes the most gap time, as the Tightener always has. Never more speech.",
+};
+
 function defaultExcludeKeys(bundle: PresetBundle | undefined): string[] {
     if (!bundle) return [];
     return bundle.exclude_categories
@@ -131,6 +138,8 @@ export default function ConfigureScreen({
     const [source, setSource] = useState<SourceAspectInfo | null>(null);
     const [speakerRoster, setSpeakerRoster] = useState<SpeakerRosterEntry[] | null>(null);
     const [formatAutoSelected, setFormatAutoSelected] = useState(false);
+    // Whether execute can add a subtitle track on the connected Resolve (backend flag, L9-E-013).
+    const [subtitleTrack, setSubtitleTrack] = useState<boolean | null>(null);
     const [loading, setLoading] = useState(true);
     const [err, setErr] = useState<string | null>(null);
 
@@ -151,6 +160,11 @@ export default function ConfigureScreen({
         api.speakers(runId)
             .then((r) => !cancelled && setSpeakerRoster(r.speakers))
             .catch(() => !cancelled && setSpeakerRoster([]));
+        api.projectInfo()
+            .then((info) => !cancelled && setSubtitleTrack(info.capabilities?.subtitle_track ?? null))
+            .catch(() => {
+                // Unknown build: the label stays neutral.
+            });
         api.sourceAspect(runId)
             .then((info) => {
                 if (cancelled) return;
@@ -601,7 +615,16 @@ export default function ConfigureScreen({
                                                     checked={explicitCutIntent === ci.key}
                                                     disabled={disabled}
                                                     onChange={() =>
-                                                        onSettingsChange({ ...settings, cut_intent: ci.key })
+                                                        onSettingsChange({
+                                                            ...settings,
+                                                            cut_intent: ci.key,
+                                                            // v6 — assembled_short extracts clips from a
+                                                            // finished cut; default to carrying V2+/A2+
+                                                            // layers (graphics/music/SFX) over.
+                                                            ...(ci.key === "assembled_short"
+                                                                ? { preserve_secondary_tracks: true }
+                                                                : {}),
+                                                        })
                                                     }
                                                 />
                                                 <span>
@@ -625,12 +648,16 @@ export default function ConfigureScreen({
                 <div className="card">
                     <h2>What you're making</h2>
 
-                    {/* Length: chips + slider. Hidden for multi-candidate
-                        flows (Clip Hunter / Short Generator) where the
-                        Number-of-clips stepper drives the brief instead. */}
-                    {!isMultiCandidate && (
+                    {/* Length: chips + slider. Shown for all non-tightener flows.
+                        For multi-candidate (Clip Hunter / Short Generator /
+                        multi_clip / assembled_short) the label switches to
+                        "Length per short" so the user understands it sets the
+                        target duration of each candidate, not the total. */}
+                    {true && (
                         <div className="wym-row">
-                            <div className="wym-label">Length</div>
+                            <div className="wym-label">
+                                {isMultiCandidate ? "Length per short" : "Length"}
+                            </div>
                             <div className="wym-control">
                                 <div className="tune-presets" style={{ marginBottom: 6 }}>
                                     {LENGTH_PRESETS.map((p) => {
@@ -811,7 +838,14 @@ export default function ConfigureScreen({
                                     })
                                 }
                             />
-                            Generate captions <span className="muted">(SRT + subtitle track)</span>
+                            Generate captions{" "}
+                            <span className="muted">
+                                {subtitleTrack === true
+                                    ? "(SRT + subtitle track)"
+                                    : subtitleTrack === false
+                                      ? "(SRT file only on this Resolve build)"
+                                      : "(SRT file; subtitle track where this Resolve supports it)"}
+                            </span>
                         </label>
                         {currentFormat !== "horizontal" && (
                             <label className="wym-check">
@@ -828,6 +862,19 @@ export default function ConfigureScreen({
                                 Show safe-zone guides
                             </label>
                         )}
+                        <label className="wym-check" title="Carries V2+ graphics and A2+ music/SFX from the source timeline onto the cut at translated positions. Recommended for finished-cut sources (short_generator).">
+                            <input
+                                type="checkbox"
+                                checked={settings.preserve_secondary_tracks ?? false}
+                                onChange={(e) =>
+                                    onSettingsChange({
+                                        ...settings,
+                                        preserve_secondary_tracks: e.target.checked,
+                                    })
+                                }
+                            />
+                            Preserve graphics + music + SFX layers <span className="muted">(carries V2+/A2+ from source — recommended when extracting clips from a finished/assembled cut)</span>
+                        </label>
                     </div>
                 </div>
             )}
@@ -1116,6 +1163,38 @@ export default function ConfigureScreen({
                             />
                             Collapse restarts
                         </label>
+                        <div style={{ marginTop: 12 }}>
+                            <label id="tightness-label">How tight</label>
+                            <div
+                                className="segmented segmented--block"
+                                role="radiogroup"
+                                aria-labelledby="tightness-label"
+                            >
+                                {(["generous", "balanced", "tight"] as const).map((t) => {
+                                    const selected = scrubParams.tightness === t;
+                                    return (
+                                        <button
+                                            key={t}
+                                            type="button"
+                                            className={"seg-opt" + (selected ? " is-selected" : "")}
+                                            role="radio"
+                                            aria-checked={selected}
+                                            onClick={() =>
+                                                updateScrub({ tightness: selected ? undefined : t })
+                                            }
+                                            title={TIGHTNESS_HELP[t]}
+                                        >
+                                            {t[0].toUpperCase() + t.slice(1)}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <p className="seg-caption">
+                                {scrubParams.tightness
+                                    ? TIGHTNESS_HELP[scrubParams.tightness as Tightness]
+                                    : "Preset default (tight). Generous keeps more, tight removes more gaps, never more speech."}
+                            </p>
+                        </div>
                         <label style={{ display: "block", marginTop: 12 }}>
                             Dead-air gap threshold:{" "}
                             <code>

@@ -11,6 +11,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+from _panel_client import make_client  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from cutmaster_ai.cutmaster.analysis.auto_detect import PresetRecommendation  # noqa: E402
@@ -26,7 +27,6 @@ from cutmaster_ai.cutmaster.analysis.themes import (  # noqa: E402
 from cutmaster_ai.cutmaster.core import state  # noqa: E402
 from cutmaster_ai.cutmaster.core.director import CutSegment, DirectorPlan  # noqa: E402
 from cutmaster_ai.cutmaster.resolve_ops.segments import ResolvedCutSegment  # noqa: E402
-from cutmaster_ai.http.app import create_app  # noqa: E402
 from cutmaster_ai.http.routes import cutmaster as routes  # noqa: E402
 
 
@@ -57,7 +57,7 @@ def scrubbed_run():
 
 @pytest.fixture
 def client() -> TestClient:
-    return TestClient(create_app())
+    return make_client()
 
 
 def test_list_presets(client: TestClient):
@@ -778,7 +778,9 @@ def test_execute_clip_hunter_swaps_resolved_segments_to_selected_candidate(
 
     captured: dict = {}
 
-    def fake_execute_plan(run_arg, name_suffix="_AI_Cut", custom_name=None, cancel_check=None):
+    def fake_execute_plan(
+        run_arg, name_suffix="_AI_Cut", custom_name=None, cancel_check=None, **_kw
+    ):
         captured["resolved_segments"] = run_arg["plan"]["resolved_segments"]
         captured["name_suffix"] = name_suffix
         return {
@@ -1195,7 +1197,7 @@ def test_speakers_endpoint_returns_roster_from_scrubbed(
 
 
 def test_speakers_endpoint_404_on_unknown_run(client: TestClient):
-    r = client.get("/cutmaster/speakers/does-not-exist")
+    r = client.get("/cutmaster/speakers/000000000000")
     assert r.status_code == 404
 
 
@@ -1592,7 +1594,7 @@ def test_build_plan_legacy_short_generator_preset_remaps_and_logs(monkeypatch, c
     from cutmaster_ai.http.routes.cutmaster._models import BuildPlanRequest
 
     with caplog.at_level(logging.INFO, logger="cutmaster-ai.http.cutmaster.models"):
-        req = BuildPlanRequest(run_id="abc", preset="short_generator")
+        req = BuildPlanRequest(run_id="abcdef012345", preset="short_generator")
 
     assert req.content_type == "auto_detect"
     assert req.user_settings.cut_intent == "assembled_short"
@@ -1614,7 +1616,7 @@ def test_build_plan_legacy_tightener_remaps_timeline_mode_override(monkeypatch, 
     axis split."""
     from cutmaster_ai.http.routes.cutmaster._models import BuildPlanRequest
 
-    req = BuildPlanRequest(run_id="abc", preset="tightener")
+    req = BuildPlanRequest(run_id="abcdef012345", preset="tightener")
     assert req.content_type == "auto_detect"
     assert req.user_settings.cut_intent == "surgical_tighten"
     assert req.user_settings.timeline_mode == "assembled"
@@ -1684,7 +1686,7 @@ def test_analyze_themes_legacy_preset_remaps_and_logs(monkeypatch, caplog):
     from cutmaster_ai.http.routes.cutmaster._models import AnalyzeThemesRequest
 
     with caplog.at_level(logging.INFO, logger="cutmaster-ai.http.cutmaster.models"):
-        req = AnalyzeThemesRequest(run_id="abc", preset="short_generator")
+        req = AnalyzeThemesRequest(run_id="abcdef012345", preset="short_generator")
 
     assert req.content_type == "auto_detect"
     alias_records = [

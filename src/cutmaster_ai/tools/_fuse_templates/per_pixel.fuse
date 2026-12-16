@@ -1,0 +1,41 @@
+--[[
+Per-pixel tool: one or two image inputs, an arithmetic expression applied to each colour channel
+(v is the channel, v2 the second input's channel; r g b a x y amount are also available).
+CutMaster AI template id: per_pixel. Behaviour ported from davinci-resolve-mcp v5.14.48 (MIT; Copyright (c) 2025-2026 DaVinci Resolve MCP Contributors and Bradford Operations LLC).
+]]
+
+FuRegisterClass("{{CLASS_ID}}", CT_Tool, {
+    REGS_Category = "{{CATEGORY}}",
+    REGS_OpIconString = "{{CLASS_ID}}",
+    REGS_OpDescription = "{{DESCRIPTION}}",
+    REGS_Name = "{{NAME}}",
+})
+
+-- Defined before Process(): Lua has no forward declarations.
+local function pixel_op({{PIXEL_ARGS}})
+{{PIXEL_BODY}}
+    return p1
+end
+
+function Create()
+{{AMOUNT_INPUT}}{{EXTRA_INPUT}}
+    InImage = self:AddInput("Input", "Input", {
+        LINKID_DataType = "Image",
+        LINK_Main = 1,
+    })
+
+    OutImage = self:AddOutput("Output", "Output", {
+        LINKID_DataType = "Image",
+        LINK_Main = 1,
+    })
+end
+
+function Process(req)
+    local img1 = InImage:GetValue(req)
+{{FETCH_EXTRA}}
+    local out = Image({ IMG_Like = img1 })
+    out:MultiProcessPixels(nil, {{AMOUNT_PASS}},
+                           0, 0, img1.Width, img1.Height,
+                           img1, {{SECOND_IMAGE}}, pixel_op)
+    OutImage:Set(req, out)
+end

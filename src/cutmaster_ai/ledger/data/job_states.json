@@ -1,0 +1,600 @@
+{
+ "build": "21.2.1.7",
+ "evidence": "LIVE 21.2.1.7",
+ "captured_utc": "2026-12-12",
+ "poll_note": "Polls were taken inside gate bursts while eight other agents shared Resolve, so the gaps between samples were often several seconds; a state absent from a sequence may have been too short to be seen.",
+ "kinds": {
+  "transcribe": {
+   "call": "MediaPoolItem.TranscribeAudio() / Folder.TranscribeAudio()",
+   "returns": "True after 0.08-0.09 s",
+   "states_seen": [
+    "Inactive",
+    "Initializing",
+    "Complete"
+   ],
+   "keys_seen": {
+    "Initializing": [
+     "JobStatus"
+    ],
+    "Complete": [
+     "JobStatus"
+    ]
+   },
+   "duration_s": "12 s for 7.6 s of speech (clip form); 32 s for a bin of 4 clips (folder form); 1.6 s on a repeat of the same clip",
+   "terminal_stays": "Complete is replaced by Inactive some seconds later (seen between 12 s and 36 s after the start)",
+   "second_start_while_running": "None (refused)",
+   "shared_status": "the clip form and the Folder form share one getter",
+   "readback": "GetTranscription() -> dict {language, segments}; 1 segment for the fixture"
+  },
+  "slate": {
+   "call": "MediaPoolItem.AnalyzeForSlate(resolve.MARKER_BLUE)",
+   "returns": "a str, not a bool, when the package is missing: \"Required package 'AI Intellisearch - Faster' is not installed.\"; status stays Inactive",
+   "states_seen": [
+    "Inactive"
+   ],
+   "note": "the argument is a MARKER_* constant, not 0"
+  },
+  "scene_cuts": {
+   "call": "Timeline.DetectSceneCuts()",
+   "returns": "True after 0.17-0.28 s",
+   "states_seen": [
+    "Inactive",
+    "Analyzing",
+    "Complete"
+   ],
+   "keys_seen": {
+    "Analyzing": [
+     "AnalysisSpeed",
+     "CompletionPercentage",
+     "EstimatedTimeRemaining",
+     "JobStatus"
+    ],
+    "Complete": [
+     "JobStatus"
+    ]
+   },
+   "duration_s": "0.8-3.5 s on an 18 s timeline",
+   "second_start_while_running": "None (refused)",
+   "switching_the_current_timeline_mid_run": "Project.SetCurrentTimeline returned None and the current timeline did not change"
+  },
+  "subtitles": {
+   "call": "Timeline.CreateSubtitlesFromAudio()",
+   "returns": "True after 0.24-0.27 s; False on a timeline with no audio",
+   "states_seen": [
+    "Inactive",
+    "Initializing",
+    "Analyzing",
+    "Complete",
+    "Failed"
+   ],
+   "keys_seen": {
+    "Analyzing": [
+     "AnalysisSpeed",
+     "CompletionPercentage",
+     "EstimatedTimeRemaining",
+     "JobStatus"
+    ],
+    "Failed": [
+     "Error",
+     "JobStatus"
+    ]
+   },
+   "duration_s": "1-3 s for 7.6 s of speech",
+   "second_start_while_running": "None (refused)",
+   "result": "5 subtitle items on subtitle track 1 for the fixture speech",
+   "failure": "no audio: the call returns False and the status becomes Failed with Error \"Auto Caption: There is no audio from frame 86400 to frame 86400 to analyze.\""
+  },
+  "smart_reframe": {
+   "call": "TimelineItem.SmartReframe()",
+   "returns": "True after 0.17 s",
+   "states_seen": [
+    "Inactive",
+    "Initializing",
+    "Complete"
+   ],
+   "duration_s": "about 7 s"
+  },
+  "quick_export": {
+   "call": "Project.RenderWithQuickExport(preset, {TargetDir, CustomName})",
+   "returns": "a status dict {'JobStatus': 'Inactive'} after 0.001-0.2 s; on the Deliver page {'JobStatus': 'Render Failed', 'Error': 'Quick Export is not supported on the current page'}",
+   "states_seen": [
+    "Inactive"
+   ],
+   "progress": "none: the render writes its file 5-54 s after the call (it grew to 26 MB for a 10-minute timeline) while GetRenderWithQuickExportStatus stays Inactive, IsRenderingInProgress() is False and GetRenderJobList() is empty",
+   "consequence": "utils/jobwait reports state 'untracked'; completion can only be judged from the output file"
+  }
+ },
+ "results": [
+  {
+   "kind": "TranscribeAudio (MediaPoolItem)",
+   "status_before_any_call": {
+    "ok": true,
+    "value": {
+     "JobStatus": "Inactive"
+    }
+   },
+   "call": {
+    "ok": true,
+    "returned": "True",
+    "seconds_to_return": 0.083
+   },
+   "second_start_while_running": {
+    "returned": "None"
+   },
+   "sampled": {
+    "first_sample": {
+     "t": 0.0,
+     "value": {
+      "JobStatus": "Initializing"
+     }
+    },
+    "changes": [
+     {
+      "t": 0.0,
+      "JobStatus": "Initializing",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Initializing"
+      }
+     },
+     {
+      "t": 12.24,
+      "JobStatus": "Complete",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Complete"
+      }
+     },
+     {
+      "t": 36.42,
+      "JobStatus": "Inactive",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Inactive"
+      }
+     }
+    ],
+    "ended_on": "Inactive",
+    "timed_out": false
+   },
+   "transcription_readback": {
+    "ok": true,
+    "type": "dict",
+    "keys": [
+     "language",
+     "segments"
+    ],
+    "segments": 1
+   }
+  },
+  {
+   "kind": "TranscribeAudio (Folder)",
+   "status_before_any_call": {
+    "ok": true,
+    "value": {
+     "JobStatus": "Inactive"
+    }
+   },
+   "call": {
+    "ok": true,
+    "returned": "True",
+    "seconds_to_return": 0.091
+   },
+   "sampled": {
+    "first_sample": {
+     "t": 0.03,
+     "value": {
+      "JobStatus": "Initializing"
+     }
+    },
+    "changes": [
+     {
+      "t": 0.03,
+      "JobStatus": "Initializing",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Initializing"
+      }
+     },
+     {
+      "t": 32.2,
+      "JobStatus": "Complete",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Complete"
+      }
+     }
+    ],
+    "ended_on": "Complete",
+    "timed_out": false
+   },
+   "note": "read through the same getter as the clip form: one shared status"
+  },
+  {
+   "kind": "AnalyzeForSlate",
+   "status_before_any_call": {
+    "ok": true,
+    "value": {
+     "JobStatus": "Inactive"
+    }
+   },
+   "call": {
+    "ok": true,
+    "returned": "\"Required package 'AI Intellisearch - Faster' is not installed.\"",
+    "seconds_to_return": 0.002
+   },
+   "sampled": {
+    "first_sample": {
+     "t": 0.0,
+     "value": {
+      "JobStatus": "Inactive"
+     }
+    },
+    "changes": [
+     {
+      "t": 0.0,
+      "JobStatus": "Inactive",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Inactive"
+      }
+     }
+    ],
+    "ended_on": "Inactive",
+    "timed_out": true
+   }
+  },
+  {
+   "kind": "DetectSceneCuts",
+   "status_before_any_call": {
+    "ok": true,
+    "value": {
+     "JobStatus": "Inactive"
+    }
+   },
+   "call": {
+    "ok": true,
+    "returned": "True",
+    "seconds_to_return": 0.175
+   },
+   "second_start_while_running": {
+    "returned": "None"
+   },
+   "sampled": {
+    "first_sample": {
+     "t": 0.0,
+     "value": {
+      "JobStatus": "Analyzing",
+      "CompletionPercentage": 0,
+      "AnalysisSpeed": 16.95,
+      "EstimatedTimeRemaining": 27
+     }
+    },
+    "changes": [
+     {
+      "t": 0.0,
+      "JobStatus": "Analyzing",
+      "keys": [
+       "AnalysisSpeed",
+       "CompletionPercentage",
+       "EstimatedTimeRemaining",
+       "JobStatus"
+      ],
+      "percent": 0,
+      "raw": {
+       "JobStatus": "Analyzing",
+       "CompletionPercentage": 0,
+       "AnalysisSpeed": 16.95,
+       "EstimatedTimeRemaining": 27
+      }
+     },
+     {
+      "t": 0.8,
+      "JobStatus": "Complete",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Complete"
+      }
+     }
+    ],
+    "ended_on": "Complete",
+    "timed_out": false
+   },
+   "switched_timeline_mid_run": {
+    "to": "T1",
+    "returned": null,
+    "current_after": "L0-G014-T"
+   }
+  },
+  {
+   "kind": "CreateSubtitlesFromAudio",
+   "status_before_any_call": {
+    "ok": true,
+    "value": {
+     "JobStatus": "Inactive"
+    }
+   },
+   "call": {
+    "ok": true,
+    "returned": "True",
+    "seconds_to_return": 0.238
+   },
+   "second_start_while_running": {
+    "returned": "None"
+   },
+   "sampled": {
+    "first_sample": {
+     "t": 0.0,
+     "value": {
+      "JobStatus": "Initializing"
+     }
+    },
+    "changes": [
+     {
+      "t": 0.0,
+      "JobStatus": "Initializing",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Initializing"
+      }
+     },
+     {
+      "t": 2.06,
+      "JobStatus": "Analyzing",
+      "keys": [
+       "AnalysisSpeed",
+       "CompletionPercentage",
+       "EstimatedTimeRemaining",
+       "JobStatus"
+      ],
+      "percent": 0,
+      "raw": {
+       "JobStatus": "Analyzing",
+       "CompletionPercentage": 0,
+       "AnalysisSpeed": 0.0,
+       "EstimatedTimeRemaining": 0
+      }
+     },
+     {
+      "t": 2.86,
+      "JobStatus": "Complete",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Complete"
+      }
+     }
+    ],
+    "ended_on": "Complete",
+    "timed_out": false
+   },
+   "subtitle_items_after": [
+    [
+     "Hello, this is a short test of the Cut",
+     86687,
+     86741
+    ],
+    [
+     "Master transcription.",
+     86741,
+     86772
+    ],
+    [
+     "The quick brown fox",
+     86776,
+     86803
+    ],
+    [
+     "jumps over the lazy dog.",
+     86803,
+     86836
+    ],
+    [
+     "Thank you for listening.",
+     86841,
+     86868
+    ]
+   ]
+  },
+  {
+   "kind": "SmartReframe",
+   "status_before_any_call": {
+    "ok": true,
+    "value": {
+     "JobStatus": "Inactive"
+    }
+   },
+   "call": {
+    "ok": true,
+    "returned": "True",
+    "seconds_to_return": 0.165
+   },
+   "sampled": {
+    "first_sample": {
+     "t": 0.02,
+     "value": {
+      "JobStatus": "Initializing"
+     }
+    },
+    "changes": [
+     {
+      "t": 0.02,
+      "JobStatus": "Initializing",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Initializing"
+      }
+     },
+     {
+      "t": 7.0,
+      "JobStatus": "Complete",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Complete"
+      }
+     }
+    ],
+    "ended_on": "Complete",
+    "timed_out": false
+   }
+  },
+  {
+   "kind": "RenderWithQuickExport",
+   "status_before_any_call": {
+    "ok": true,
+    "value": {
+     "JobStatus": "Inactive"
+    }
+   },
+   "call": {
+    "ok": true,
+    "returned": "{'JobStatus': 'Inactive'}",
+    "seconds_to_return": 0.205
+   },
+   "sampled": {
+    "first_sample": {
+     "t": 0.01,
+     "value": {
+      "JobStatus": "Inactive"
+     }
+    },
+    "changes": [
+     {
+      "t": 0.01,
+      "JobStatus": "Inactive",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Inactive"
+      }
+     }
+    ],
+    "ended_on": "Inactive",
+    "timed_out": true
+   },
+   "preset": "H.264 Master",
+   "files": [
+    "g014.mov"
+   ]
+  },
+  {
+   "kind": "CreateSubtitlesFromAudio (empty timeline)",
+   "status_before_any_call": {
+    "ok": true,
+    "value": {
+     "JobStatus": "Inactive"
+    }
+   },
+   "call": {
+    "ok": true,
+    "returned": "False",
+    "seconds_to_return": 0.011
+   },
+   "sampled": {
+    "first_sample": {
+     "t": 0.0,
+     "value": {
+      "JobStatus": "Failed",
+      "Error": "Auto Caption: There is no audio from frame 86400 to frame 86400 to analyze."
+     }
+    },
+    "changes": [
+     {
+      "t": 0.0,
+      "JobStatus": "Failed",
+      "keys": [
+       "Error",
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Failed",
+       "Error": "Auto Caption: There is no audio from frame 86400 to frame 86400 to analyze."
+      }
+     }
+    ],
+    "ended_on": "Failed",
+    "timed_out": false
+   }
+  },
+  {
+   "kind": "RenderWithQuickExport (about 10 minutes of timeline)",
+   "status_before_any_call": {
+    "ok": true,
+    "value": {
+     "JobStatus": "Inactive"
+    }
+   },
+   "call": {
+    "ok": true,
+    "returned": "{'JobStatus': 'Inactive'}",
+    "seconds_to_return": 1.096
+   },
+   "sampled": {
+    "first_sample": {
+     "t": 0.0,
+     "value": {
+      "JobStatus": "Inactive"
+     }
+    },
+    "changes": [
+     {
+      "t": 0.0,
+      "JobStatus": "Inactive",
+      "keys": [
+       "JobStatus"
+      ],
+      "percent": null,
+      "raw": {
+       "JobStatus": "Inactive"
+      }
+     }
+    ],
+    "ended_on": "Inactive",
+    "timed_out": true
+   },
+   "timeline_frames": 182,
+   "files": [
+    "g014long.mov 330824"
+   ]
+  }
+ ],
+ "manual": [
+  "(f) UI language: this Resolve's UI is English, so only the English strings were seen",
+  "closing the project mid-run was not tried (it would end other sessions)"
+ ]
+}
