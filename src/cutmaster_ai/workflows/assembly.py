@@ -501,6 +501,7 @@ def parse_plan(plan, make_current=None, save=None) -> dict:
             "make_current",
             "save",
             "name_tracks",
+            "total",  # ad.py resolve-plan writes the cut's length in frames; informational
         }
     )
     if unknown:

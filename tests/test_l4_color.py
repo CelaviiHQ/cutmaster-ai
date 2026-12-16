@@ -477,6 +477,16 @@ def test_apply_grade_from_drx_reports_changed_graphs(monkeypatch, tmp_path):
     assert resolve.page == "edit"
 
 
+def test_apply_grade_from_drx_on_layer_2_is_unverified_not_applied(monkeypatch, tmp_path):
+    # Measured 21.2.1.7: layer_index=2 wrote layer 1's graph and read back as changed.
+    item = FakeItem("a", state=GState(("Node 1",), drx_labels=TEMPLATE_LABELS))
+    _, project, _ = world(monkeypatch, items=[item])
+    project.settings["nodeStackLayers"] = "2"
+    out = call(color.cutmaster_apply_grade_from_drx, drx(tmp_path), item_indices=[1], layer_index=2)
+    assert out["ok"] and out["results"][0]["status"] == "unverified"
+    assert "layer 1" in out["results"][0]["reason"]
+
+
 def test_apply_grade_from_drx_no_change_is_an_error(monkeypatch, tmp_path):
     item = FakeItem("a", state=GState(("Node 1",)))
     world(monkeypatch, items=[item])

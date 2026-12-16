@@ -79,23 +79,30 @@ class CutRecord(BaseModel):
 
 
 class Unverified(BaseModel):
-    """Something a stage could not check: reported as not checked, never as clean."""
+    """Something a stage could not check: reported as not checked, never as clean.
+
+    ``stage`` (set by the build stages) names the stage that wrote the note, so a rebuild can
+    drop what the last build said (:func:`drop_stage_notes`); it is left out of the stored row
+    when unset.
+    """
 
     what: str
     why: str
+    stage: str | None = None
 
     def to_dict(self) -> dict:
-        return self.model_dump()
+        return self.model_dump(exclude_none=True)
 
 
 class Skipped(BaseModel):
-    """Something a stage deliberately did not act on, with the reason."""
+    """Something a stage deliberately did not act on, with the reason (``stage`` as on ``Unverified``)."""
 
     what: str
     why: str
+    stage: str | None = None
 
     def to_dict(self) -> dict:
-        return self.model_dump()
+        return self.model_dump(exclude_none=True)
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +126,19 @@ def set_stage_records(run: dict, stage: str, records: Iterable[CutRecord]) -> li
         fresh.append(data)
     run["cut_records"] = kept + fresh
     return run["cut_records"]
+
+
+def drop_stage_notes(run: dict, stage: str) -> None:
+    """Remove the ``unverified`` and ``skipped`` rows ``stage`` wrote on an earlier pass.
+
+    Records are replaced per stage (:func:`set_stage_records`); these two lists are appended to,
+    so a rebuild at another tightness otherwise kept the last build's "kept as breathing room"
+    lines (measured live 2026-12-15: a ``tight`` plan listing the 0.3 s x 2.5 threshold of a
+    ``balanced`` build). Rows without a ``stage`` (analyze's) are kept.
+    """
+    for key in ("unverified", "skipped"):
+        if key in run:
+            run[key] = [r for r in run[key] if r.get("stage") != stage]
 
 
 def _extend_unique(run: dict, key: str, items: Iterable[Unverified | Skipped]) -> list[dict]:
@@ -282,5 +302,5 @@ def snap_run_plan(
         prosody=prosody,
     )
     set_stage_records(run, "cut_snap", records_from_dicts(result["cut_records"]))
-    add_unverified(run, [Unverified(**u) for u in result["unverified"]])
+    add_unverified(run, [Unverified(**u, stage="cut_snap") for u in result["unverified"]])
     return result["offsets"]

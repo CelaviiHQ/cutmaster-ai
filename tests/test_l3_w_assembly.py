@@ -106,6 +106,14 @@ class TestParsePlan:
             asm.parse_plan(self.good(**over))
         assert e.value.code == code and "video[0]" in str(e.value)
 
+    def test_the_ad_skill_plan_total_key_is_accepted(self):
+        # Live 2026-12-15 (V4): ``ad.py resolve-plan`` writes ``total`` (the cut's frames) beside
+        # timeline/bin/video/audio, and the build refused it as an unknown plan key.
+        plan = {**self.good(), "bin": "T", "total": 817}
+        assert asm.parse_plan(plan)["timeline"] == "T"
+        with pytest.raises(InvalidAddress, match="unknown plan key"):
+            asm.parse_plan({**self.good(), "totl": 817})
+
     def test_overlap_on_one_track_names_the_pair(self):
         plan = {
             "timeline": "T",

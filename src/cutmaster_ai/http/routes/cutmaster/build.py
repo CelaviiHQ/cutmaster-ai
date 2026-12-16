@@ -1309,6 +1309,7 @@ async def build_plan(body: BuildPlanRequest) -> dict:
     # preset to another must not carry the old plan's director picks into the new one).
     for stage in BUILD_STAGES:
         cuts.set_stage_records(run, stage, [])
+        cuts.drop_stage_notes(run, stage)
     # Emit started AFTER validation guards so a 400 from an incompatible
     # preset+mode combo (common when the editor presses browser-back and
     # rebuilds with stale settings) doesn't leave a stuck `started` event
@@ -1759,8 +1760,10 @@ async def build_plan(body: BuildPlanRequest) -> dict:
         tightened = plan_tighten(takes, params=tight_params)
         segments = tightened.segments
         cuts.set_stage_records(run, "tighten", cuts.records_from_dicts(tightened.cut_records))
-        cuts.add_unverified(run, [cuts.Unverified(**u) for u in tightened.unverified])
-        cuts.add_skipped(run, [cuts.Skipped(**s) for s in tightened.skipped])
+        cuts.add_unverified(
+            run, [cuts.Unverified(**u, stage="tighten") for u in tightened.unverified]
+        )
+        cuts.add_skipped(run, [cuts.Skipped(**s, stage="tighten") for s in tightened.skipped])
         if not segments:
             raise HTTPException(
                 status_code=400,
@@ -2307,7 +2310,12 @@ async def build_plan(body: BuildPlanRequest) -> dict:
     except Exception as exc:  # aim, never decide: a failed snap leaves the verbatim cut
         log.warning("cut snap failed for run %s: %s", body.run_id, exc)
         cuts.add_unverified(
-            run, [cuts.Unverified(what="cut_snap", why=f"could not score cut points: {exc}")]
+            run,
+            [
+                cuts.Unverified(
+                    what="cut_snap", why=f"could not score cut points: {exc}", stage="cut_snap"
+                )
+            ],
         )
         snap_offsets = None
     try:

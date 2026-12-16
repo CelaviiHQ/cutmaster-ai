@@ -1353,6 +1353,14 @@ def cutmaster_apply_grade_from_drx(
                 entry.update(
                     status="no_change", reason="Resolve returned True but no graph changed"
                 )
+            elif key == "item" and layer_index > 1:
+                # Measured 21.2.1.7 (L4-P-020): with nodeStackLayers 2 and no layer made in the
+                # layer mixer, layer_index=2 landed in layer 1's graph and read back as changed.
+                entry.update(
+                    status="unverified",
+                    reason=f"a change read through layer {layer_index} cannot be told apart "
+                    "from layer 1 on 21.2.1.7; check the layer mixer on the Color page",
+                )
             else:
                 entry["status"] = "applied"
             results.append(entry)

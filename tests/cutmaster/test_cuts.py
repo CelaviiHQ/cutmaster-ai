@@ -172,3 +172,27 @@ def test_snap_run_plan_stores_records_and_unverified_and_returns_offsets():
     for r in run.get("cut_records", []):
         assert r["evidence"]["stage"] == "cut_snap"
         cuts.CutRecord.from_dict(r)
+
+
+def test_rebuild_drops_the_stage_notes_of_the_last_build_and_keeps_analyze_notes():
+    # Live 2026-12-15: three /build-plan calls on one run at different tightness left the first
+    # build's "kept as breathing room" lines on the later plans, because only cut_records were
+    # replaced per stage.
+    run: dict = {}
+    cuts.add_unverified(run, [cuts.Unverified(what="silence gate", why="no audio extracted")])
+    cuts.add_skipped(run, [cuts.Skipped(what="pause 1", why="0.3 s x 2.5", stage="tighten")])
+    cuts.add_unverified(
+        run, [cuts.Unverified(what="cut_snap", why="word gaps only", stage="cut_snap")]
+    )
+    for stage in ("director", "tighten", "cut_snap"):
+        cuts.drop_stage_notes(run, stage)
+    assert run["skipped"] == []
+    assert run["unverified"] == [{"what": "silence gate", "why": "no audio extracted"}]
+    cuts.add_skipped(run, [cuts.Skipped(what="pause 1", why="0.3 s x 1", stage="tighten")])
+    assert run["skipped"] == [{"what": "pause 1", "why": "0.3 s x 1", "stage": "tighten"}]
+
+
+def test_drop_stage_notes_is_a_no_op_on_a_run_without_notes():
+    run: dict = {}
+    cuts.drop_stage_notes(run, "tighten")
+    assert run == {}
