@@ -27,6 +27,11 @@ on:
   push:
     branches: [main]
   workflow_call:
+    inputs:
+      skip_macos:
+        description: "Leave out the macOS pytest job (publish.yml: a release must not wait on a macOS runner)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -60,8 +65,9 @@ jobs:
   test:
     name: Pytest (py${{ matrix.python-version }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # macOS runners sometimes never start (2026-12-16: two runs cancelled with no runner
-    # assigned), so macOS results inform but do not gate a release; Linux results do.
+    # macOS runners sometimes never start (2026-12-16: three jobs cancelled after 15 minutes
+    # with no runner assigned, one macOS job at a time ran), so there is one macOS job, it
+    # informs rather than gates, and publish.yml leaves it out. Linux results gate.
     continue-on-error: ${{ matrix.os == 'macos-latest' }}
     timeout-minutes: 30
     strategy:
@@ -69,8 +75,11 @@ jobs:
       matrix:
         # Python 3.13+ has ABI issues with fusionscript — see CLAUDE.md; 3.13
         # is covered by the informational py313 job below.
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(inputs.skip_macos && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
         python-version: ["3.11", "3.12"]
+        exclude:
+          - os: macos-latest
+            python-version: "3.11"
     steps:
       - uses: actions/checkout@v5
 
