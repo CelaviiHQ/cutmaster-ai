@@ -305,7 +305,16 @@ jobs:
         run: python3 scripts/gen_plugin_folder.py --check
 
       - name: Lock is current for the pinned release
-        run: uv lock --check
+        # Between a version bump and the re-lock the pinned release is not on PyPI yet (the
+        # publish run is what puts it there), so the check runs only once the lock names the pin.
+        run: |
+          pin=$(sed -nE 's/.*cutmaster-ai\[[^]]*\]==([0-9.]+).*/\1/p' pyproject.toml | head -1)
+          locked=$(python3 -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('uv.lock','rb'))['package'] if p['name'] == 'cutmaster-ai'))")
+          if [ "$pin" != "$locked" ]; then
+            echo "::notice::lock names $locked, pin is $pin: re-lock after $pin is on PyPI"
+          else
+            uv lock --check
+          fi
         working-directory: plugins/cutmaster-ai
 
       - name: Set up Node
