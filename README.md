@@ -110,6 +110,10 @@ Claude Code opens the repo's own `.mcp.json` automatically (`cd cutmaster-ai && 
 
 ### Route 2: the Claude Code plugin
 
+```
+/plugin install cutmaster-ai --marketplace CelaviiHQ/cutmaster-ai
+```
+
 The plugin bundles the server, the skills, the agents and the safety hooks. In the plugin build, **code execution is off** (`CUTMASTER_DISABLE_CODE_EXECUTION=1`, see [Safety](#safety)). Install and local-testing steps are in [docs/SETUP.md](docs/SETUP.md#5-claude-code-plugin). Skills appear namespaced, for example `/cutmaster-ai:deliver` and `/cutmaster-ai:cut`.
 
 ### Check the setup
