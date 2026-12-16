@@ -96,6 +96,7 @@ typeCheckingMode = "basic"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # tests import shared helpers as `tests.<module>`
 asyncio_mode = "auto"
 addopts = "-m 'not live'"
 markers = [
