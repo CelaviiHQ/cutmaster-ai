@@ -37,6 +37,7 @@ from ..errors import (
     ConfirmationRequired,
     InvalidAddress,
     TimelineNotFound,
+    TrapRefused,
     WriteNotApplied,
     api_has,
     safe_resolve_call,
@@ -44,6 +45,7 @@ from ..errors import (
 from ..readback import ai_result
 from ..resolve import _boilerplate, _require_studio, api_constant, build_at_least
 from .media_pool import (
+    _read_marks,
     _resolve_bin,
     _resolve_clip,
     read_status_job,
@@ -631,6 +633,59 @@ _DEBLUR_KEYS = frozenset(
 )
 
 
+#: Measured on 21.2.1.7 (2026-12-15, ``api_verification.md``).  ``RemoveMotionBlur`` is not a hang:
+#: it blocks the whole scripting bridge (no other call is answered, nor a probe) until the deblurred
+#: copy is written to ``~/DaVinci Resolve Media/<project>/Renders``.  320x180 clips: 12 frames 43.0 s,
+#: 36 frames 127.4 s and 119.1 s (default output 1920x1080: about 3.3 s per frame plus 4 s); with
+#: ``RenderAtSourceRes`` 12 frames 6.0 s, 36 frames 14.3 s, and a 640x360 clip of 144 frames 47.2 s
+#: (about 0.35 s per frame).  ``UseExtremeMode`` did not change the time (12 frames: 36.0 s).  The
+#: 12 Dec "no return in 300 s" was 144 frames at 1920x1080 output: about 480 s.
+_BLUR_FIXED_S = 4.0
+_BLUR_S_PER_FRAME = 3.3
+_BLUR_S_PER_FRAME_SOURCE_RES = 0.35
+_BLUR_OUTPUT_PIXELS = 1920 * 1080  # default output size when RenderAtSourceRes is off
+_BLUR_MEASURED_SOURCE_PIXELS = 640 * 360  # largest source measured at source resolution
+_BLUR_MAX_BLOCKING_S = 120.0
+
+
+def _clip_frames_and_pixels(clip, use_marks: bool) -> tuple[int, int]:
+    """``(frames to process, pixels per frame)``; 0 for what Resolve does not report."""
+    props = compat.get_clip_property(clip)
+    try:
+        frames = int(float(props.get("Frames") or 0))
+    except (TypeError, ValueError):
+        frames = 0
+    if use_marks and callable(getattr(clip, "GetMarkInOut", None)):
+        video = _read_marks(clip).get("video") or {}
+        if "in" in video and "out" in video:
+            frames = max(0, int(video["out"]) - int(video["in"]) + 1)
+    try:
+        width, height = (int(v) for v in str(props.get("Resolution") or "").lower().split("x"))
+    except ValueError:
+        width = height = 0
+    return frames, width * height
+
+
+def blur_blocking_estimate(clips, options: dict | None) -> float:
+    """Seconds ``RemoveMotionBlur`` is expected to block Resolve for ``clips`` (see the constants)."""
+    options = options or {}
+    source_res = bool(options.get("RenderAtSourceRes", False))
+    use_marks = options.get("UseMarkInMarkOut", True) is not False
+    total = 0.0
+    for clip in clips:
+        frames, pixels = _clip_frames_and_pixels(clip, use_marks)
+        if frames <= 0:
+            continue
+        if source_res:
+            per_frame = _BLUR_S_PER_FRAME_SOURCE_RES * max(
+                1.0, pixels / _BLUR_MEASURED_SOURCE_PIXELS
+            )
+        else:
+            per_frame = _BLUR_S_PER_FRAME * max(1.0, pixels / _BLUR_OUTPUT_PIXELS)
+        total += _BLUR_FIXED_S + frames * per_frame
+    return total
+
+
 @mcp.tool
 @safe_resolve_call
 def cutmaster_remove_motion_blur(
@@ -639,17 +694,23 @@ def cutmaster_remove_motion_blur(
     options: dict | None = None,
     confirm: bool = False,
     background: bool = False,
+    max_blocking_seconds: float = _BLUR_MAX_BLOCKING_S,
 ) -> str:
     """Render deblurred copies of a clip or bin (``RemoveMotionBlur``, 21.0+, Studio).
 
-    RENDERS NEW MEDIA and BLOCKS the scripting bridge until done (on 21.2.1.7 a 6 s 640x360 clip
-    did not return in 5 minutes and no file appeared), so ``confirm=true`` is required.  The
-    source stays.  Returns ``[{source_id, new_id, new_name}]``.  Only the mark in/out range is
-    processed by default (``cutmaster_set_clip_marks``).  ``options`` (``DeblurOptions``, sent
-    as given): ``FileName`` (default ``'%{Source Name} Deblur'``), ``Format``, ``Codec``,
-    ``EncodingProfile`` (H.264/H.265), ``Encoder`` (``Native``/``MainConcept``, H.265),
-    ``UseExtremeMode`` (True), ``UseMarkInMarkOut`` (True), ``RenderAtSourceRes`` (False),
-    ``UseMoreGpuMemory`` (False).
+    RENDERS NEW MEDIA and BLOCKS the scripting bridge until done, so ``confirm=true`` is required.
+    It is slow, not hung (measured on 21.2.1.7): the default output is 1920x1080 at about 3.3 s
+    per frame (36 frames of a 320x180 clip took 2 minutes, 144 frames about 8 minutes) and while it
+    runs Resolve answers no other call.  With ``RenderAtSourceRes`` true it is about 0.35 s per
+    frame (144 frames of 640x360: 47 s).  The call is refused before it starts when the estimate
+    for the frames in scope exceeds ``max_blocking_seconds`` (default 120): narrow the range
+    (``cutmaster_set_clip_marks``; only the mark in/out range is processed by default), set
+    ``RenderAtSourceRes`` true, or raise ``max_blocking_seconds`` deliberately.  The copy is written
+    to ``~/DaVinci Resolve Media/<project>/Renders``.  The source stays.  Returns
+    ``[{source_id, new_id, new_name}]``.  ``options`` (``DeblurOptions``, sent as given):
+    ``FileName`` (default ``'%{Source Name} Deblur'``), ``Format``, ``Codec``, ``EncodingProfile``
+    (H.264/H.265), ``Encoder`` (``Native``/``MainConcept``, H.265), ``UseExtremeMode`` (True),
+    ``UseMarkInMarkOut`` (True), ``RenderAtSourceRes`` (False), ``UseMoreGpuMemory`` (False).
 
     Args:
         target: Clip id or name, or bin id or path.
@@ -658,6 +719,8 @@ def cutmaster_remove_motion_blur(
         confirm: Required: this renders media and blocks Resolve.
         background: Run as a background job and return a ``job_id`` at once
             (``cutmaster_job_status`` gives the result); Resolve is still busy meanwhile.
+        max_blocking_seconds: Longest estimated block accepted; the estimate is frames x measured
+            seconds per frame (a clip whose frame count Resolve does not report is not estimated).
     """
     if options is not None and (not isinstance(options, dict) or set(options) - _DEBLUR_KEYS):
         raise InvalidAddress(f"options must be an object with keys from {sorted(_DEBLUR_KEYS)}")
@@ -669,11 +732,30 @@ def cutmaster_remove_motion_blur(
     if background:
         return run_as_job(
             "remove_motion_blur",
-            lambda: cutmaster_remove_motion_blur(target, scope, options, confirm=True),
+            lambda: cutmaster_remove_motion_blur(
+                target,
+                scope,
+                options,
+                confirm=True,
+                max_blocking_seconds=max_blocking_seconds,
+            ),
         )
     _require_studio("RemoveMotionBlur")
     _, _, mp = _boilerplate()
     obj, clips = _ai_scope(mp, scope, target)
+    estimate = blur_blocking_estimate(clips, options)
+    if estimate > max_blocking_seconds:
+        raise TrapRefused(
+            f"RemoveMotionBlur would block Resolve for about {estimate:.0f} s "
+            f"(limit {max_blocking_seconds:g} s); measured on 21.2.1.7: about 3.3 s per frame at "
+            "the default 1920x1080 output and about 0.35 s per frame with RenderAtSourceRes, and "
+            "no other call is answered meanwhile.",
+            symbol="MediaPoolItem.RemoveMotionBlur",
+            remediation=(
+                "Process fewer frames (cutmaster_set_clip_marks), pass options "
+                "{'RenderAtSourceRes': true}, or raise max_blocking_seconds."
+            ),
+        )
     with resolve_gate.long_resolve_op("remove_motion_blur"):
         raw = (
             obj.RemoveMotionBlur(options or {})

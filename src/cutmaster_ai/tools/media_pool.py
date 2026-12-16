@@ -2051,9 +2051,14 @@ def cutmaster_monitor_growing_file(clip_name: str = "", clip_id: str = "") -> st
     """Ask Resolve to keep watching a clip's file while it grows (``MonitorGrowingFile``, 20.0+).
 
     Resolve returns a bool and nothing readable changes (``File Path``, ``Duration`` stay), so the
-    result reports that bool, the path and the file size.  It is not a cache refresh.  The watcher
-    cannot be stopped from the API: on 21.2.1.7 Resolve logged "Recording for <file> has stopped"
-    every 2 s afterwards, until the pool item was deleted.
+    result reports that bool, the path and the file size.  It is not a cache refresh.  Measured on
+    21.2.1.7 (2026-12-15): it returns at once and never froze Resolve (8 runs: finished files, a
+    file being written by ffmpeg, repeated calls, a render and a project reload while watched), and
+    a clip that points at a growing file reports a growing ``Frames`` whether or not this was
+    called.  The watcher cannot be stopped from the API and deleting the pool item does not stop
+    it: from 30 to 50 s after a call Resolve may log "Recording for <file> has stopped" every 2 s
+    (about 100 bytes a second into its rotating log), until the project is closed and opened
+    again.  Calls do not stack.
 
     Args:
         clip_name: Clip name (ambiguous names are an error).
@@ -2068,8 +2073,22 @@ def cutmaster_monitor_growing_file(clip_name: str = "", clip_id: str = "") -> st
         raise WriteNotApplied(f"MonitorGrowingFile returned False for {clip.GetName()!r}")
     size = os.path.getsize(path) if path and os.path.isfile(path) else None
     return json.dumps(
-        {"unique_id": clip.GetUniqueId(), "resolve_returned": True, "file_path": path, "size": size}
+        {
+            "unique_id": clip.GetUniqueId(),
+            "resolve_returned": True,
+            "file_path": path,
+            "size": size,
+            "note": MONITOR_GROWING_NOTE,
+        }
     )
+
+
+#: What the result says about the watcher (measured 21.2.1.7, ``api_verification.md``).
+MONITOR_GROWING_NOTE = (
+    "Resolve's watcher cannot be stopped from the API; it may log 'Recording for <file> has "
+    "stopped' every 2 s until the project is closed and reopened (deleting the pool item does not "
+    "stop it). A clip on a growing file reports a growing Frames without this call."
+)
 
 
 # ---------------------------------------------------------------------------

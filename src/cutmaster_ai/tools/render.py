@@ -98,7 +98,20 @@ def _job_entry(project, job_id: str) -> dict | None:
     return None
 
 
-def _unrenderable_reason(entry: dict | None) -> str | None:
+def _timeline_has_audio(project, name: str) -> bool | None:
+    """True when the named timeline has an item on an audio track; None when unreadable."""
+    try:
+        for i in range(1, int(project.GetTimelineCount() or 0) + 1):
+            tl = project.GetTimelineByIndex(i)
+            if tl and tl.GetName() == name:
+                n = int(tl.GetTrackCount("audio") or 0)
+                return any(tl.GetItemListInTrack("audio", t) for t in range(1, n + 1))
+    except Exception:
+        return None
+    return None
+
+
+def _unrenderable_reason(entry: dict | None, project=None) -> str | None:
     """Why a queued job entry can never render, or ``None``.
 
     Measured on 21.2.1.7: a job that asks for video in the audio-only ``Wave`` format
@@ -106,6 +119,9 @@ def _unrenderable_reason(entry: dict | None) -> str | None:
     queues) and a job that exports no video in a video format (``IsExportVideo`` False with an
     empty ``OutputFilename``) both start, never reach 0%, leave ``IsRenderingInProgress`` True and
     block every later job until Resolve is restarted.  A job like that must not be started.
+    With ``project``, an audio-only job of a timeline with no audio items is refused too
+    (measured 2026-12-15 on ``T1`` and ``L5-C``: it sits at "Ready for background render" and
+    every later job stalls until a relaunch).
     """
     if not isinstance(entry, dict):
         return None
@@ -122,6 +138,16 @@ def _unrenderable_reason(entry: dict | None) -> str | None:
             "the job exports no video in a video format and has no output file name; Resolve "
             "starts it, never renders it and blocks the render queue until it is restarted. "
             "Load the 'Audio Only' preset (Wave) for an audio-only render"
+        )
+    if (
+        export_video is False
+        and project is not None
+        and entry.get("TimelineName")
+        and _timeline_has_audio(project, entry["TimelineName"]) is False
+    ):
+        return (
+            "the job exports audio only but its timeline has no audio items; Resolve never "
+            "renders it and blocks the render queue until it is restarted"
         )
     return None
 
@@ -1189,7 +1215,7 @@ def cutmaster_add_render_job(target_dir: str = "", create_dir: bool = False) -> 
             )
         job_id = project.AddRenderJob()
         entry = _job_entry(project, job_id) if job_id else None
-        reason = _unrenderable_reason(entry)
+        reason = _unrenderable_reason(entry, project)
         if reason:
             project.DeleteRenderJob(job_id)
             raise RenderError(
@@ -1287,7 +1313,7 @@ def cutmaster_start_render(job_ids: list[str] | None = None, interactive: bool =
         if not ids:
             raise AddressNotFound("The render queue has no pending jobs.", unresolved=[])
     for job_id in ids:
-        reason = _unrenderable_reason(_job_entry(project, job_id))
+        reason = _unrenderable_reason(_job_entry(project, job_id), project)
         if reason:
             raise RenderError(
                 f"Job {job_id} was not started: {reason}.",

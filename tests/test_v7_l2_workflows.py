@@ -846,7 +846,13 @@ def test_classify_and_intellisearch_and_blur_run_as_jobs_on_request(pool_ai):
 
     blur = clip_of(pool_ai, "c-wav")
     blur.blur_result = clip_of(pool_ai, "c-take2")
-    out = run(clip_ai.cutmaster_remove_motion_blur, "c-wav", confirm=True, background=True)
+    out = run(
+        clip_ai.cutmaster_remove_motion_blur,
+        "c-wav",
+        confirm=True,
+        background=True,
+        max_blocking_seconds=900,
+    )
     snap = wait_job(out["job_id"])
     assert snap["state"] == "done" and json.loads(snap["result"])[0]["new_id"] == "c-take2"
 

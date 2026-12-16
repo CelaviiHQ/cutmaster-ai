@@ -488,6 +488,36 @@ def test_a_normal_job_is_not_mistaken_for_a_hanging_one():
     assert _render._unrenderable_reason(None) is None
 
 
+def test_an_audio_only_job_of_a_timeline_without_audio_is_refused():
+    # Measured 2026-12-15 on T1 and L5-C: the job never renders and stalls every later job.
+    class TL:
+        def __init__(self, name, audio):
+            self.name, self.audio = name, audio
+
+        def GetName(self):
+            return self.name
+
+        def GetTrackCount(self, kind):
+            return 1 if kind == "audio" else 0
+
+        def GetItemListInTrack(self, kind, i):
+            return self.audio
+
+    class P:
+        tls = [TL("silent", []), TL("talk", ["a1"])]
+
+        def GetTimelineCount(self):
+            return len(self.tls)
+
+        def GetTimelineByIndex(self, i):
+            return self.tls[i - 1]
+
+    job = {"IsExportVideo": False, "VideoFormat": "Wave", "OutputFilename": "a.wav"}
+    assert "no audio items" in _render._unrenderable_reason({**job, "TimelineName": "silent"}, P())
+    assert _render._unrenderable_reason({**job, "TimelineName": "talk"}, P()) is None
+    assert _render._unrenderable_reason({**job, "TimelineName": "gone"}, P()) is None
+
+
 def test_delete_jobs_are_verified_and_refuse_index_ids(world, project):
     (job,) = _queue(project)
     with pytest.raises(ValueError, match="index"):

@@ -393,7 +393,7 @@ def _prepare_job(
                     )
                 if entry.get("TargetDir") and not _same_dir(entry["TargetDir"], target):
                     problems.append(f"TargetDir is {entry['TargetDir']!r}, not {target!r}")
-            reason = _unrenderable_reason(entry)
+            reason = _unrenderable_reason(entry, project)
             if reason:
                 problems.append(reason)
             if problems:

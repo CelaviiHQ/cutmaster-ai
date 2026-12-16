@@ -249,6 +249,8 @@ def test_monitor_growing_file_reports_the_bool_and_size(pool, tmp_path):
     clip(pool, "c-mov").props["File Path"] = str(f)
     out = run(mpt.cutmaster_monitor_growing_file, clip_id="c-mov")
     assert out["resolve_returned"] is True and out["size"] == 5
+    # measured 21.2.1.7: the watcher cannot be stopped from the API; the result says so
+    assert "closed and reopened" in out["note"] and "does not stop it" in out["note"]
 
 
 def test_relink_variants_are_destructive_in_the_registry():
@@ -930,18 +932,98 @@ def test_remove_motion_blur_needs_confirm_and_renders_a_new_item(pool):
         "c-mov",
         confirm=True,
         options={"UseExtremeMode": False},
+        max_blocking_seconds=900,  # the fake clip reports 100 frames at 1920x1080
     )
     assert out == [{"source_id": "c-mov", "new_id": "c-wav", "new_name": "A001.wav"}]
     assert clip(pool, "c-mov").calls[-1] == ("RemoveMotionBlur", {"UseExtremeMode": False})
 
 
+def _blur_clip(pool, frames, resolution="640x360"):
+    c = clip(pool, "c-mov")
+    c.props.update({"Frames": str(frames), "Resolution": resolution})
+    c.blur_result = clip(pool, "c-wav")
+    return c
+
+
+def test_remove_motion_blur_refuses_a_long_block_before_calling_resolve(pool):
+    # measured 21.2.1.7: about 3.3 s per frame at the default 1920x1080 output, bridge blocked
+    c = _blur_clip(pool, 144)
+    text = err(clip_ai.cutmaster_remove_motion_blur, "c-mov", confirm=True)
+    assert "TRAP_REFUSED" in text and "RenderAtSourceRes" in text and "3.3 s per frame" in text
+    assert c.calls == []
+
+
+def test_remove_motion_blur_runs_when_the_measured_estimate_fits(pool):
+    c = _blur_clip(pool, 144)  # 144 frames at source resolution: measured 47.2 s
+    out = run(
+        clip_ai.cutmaster_remove_motion_blur,
+        "c-mov",
+        confirm=True,
+        options={"RenderAtSourceRes": True},
+    )
+    assert out[0]["new_id"] == "c-wav"
+    assert c.calls[-1] == ("RemoveMotionBlur", {"RenderAtSourceRes": True})
+
+
+def test_remove_motion_blur_counts_only_the_mark_range_and_honours_the_limit(pool):
+    c = _blur_clip(pool, 144)
+    c.marks = {"video": {"in": 10, "out": 39}}  # 30 frames: 4 + 30 * 3.3 = 103 s
+    run(clip_ai.cutmaster_remove_motion_blur, "c-mov", confirm=True)
+    assert len(c.calls) == 1
+    c.calls.clear()
+    # the same clip without the mark range being used is 144 frames again
+    text = err(
+        clip_ai.cutmaster_remove_motion_blur,
+        "c-mov",
+        confirm=True,
+        options={"UseMarkInMarkOut": False},
+    )
+    assert "TRAP_REFUSED" in text and c.calls == []
+    run(
+        clip_ai.cutmaster_remove_motion_blur,
+        "c-mov",
+        confirm=True,
+        options={"UseMarkInMarkOut": False},
+        max_blocking_seconds=900,
+    )
+    assert len(c.calls) == 1
+
+
+def test_blur_estimate_matches_the_measured_runs():
+    class C:
+        def __init__(self, frames, res):
+            self.p = {"Frames": str(frames), "Resolution": res}
+
+        def GetClipProperty(self, name=None):
+            return dict(self.p) if name is None else self.p.get(name)
+
+    est = clip_ai.blur_blocking_estimate
+    # measured 21.2.1.7 (320x180): 12 frames 43.0 s, 36 frames 119 to 127 s at 1920x1080 output
+    assert 40 <= est([C(12, "320x180")], None) <= 50
+    assert 115 <= est([C(36, "320x180")], {}) <= 135
+    # at source resolution: 12 frames 6.0 s, 36 frames 14.3 s, 144 frames of 640x360 47.2 s
+    opts = {"RenderAtSourceRes": True}
+    assert 6 <= est([C(12, "320x180")], opts) <= 12
+    assert 14 <= est([C(36, "320x180")], opts) <= 25
+    assert 47 <= est([C(144, "640x360")], opts) <= 65
+    assert est([C(0, "640x360")], None) == 0.0  # unreported frame count is not estimated
+
+
 def test_remove_motion_blur_folder_form_pairs_and_failures(pool):
     day1 = pool.root.subs[0].subs[0]
     day1.RemoveMotionBlur = lambda options=None: [[clip(pool, "c-mov"), clip(pool, "c-take1")]]
-    out = run(clip_ai.cutmaster_remove_motion_blur, "Footage/Day1", scope="bin", confirm=True)
+    out = run(
+        clip_ai.cutmaster_remove_motion_blur,
+        "Footage/Day1",
+        scope="bin",
+        confirm=True,
+        max_blocking_seconds=900,
+    )
     assert out[0]["source_id"] == "c-mov" and out[0]["new_id"] == "c-take1"
     clip(pool, "c-wav").blur_result = "Required package is not installed."
-    assert "not installed" in err(clip_ai.cutmaster_remove_motion_blur, "c-wav", confirm=True)
+    assert "not installed" in err(
+        clip_ai.cutmaster_remove_motion_blur, "c-wav", confirm=True, max_blocking_seconds=900
+    )
     assert "INVALID_ADDRESS" in err(
         clip_ai.cutmaster_remove_motion_blur, "c-wav", confirm=True, options={"Nope": 1}
     )

@@ -34,6 +34,8 @@ P = _Raw()
 def world(monkeypatch):
     resolve = FakeResolve()
     install(monkeypatch, resolve, _project)
+    # never read the real Resolve log from an offline test
+    monkeypatch.setattr(_project, "fusion_page_loaded_this_session", lambda *a, **k: False)
     return resolve
 
 
@@ -433,6 +435,52 @@ def test_color_science_managed_means_v2_and_v1_by_full_name(world):
     with pytest.raises(WriteNotApplied):
         world.pm.current.frozen.add("colorScienceMode")
         P.cutmaster_set_color_science_mode("acescct")
+
+
+def test_color_science_write_is_refused_after_the_fusion_page_loaded(world, monkeypatch):
+    # measured 21.2.1.7: 4 of 9 writes after the first Fusion page load froze Resolve for good
+    world.pm.current.settings["colorScienceMode"] = "davinciYRGB"
+    monkeypatch.setattr(_project, "fusion_page_loaded_this_session", lambda *a, **k: True)
+    with pytest.raises(TrapRefused, match="Fusion::FusionApp::SyncProjectSettings") as exc:
+        P.cutmaster_set_color_science_mode("managed")
+    assert exc.value.symbol == "Project.SetSettings(colorScienceMode)"
+    assert "acknowledge_trap" in exc.value.remediation
+    assert world.pm.current.settings["colorScienceMode"] == "davinciYRGB"
+    # every other route to the key is refused the same way
+    with pytest.raises(TrapRefused):
+        P.cutmaster_set_project_setting("colorScienceMode", "acescct")
+    with pytest.raises(TrapRefused):
+        P.set_color_space_keys(world.pm.current, {"colorScienceMode": "acescct"})
+    # the caller can accept the risk
+    out = _out(P.cutmaster_set_color_science_mode("managed", acknowledge_trap=True))
+    assert out["verified"] and out["readback"] == "davinciYRGBColorManagedv2"
+    # and the Fusion page being open counts even when the log cannot be read
+    monkeypatch.setattr(_project, "fusion_page_loaded_this_session", lambda *a, **k: None)
+    world.page = "fusion"
+    with pytest.raises(TrapRefused, match="is open now"):
+        P.cutmaster_set_color_science_mode("yrgb")
+    world.page = "edit"
+    assert _out(P.cutmaster_set_color_science_mode("yrgb"))["verified"]
+
+
+def test_fusion_page_loaded_this_session_reads_the_resolve_log(tmp_path):
+    log = tmp_path / "davinci_resolve.log"
+    start = "0x1f | Main                 | INFO  | 2026-12-15 22:18:21,464 | Running DaVinci Resolve Studio v21.2.1.0007\n"
+    old_load = "0x1f | Fusion               | INFO  | 2026-12-15 21:54:19,966 | Started FusionAudio Worker thread\n"
+    page = "0x1f | SyManager.Signals    | INFO  | 2026-12-15 22:19:29,777 | Main view page is changed to 16\n"
+    other = "0x1f | SyManager.Signals    | INFO  | 2026-12-15 22:19:31,022 | Main view page is changed to 2\n"
+    log.write_text(old_load + start + other)  # the load belongs to an earlier Resolve run
+    assert _project.fusion_page_loaded_this_session(log) is False
+    log.write_text(old_load + start + other + page + other)
+    assert _project.fusion_page_loaded_this_session(log) is True
+    log.write_text(page)  # no start line left in a rotated log: any load counts
+    assert _project.fusion_page_loaded_this_session(log) is True
+    assert _project.fusion_page_loaded_this_session(tmp_path / "missing.log") is None
+
+
+def test_other_settings_are_not_page_gated(world):
+    world.page = "fusion"
+    assert _out(P.cutmaster_set_project_setting("timelineResolutionWidth", "1280"))["verified"]
 
 
 def test_color_space_keys_are_written_in_order_one_per_call(world):

@@ -746,15 +746,16 @@
   "symbol": "MediaPoolItem.MonitorGrowingFile(watcher)",
   "api_symbol": "MediaPoolItem.MonitorGrowingFile",
   "object": "MediaPoolItem",
-  "reality": "Returns True and changes nothing readable, but starts a watcher: Resolve's log then repeats 'Recording for <file> has stopped' every 2 seconds. No API stops it; deleting the pool item did. Counted among the calls that wedged Resolve earlier (not isolated yet).",
-  "recommended": "Do not call it from a tool; if it was called, delete the media pool item.",
+  "reality": "Returns True at once and changes nothing readable; never froze Resolve in 8 isolated runs (finished files, a file ffmpeg was writing, repeated calls, a render and a project reload while watched). A clip that points at a growing file reports a growing Frames whether or not it was called. From 30 to 50 s after a call Resolve may log 'Recording for <file> has stopped' every 2 s (the watcher; calls do not stack). Deleting the pool item does NOT stop it (the 12 Dec note that it did was Resolve crashing and being relaunched: SIGSEGV crash dump at 20:05:18 in ResolveDebug_C3.txt, not attributable to this call). Closing and reopening the project stops it, but the watcher can come back after a relaunch while the item is still in the project.",
+  "recommended": "Safe to call; not needed to follow a growing file. The tool result says the watcher cannot be stopped; remove the item and reload the project to end it.",
   "evidence": "LIVE 21.2.1.7",
   "build": "21.2.1.7",
   "scope": "api",
   "status": "behavior",
-  "guard": null,
+  "guard": "cutmaster_ai.tools.media_pool.cutmaster_monitor_growing_file",
   "lane_step": [
-   "L2-P-009"
+   "L2-P-009",
+   "L2-P-021"
   ],
   "source": "ours"
  },
@@ -804,6 +805,93 @@
   "guard": null,
   "lane_step": [
    "L0-G-005"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "MediaPoolItem.RemoveMotionBlur(duration)",
+  "api_symbol": "MediaPoolItem.RemoveMotionBlur",
+  "object": "MediaPoolItem",
+  "reality": "Blocks the whole scripting bridge (no call and no probe is answered) until the deblurred copy exists in ~/DaVinci Resolve Media/<project>/Renders; it is slow, not hung. Default output is 1920x1080 at about 3.3 s per frame plus 4 s (320x180: 12 frames 43.0 s, 36 frames 127.4 s and 119.1 s); with RenderAtSourceRes about 0.35 s per frame (12 frames 6.0 s, 36 frames 14.3 s, 144 frames of 640x360 47.2 s). UseExtremeMode did not change the time (12 frames 36.0 s). The 12 Dec 'no return in 300 s' was 144 frames at 1080p, about 480 s; the client watchdog ended the probe while Resolve went on working.",
+  "recommended": "Estimate frames x seconds per frame before calling; process less (mark in/out), pass RenderAtSourceRes, or raise max_blocking_seconds on purpose.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.tools.clip_ai.cutmaster_remove_motion_blur",
+  "lane_step": [
+   "L2-P-019",
+   "L2-W-006"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Project.SetSettings(colorScienceMode)",
+  "api_symbol": "Project.SetSettings",
+  "object": "Project",
+  "reality": "After the Fusion page has been loaded in a Resolve session, a colorScienceMode write can deadlock Resolve for good: the main thread sits in Fusion::FusionApp::SyncProjectSettings (a Fusion UI action calling into fusionscript) waiting for a mutex held by a Fusion RenderTask, while the scripting thread waits for the main thread. 4 freezes in 9 runs where the write came 1.3 to 9 s after the first Fusion page load (two writes 0.8 s apart on the Fusion page, twice; a first write on the Edit page 1 s and 7 s after leaving it; the tool path once), recovered by nothing (11 minutes), SIGTERM ignored, SIGKILL needed. Never froze while the Fusion page had not been loaded in the session (8 runs, including a timeline with a Fusion comp, writes 1 s apart, all five modes round tripping in 0.00 s), and 4 runs after a load passed, so waiting does not make it safe. The 12 Dec freeze (same stack) was this.",
+  "recommended": "Change colour science before the Fusion page is opened in the session (restart Resolve first), or in the UI; the tool refuses once the Resolve log shows a Fusion page load, unless acknowledge_trap=true.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": "cutmaster_ai.tools.project._require_safe_for_color_framework",
+  "lane_step": [
+   "L1-R-013",
+   "L1-R-014",
+   "L5-P-020"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Project.SetSettings(colorAcesIDT)",
+  "api_symbol": "Project.SetSettings",
+  "object": "Project",
+  "reality": "colorAcesIDT and colorAcesODT refuse every value outside ACES mode (acescct/acescc), bogus or not. In acescct an IDT installed under ACES Transforms/IDT is accepted by its file stem ('CM_W3_aces_idt' True; with '.dctl' or a path False; 'Bogus' False; 'No Input Transform' True) but GetSetting then reads '' instead of the name. The matching ODT stem was refused on the same run (cause not found; the file was in ACES Transforms/ODT and Resolve had been restarted). colorSpaceInput refuses 'ACEScct', 'ACES AP1' and bogus values in acescct too. Settings returned to the original afterwards.",
+  "recommended": "Write the IDT by file stem; do not verify it by readback (reads empty); an unverified ODT write is not a proof either way.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L5-P-020",
+   "L5-P-025"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "Project.StartRendering(audio-only, no audio items)",
+  "api_symbol": "Project.StartRendering",
+  "object": "Project",
+  "reality": "An audio-only (Wave, 'Audio Only' preset) job for a timeline with no audio clips (measured on L5-C, a Fusion-comp item, and on T1, plain video) stays at 'Ready for background render' for as long as it is watched (60 s): the render helper process boots (Create Decoder ... -12906 lines, Fusion init) and then logs nothing; no 'Background render job finished' line. The queue then ignores every later job, even a valid one on a timeline with audio (L6-W010, which rendered in 1.2 to 2.5 s before), until Resolve is relaunched (measured twice). Deleting the job and StopRendering do not clear it.",
+  "recommended": "Check that the timeline has audio items before queueing an audio-only render; relaunch Resolve after a job that never leaves 'Ready for background render'.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L1-P-017",
+   "L2-W-006"
+  ],
+  "source": "ours"
+ },
+ {
+  "symbol": "MediaPoolItem.TranscribeAudio / Folder.TranscribeAudio / Timeline.CreateSubtitlesFromAudio(built-in)",
+  "api_symbol": "MediaPoolItem.TranscribeAudio",
+  "object": "MediaPoolItem",
+  "reality": "Isolated, none froze, crashed or blocked Resolve and none stopped audio-only WAV renders dispatching: clip transcription 4.6 s (a repeat on an already transcribed clip returns True with status Inactive at once and starts nothing), folder 1.1 s for a 7.6 s WAV, a root bin (9 clips with audio, others skipped) 4.6 s; status Initializing, Analyzing, Complete; the bridge answered throughout; WAV renders after each completed in 1.2 to 2.5 s. A second CreateSubtitlesFromAudio while one runs returns None at once (no hang); on a timeline with no audio it returns False and the status reads Failed with the reason (also on a Fusion-comp timeline; the 12 Dec SIGSEGV 3 s after an 'Auto Caption' line on L5-K2 did not repeat). 'BgTranscribeManager: Helper disconnected, failed to transcribe job' is NOT a transcription failure: it is logged by the render helper process when it idles out 2 min 1 s to 2 min 2 s after its last background render job finished (12 Dec: jobs finished 18:04:26, 18:10:34, 18:13:08, 18:15:52, lines at 18:06:28, 18:12:36, 18:15:10, 18:17:54; 15 Dec: job finished 22:45:34, line at 22:47:36 after 'Starting terminate sequence' at 22:47:35, written by the helper process) or when Resolve itself quits. The next render then boots a fresh helper (first job 5.6 to 9.7 s to leave 'Ready for background render' instead of 0.5 to 1 s).",
+  "recommended": "Safe to run; read the Transcription Status of the clip, not only the project status.",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "L2-W-006",
+   "L2-P-021",
+   "L8-E-030"
   ],
   "source": "ours"
  }

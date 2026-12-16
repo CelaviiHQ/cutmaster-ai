@@ -18,6 +18,7 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 from typing import Any
 
 from .. import addressing, compat, readback
@@ -946,8 +947,73 @@ def _setting_text(value: Any) -> str:
     )
 
 
-def _write_setting_checked(project, key: str, value: Any) -> dict:
+#: Measured on 21.2.1.7 (2026-12-15, ``api_verification.md``).  A ``colorScienceMode`` write froze
+#: Resolve for good (main thread in ``Fusion::FusionApp::SyncProjectSettings`` waiting for a mutex
+#: held by a Fusion ``RenderTask``, while the scripting thread waits for the main thread; never
+#: recovered in 11 minutes, ignored SIGTERM) in 4 of 9 runs where the Fusion page had been loaded
+#: for the first time in the session just before the write (a write 1.3 to 2.5 s after the load,
+#: and one 9 s after it, from the Edit page).  It never froze (8 runs) while the Fusion page had
+#: not been loaded in the session (Edit page, also on a timeline with a Fusion comp, writes 1 s
+#: apart), and 4 runs after the Fusion page was loaded passed (3 s to 15 s dwell, or an
+#: already-loaded page), so the race is not a matter of waiting.  Resolve's log shows the load:
+#: ``Fusion | Started FusionAudio Worker thread`` once per session, ``Main view page is changed
+#: to 16`` on each visit.
+_COLOR_FRAMEWORK_KEYS = frozenset({"colorScienceMode"})
+_RESOLVE_STARTED = re.compile(r"\bMain\s+\|.*Running DaVinci Resolve")
+
+
+def _resolve_log_path() -> Path:
+    return (
+        Path.home()
+        / "Library/Application Support/Blackmagic Design/DaVinci Resolve/logs/davinci_resolve.log"
+    )
+
+
+def fusion_page_loaded_this_session(log_path: Path | None = None) -> bool | None:
+    """True when Resolve's log shows the Fusion page was loaded since Resolve started; None if unknown."""
+    path = log_path or _resolve_log_path()
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    session = text.splitlines()
+    for index in range(len(session) - 1, -1, -1):
+        if _RESOLVE_STARTED.search(session[index]):
+            session = session[index:]
+            break
+    return any(
+        "Started FusionAudio Worker thread" in line or "Main view page is changed to 16" in line
+        for line in session
+    )
+
+
+def _require_safe_for_color_framework(key: str, acknowledge_trap: bool = False) -> None:
+    """Refuse a colour-science write once the Fusion page was loaded in this Resolve session."""
+    if key not in _COLOR_FRAMEWORK_KEYS or acknowledge_trap:
+        return
+    resolve = get_resolve()
+    page = resolve.GetCurrentPage() if resolve else None
+    if page != "fusion" and not fusion_page_loaded_this_session():
+        return
+    raise TrapRefused(
+        f"Not writing {key}: the Fusion page was loaded in this Resolve session"
+        + (" and is open now" if page == "fusion" else "")
+        + ". On 21.2.1.7 that write froze Resolve for good in 4 of 9 runs (main thread in "
+        "Fusion::FusionApp::SyncProjectSettings); only a force-quit and relaunch recovered it.",
+        symbol="Project.SetSettings(colorScienceMode)",
+        remediation=(
+            "Change colour science before the Fusion page is opened (restart Resolve first), "
+            "set it in Project Settings in the UI, or pass acknowledge_trap=true to "
+            "cutmaster_set_color_science_mode and accept the risk of a frozen Resolve."
+        ),
+    )
+
+
+def _write_setting_checked(
+    project, key: str, value: Any, *, acknowledge_trap: bool = False
+) -> dict:
     """Write ``key`` and read it back: ``{key, requested, readback, verified}``."""
+    _require_safe_for_color_framework(key, acknowledge_trap)
     text = _setting_text(value)
     # '29.97 DF' reads back as 29.97 (the DF part lands in timelineDropFrameTimecode).
     expected = text.split()[0] if key == "timelineFrameRate" and _DF_RATE.fullmatch(text) else text
@@ -1118,8 +1184,15 @@ def _normalise_enum(value: str, table: dict[str, str], field: str) -> str:
 
 @mcp.tool
 @safe_resolve_call
-def cutmaster_set_color_science_mode(mode: str) -> str:
+def cutmaster_set_color_science_mode(mode: str, acknowledge_trap: bool = False) -> str:
     """Set the project's color science mode and read it back.
+
+    Refused once the Fusion page has been loaded in this Resolve session (read from Resolve's
+    log): on 21.2.1.7 such a write froze Resolve for good in 4 of 9 runs (Fusion's
+    ``SyncProjectSettings`` deadlocked with a Fusion render task); until the Fusion page is
+    loaded every mode round-trips in 0.00 s.  Restart Resolve, change it in the UI, or pass
+    ``acknowledge_trap=true`` to accept the risk.  Some changes only take effect after the
+    project reloads.
 
     Args:
         mode: One of ``davinciYRGB`` / ``davinciYRGBColorManaged`` /
@@ -1127,13 +1200,17 @@ def cutmaster_set_color_science_mode(mode: str) -> str:
             ``yrgb`` (-> ``davinciYRGB``) and ``managed`` (-> ``davinciYRGBColorManagedv2``,
             the current color-managed pipeline; the legacy v1 is reachable only by its
             full name ``davinciYRGBColorManaged``).
-
-    Some color-science changes only take effect after the project reloads.
+        acknowledge_trap: Write even though the Fusion page was loaded in this session.
     """
     _, project, _ = _boilerplate()
     canonical = _normalise_enum(mode, _COLOR_SCIENCE_MODES, "color science mode")
     return json.dumps(
-        _require_applied(_write_setting_checked(project, "colorScienceMode", canonical)), indent=2
+        _require_applied(
+            _write_setting_checked(
+                project, "colorScienceMode", canonical, acknowledge_trap=acknowledge_trap
+            )
+        ),
+        indent=2,
     )
 
 
