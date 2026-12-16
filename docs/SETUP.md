@@ -415,20 +415,35 @@ CutMaster AI is also a **Claude Code plugin**: the skills, the domain agents, th
 
 **Code execution is off in the plugin build.** The plugin starts the server with `CUTMASTER_DISABLE_CODE_EXECUTION=1`, so `cutmaster_execute_python`, `cutmaster_execute_lua` and the tools that install code Resolve later runs (`cutmaster_install_fuse`, `cutmaster_install_dctl`, `cutmaster_install_script`) are hidden and refuse if called. The `pip` and checkout installs leave them on, and the hook asks before each use. If you need code execution, register the server from the package or a checkout (section 3) instead of the plugin.
 
+**What the plugin needs on your machine.** Python 3.11 or later and [uv](https://docs.astral.sh/uv/). The plugin starts its server with `uv run --frozen --no-python-downloads` from a lock file, so it uses the Python you already have and never downloads one. macOS ships an older Python: install a current one first (for example `brew install python@3.12`).
+
+**What gets installed.** The plugin is the committed folder `plugins/cutmaster-ai/`, which `.claude-plugin/marketplace.json` points at (`./plugins/cutmaster-ai`). It holds the manifest, `skills/`, `agents/`, `hooks/`, a README and the locked server release (`pyproject.toml`, `uv.lock`, `server.py`), about forty files. Everything except those four hand-written files is generated from the repository root by `scripts/gen_plugin_folder.py`; `tests/test_plugin_folder.py` and CI fail when it drifts.
+
 ### 5.1 Building the Plugin
+
+After you change `skills/`, `agents/`, `hooks/` or `.claude-plugin/plugin.json`, regenerate and check the folder, then commit it:
+
+```bash
+python3 scripts/gen_plugin_folder.py           # rewrite plugins/cutmaster-ai/
+python3 scripts/gen_plugin_folder.py --check   # exit 1 when it differs (CI runs this)
+```
+
+To build a ZIP of the same folder:
 
 ```bash
 # Full plugin with MCP server + skills
 bash scripts/build-plugin.sh
 
-# Skills-only (no MCP server — useful for sharing with team)
+# Skills-only (no MCP server, no hooks: useful for sharing with a team)
 bash scripts/build-plugin.sh --skills-only
 
-# Specify venv path and output directory
-bash scripts/build-plugin.sh --venv /path/to/.venv --output ~/Desktop
+# Choose the output directory
+bash scripts/build-plugin.sh --output ~/Desktop
 ```
 
-The script writes `cutmaster-ai-plugin-v<version>.zip` (the version comes from `pyproject.toml`). Run `bash scripts/build-plugin.sh --help` for what the current build contains.
+The script writes `cutmaster-ai-plugin-v<version>.zip` (the version comes from `pyproject.toml`) and runs `claude plugin validate --profile directory` on it when the `claude` CLI is installed. Run `bash scripts/build-plugin.sh --help` for what the current build contains.
+
+The server release the plugin starts is the `cutmaster-ai[...]==X` pin in `plugins/cutmaster-ai/pyproject.toml`, with `uv.lock` beside it. `python scripts/bump_version.py X` moves the pin, the manifest version and the lock together (the lock needs X on PyPI: release first, or pass `--no-lock` and run `uv lock` in the folder afterwards).
 
 ### 5.2 Installing the Plugin
 
@@ -459,10 +474,11 @@ Once installed, skills are namespaced slash commands:
 During development, test the plugin without building a ZIP:
 
 ```bash
-claude --plugin-dir ./cutmaster-ai
+claude --plugin-dir ./plugins/cutmaster-ai
+claude plugin validate --profile directory --strict ./plugins/cutmaster-ai
 ```
 
-This loads the plugin directly from the project directory, using the `.claude-plugin/plugin.json` manifest and the `skills/`, `agents/` and `hooks/` directories.
+This loads the generated folder, the same one a marketplace install copies. `claude --plugin-dir .` also works from a checkout: it loads the repository's own `.claude-plugin/plugin.json` and the dev `.mcp.json`, which is not what users get.
 
 ---
 

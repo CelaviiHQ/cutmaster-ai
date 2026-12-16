@@ -116,7 +116,7 @@ Claude Code opens the repo's own `.mcp.json` automatically (`cd cutmaster-ai && 
 /plugin install cutmaster-ai --marketplace CelaviiHQ/cutmaster-ai
 ```
 
-The plugin bundles the server, the skills, the agents and the safety hooks. In the plugin build, **code execution is off** (`CUTMASTER_DISABLE_CODE_EXECUTION=1`, see [Safety](#safety)). Install and local-testing steps are in [docs/SETUP.md](docs/SETUP.md#5-claude-code-plugin). Skills appear namespaced, for example `/cutmaster-ai:deliver` and `/cutmaster-ai:cut`.
+The plugin bundles the server, the skills, the agents and the safety hooks. It needs Python 3.11 or later and [uv](https://docs.astral.sh/uv/) on your machine (it starts the server with `uv run --frozen --no-python-downloads` and downloads no Python). It installs from the generated `plugins/cutmaster-ai/` folder, not the whole repository. In the plugin build, **code execution is off** (`CUTMASTER_DISABLE_CODE_EXECUTION=1`, see [Safety](#safety)). Install and local-testing steps are in [docs/SETUP.md](docs/SETUP.md#5-claude-code-plugin). Skills appear namespaced, for example `/cutmaster-ai:deliver` and `/cutmaster-ai:cut`.
 
 ### Check the setup
 
@@ -263,6 +263,7 @@ cutmaster-ai/
 ├── skills/                # Claude Code skills (plugin distribution)
 ├── agents/                # Domain agents (plugin distribution)
 ├── hooks/                 # Safety hooks (plugin distribution)
+├── plugins/cutmaster-ai/  # The generated plugin folder the marketplace installs (scripts/gen_plugin_folder.py)
 ├── apps/
 │   ├── panel/             # React panel (Vite, talks to cutmaster-ai-panel)
 │   └── resolve-plugin/    # DaVinci Resolve Workflow Integration manifest

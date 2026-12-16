@@ -309,6 +309,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `cutmaster-ai <group> <command> --json`: a shell entry point to the same tools. Groups are the toolsets, commands are the tool names without `cutmaster_`, flags come from each tool's parameter schema, `cutmaster-ai tools <plain words>` finds a command with the search behind `cutmaster_search_tools`, and `--help` works per group and per command. Safe mode, the code-execution switch, toolsets and confirm tokens apply as on the server; failures are a JSON error body and an exit code. `cutmaster-ai doctor`, `cutmaster-ai-transcribe` and the bare `cutmaster-ai` stdio server are unchanged. The Bash guard asks before a destructive or code-running `cutmaster-ai` command. See `docs/CLI.md`.
 
+- CI job `plugin-dir`: folder parity, lock check and `claude plugin validate --profile directory --strict`.
+
 ### Changed
 
 - `safe_resolve_call` can raise an MCP error (`isError`) instead of returning an `Error:` string: set `CUTMASTER_MCP_ERRORS=1`. The default is unchanged until the sweep; `CUTMASTER_LEGACY_ERRORS=1` always restores the strings.
@@ -419,6 +421,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `scripts/install.py` writes `CUTMASTER_SURFACE=search` by default for clients that send every tool definition on every turn (Claude Desktop, Windsurf, Cline, Roo Code, Zed, Continue, JetBrains); `--slim-surface` keeps them on `slim`. Claude Code, Cursor and VS Code stay on `slim`. `--search-surface` is still accepted. Measurements in `docs/tool-surface.md`.
 - The `search` surface's core list adds `cutmaster_list_delivery_targets` and `cutmaster_search_clips`, and the server instructions tell the model to search before substituting a near match.
+
+- The Claude Code plugin now ships from a committed, generated folder, `plugins/cutmaster-ai/`, and `.claude-plugin/marketplace.json` points at it (`./plugins/cutmaster-ai`). A marketplace install copies about forty files instead of the whole repository, and the dev `.mcp.json` and `CLAUDE.md` no longer ship. `scripts/gen_plugin_folder.py` writes it (`--check` fails on drift, tested in `tests/test_plugin_folder.py`).
+- The plugin's server starts with `uv run --frozen --no-python-downloads` from the folder's `pyproject.toml`, `uv.lock` and `server.py` instead of `uvx cutmaster-ai==X`, the form the plugin directory requires. The plugin therefore needs Python 3.11 or later and `uv` on the user's machine.
+- The plugin's `hooks/guard.py` copy no longer carries the dev-only `--post-format` branch; the icon path is `./.claude-plugin/icon.png`.
+- `scripts/build-plugin.sh` builds its ZIP from the generated folder and validates it with `--profile directory`. `scripts/package.sh` checks the folder is current. `scripts/bump_version.py` also writes the folder's manifest and pin and re-locks it (`--no-lock` to lock after the PyPI release).
 
 ### Fixed
 

@@ -1,0 +1,85 @@
+{
+  "name": "cutmaster-ai",
+  "displayName": "CutMaster AI",
+  "version": "0.6.0",
+  "description": "Control DaVinci Resolve Studio from Claude Code: an MCP server for the Resolve scripting API, skills for common jobs, specialist agents (colorist, editor, conform, delivery, sound, VFX, producer, and two read-only reviewers) and safety hooks.",
+  "icon": "./.claude-plugin/icon.png",
+  "author": {
+    "name": "Celavii",
+    "email": "engineering@celavii.com",
+    "url": "https://github.com/CelaviiHQ"
+  },
+  "homepage": "https://github.com/CelaviiHQ/cutmaster-ai",
+  "repository": "https://github.com/CelaviiHQ/cutmaster-ai",
+  "license": "MIT",
+  "keywords": [
+    "davinci-resolve",
+    "video-editing",
+    "color-grading",
+    "mcp",
+    "automation",
+    "ai",
+    "fusion",
+    "fairlight"
+  ],
+  "documentationUrl": "https://github.com/CelaviiHQ/cutmaster-ai#readme",
+  "supportUrl": "https://github.com/CelaviiHQ/cutmaster-ai/issues",
+  "privacyPolicyUrl": "https://github.com/CelaviiHQ/cutmaster-ai/blob/main/docs/PRIVACY.md",
+  "engines": {
+    "claude-code": ">=2.1.328"
+  },
+  "network": {
+    "hosts": [
+      "generativelanguage.googleapis.com",
+      "api.deepgram.com",
+      "pypi.org",
+      "files.pythonhosted.org"
+    ]
+  },
+  "mcpServers": {
+    "cutmaster-ai": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "--project",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "--frozen",
+        "--isolated",
+        "--no-dev",
+        "--no-build",
+        "--no-config",
+        "--no-python-downloads",
+        "${CLAUDE_PLUGIN_ROOT}/server.py"
+      ],
+      "env": {
+        "CUTMASTER_DISABLE_CODE_EXECUTION": "${user_config.disable_code_execution}",
+        "GEMINI_API_KEY": "${user_config.gemini_api_key}",
+        "DEEPGRAM_API_KEY": "${user_config.deepgram_api_key}"
+      }
+    }
+  },
+  "userConfig": {
+    "disable_code_execution": {
+      "type": "string",
+      "title": "Disable code execution",
+      "description": "1 (the default) hides the tools that run Python or Lua inside Resolve and the Fuse and script installers. Set 0 to turn them back on; every call then prompts you first.",
+      "default": "1"
+    },
+    "gemini_api_key": {
+      "type": "string",
+      "title": "Gemini API key (optional)",
+      "description": "Only for the AI vision tools (frame analysis, colour assist, shot description, continuity check). Each call sends one frame, or timeline metadata, to Google Gemini. Frame capture, contact sheets and cut review send nothing.",
+      "sensitive": true,
+      "default": ""
+    },
+    "deepgram_api_key": {
+      "type": "string",
+      "title": "Deepgram API key (optional)",
+      "description": "Only for cutting from chat: the timeline's audio is sent to Deepgram to be transcribed, and the cost is shown first.",
+      "sensitive": true,
+      "default": ""
+    }
+  }
+}

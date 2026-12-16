@@ -75,10 +75,17 @@ def test_no_absolute_path_no_env_file_no_cache_files(bundle):
         assert "__pycache__" not in name and not name.endswith((".pyc", ".DS_Store")), name
 
 
-def test_the_manifest_in_the_zip_is_the_repo_manifest_with_its_server(bundle):
+def test_the_zip_is_the_committed_plugin_folder(bundle):
+    folder = ROOT / "plugins" / "cutmaster-ai"
+    committed = {
+        p.relative_to(folder).as_posix(): p.read_bytes()
+        for p in folder.rglob("*")
+        if p.is_file() and p.name != ".DS_Store"
+    }
+    assert bundle["files"] == committed
     manifest = json.loads(bundle["files"][".claude-plugin/plugin.json"])
-    assert manifest == json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
     assert manifest["version"] == VERSION
+    assert manifest["mcpServers"]["cutmaster-ai"]["command"] == "uv"
     assert ".mcp.json" not in bundle["files"]  # the repo-root file is a dev config
 
 
@@ -94,13 +101,14 @@ def test_skills_only_drops_the_server_and_the_hooks(tmp_path):
         manifest = json.loads(z.read(".claude-plugin/plugin.json"))
     assert "mcpServers" not in manifest and "userConfig" not in manifest
     assert not [n for n in names if n.startswith("hooks/")]
+    assert not {"pyproject.toml", "uv.lock", "server.py"} & set(names)
     assert [n for n in names if n.startswith("agents/")]
 
 
 def test_a_repo_with_a_home_path_in_a_skill_is_refused(tmp_path):
     """The check step fails the build; copy the scripts and a minimal tree to prove it."""
     tree = tmp_path / "tree"
-    for d in ("skills", "agents", "hooks", ".claude-plugin", "scripts"):
+    for d in ("skills", "agents", "hooks", ".claude-plugin", "scripts", "plugins"):
         shutil.copytree(ROOT / d, tree / d, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(ROOT / "pyproject.toml", tree / "pyproject.toml")
     skill = next((tree / "skills").glob("*/SKILL.md"))

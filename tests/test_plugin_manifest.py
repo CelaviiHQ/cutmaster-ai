@@ -65,9 +65,9 @@ def test_names_are_installable_and_not_reserved():
     assert [p["name"] for p in MARKET["plugins"]] == [name]  # entry name == manifest name
 
 
-def test_marketplace_source_is_the_repo_root_and_has_no_directory_only_fields():
+def test_marketplace_source_is_the_plugin_folder_and_has_no_directory_only_fields():
     entry = MARKET["plugins"][0]
-    assert entry["source"] == "./"
+    assert entry["source"] == "./plugins/cutmaster-ai"  # generated, see test_plugin_folder.py
     # the directory-listing fields are set in plugin.json only (the validator flags them in an entry)
     assert not {"icon", "documentationUrl", "supportUrl", "privacyPolicyUrl"} & set(entry)
 

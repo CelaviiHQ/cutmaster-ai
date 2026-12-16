@@ -13,6 +13,8 @@ name: CI
 #   - secrets     TruffleHog scan of the PR diff or the full history
 #   - surface     SURFACE.md snapshot drift (blocking)
 #   - conventions repo-wide grep for absolute user paths and other OSS leaks
+#   - plugin-dir  the committed plugins/cutmaster-ai folder matches its sources, its lock is
+#                 current, and `claude plugin validate --profile directory --strict` passes
 #
 # All jobs run in parallel. If any fails, merging is blocked. The
 # existing changelog-check.yml runs independently and enforces CHANGELOG
@@ -271,3 +273,38 @@ jobs:
             echo "$matches" >&2
             exit 1
           fi
+
+  plugin-dir:
+    name: Plugin folder (directory profile)
+    # The folder a directory submission and the marketplace entry point at. The Claude Code CLI
+    # is installed from npm and pinned; `plugin validate` reads the folder on disk and needs no
+    # login. Run on a fresh checkout, so `.DS_Store` and other untracked files cannot hide.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+
+      - name: Folder matches skills/, agents/, hooks/ and .claude-plugin/
+        run: python3 scripts/gen_plugin_folder.py --check
+
+      - name: Lock is current for the pinned release
+        run: uv lock --check
+        working-directory: plugins/cutmaster-ai
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install the Claude Code CLI
+        run: npm install -g @anthropic-ai/claude-code@2.1.346
+
+      - name: Validate (directory profile, strict)
+        run: claude plugin validate --profile directory --strict ./plugins/cutmaster-ai
+
+      - name: Validate the marketplace file
+        run: claude plugin validate --strict .claude-plugin/marketplace.json

@@ -73,9 +73,12 @@ rsync -a --quiet \
     --exclude='node_modules/' \
     "$PROJECT_DIR/" "$STAGE_PROJECT/"
 
+# The committed plugin folder (plugins/cutmaster-ai) must match its sources.
+python3 "$PROJECT_DIR/scripts/gen_plugin_folder.py" --check || exit 1
+
 # Check what is about to ship: the plugin parts are there, no secrets and no private plans.
 fail=0
-for need in agents hooks skills .claude-plugin; do
+for need in agents hooks skills .claude-plugin plugins/cutmaster-ai/.claude-plugin; do
     [[ -d "$STAGE_PROJECT/$need" ]] || { echo "  ERROR: $need/ is missing from the archive"; fail=1; }
 done
 if find "$STAGE_PROJECT" \( -name '.env' -o -name '.env.*' \) ! -name '.env.example' | grep -q .; then

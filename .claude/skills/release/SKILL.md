@@ -38,11 +38,13 @@ CUTMASTER_OFFLINE=1 uv run python scripts/gen_agent_tools.py --check
 
 6. **Validate and build the plugin:**
 ```bash
-claude plugin validate . --strict          # the repo as a marketplace plugin
+claude plugin validate --profile directory --strict ./plugins/cutmaster-ai   # the folder users install
 bash scripts/build-plugin.sh --strict      # the ZIP; it validates the unpacked bundle too
 ```
    `--strict` also fails on directory warnings (a missing `icon`, a `.DS_Store` in the tree).
-   Skills, agents and hooks are not in the wheel: the ZIP and the marketplace are how they ship.
+   Skills, agents and hooks are not in the wheel: the ZIP and the marketplace are how they ship, both from
+   `plugins/cutmaster-ai/` (`scripts/gen_plugin_folder.py`). Its lock needs the new version on PyPI: if
+   `bump_version.py` could not re-lock, run `uv lock` in that folder after the upload and commit `uv.lock`.
 
 7. **Commit and tag:**
 ```bash
@@ -67,6 +69,9 @@ git push origin main --tags
 | `.claude-plugin/plugin.json` | `"version": "..."` |
 | `.claude-plugin/plugin.json` | the `cutmaster-ai[...]==X.Y.Z` argument of `mcpServers` (the release the server is launched from) |
 | `.claude-plugin/marketplace.json` | `plugins[0].version` |
+| `plugins/cutmaster-ai/.claude-plugin/plugin.json` | `"version"` (regenerated from the root manifest) |
+| `plugins/cutmaster-ai/pyproject.toml` | the `cutmaster-ai[...]==X.Y.Z` dependency |
+| `plugins/cutmaster-ai/uv.lock` | the `cutmaster-ai` package version (`uv lock` in that folder, needs X.Y.Z on PyPI) |
 | `server.json` | only if an MCP Registry manifest is ever added (add it to `bump_version.py` first) |
 
 All must match.

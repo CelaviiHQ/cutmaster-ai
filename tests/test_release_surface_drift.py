@@ -66,8 +66,22 @@ def test_bump_writes_every_file(tmp_path, monkeypatch):
             dst.write_text(src.read_text())
         monkeypatch.setattr(bump_version, attr, dst)
     (tmp_path / "marketplace.json").write_text('{"plugins": [{"name": "x", "version": "0.0.1"}]}')
+    folder = tmp_path / "folder"
+    (folder / ".claude-plugin").mkdir(parents=True)
+    for attr, rel in (
+        ("FOLDER_PLUGIN", ".claude-plugin/plugin.json"),
+        ("FOLDER_PYPROJECT", "pyproject.toml"),
+    ):
+        src = getattr(bump_version, attr)
+        (folder / rel).write_text(src.read_text())
+        monkeypatch.setattr(bump_version, attr, folder / rel)
+    # the lock needs uv and PyPI: not written here, so it is not read either
+    monkeypatch.setattr(bump_version, "FOLDER_LOCK", folder / "uv.lock")
     bump_version.bump("9.8.7")
-    assert set(bump_version.read_versions().values()) == {"9.8.7"}
+    versions = bump_version.read_versions()
+    assert set(versions.values()) == {"9.8.7"}
+    assert "plugins/cutmaster-ai pyproject.toml (pin)" in versions
+    assert "plugins/cutmaster-ai plugin.json" in versions
 
 
 def test_bump_rejects_a_bad_version():
