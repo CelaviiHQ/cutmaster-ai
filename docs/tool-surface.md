@@ -5,7 +5,7 @@ CutMaster AI registers about 480 flat `cutmaster_*` tools. A client that sends e
 | `CUTMASTER_SURFACE` | What the list carries | When to use it |
 |---|---|---|
 | `slim` (default) | Every tool, with a lean wire format and one-line descriptions | Clients that defer or search tool definitions themselves (Claude Code, Cursor, VS Code), and anything not listed below |
-| `search` | 30 core tools, `cutmaster_search_tools`, `cutmaster_describe_tool` and three run tools | Clients that send every definition on every turn (Claude Desktop, Windsurf, Cline, Roo Code, Zed, Continue, JetBrains). `scripts/install.py --search-surface` sets it for these; it is opt-in while search misses about one request in six |
+| `search` | 30 core tools, `cutmaster_search_tools`, `cutmaster_describe_tool` and three run tools | Clients that send every definition on every turn (Claude Desktop, Windsurf, Cline, Roo Code, Zed, Continue, JetBrains). `scripts/install.py` writes it for these (`--slim-surface` opts out) |
 | `full` | Every tool exactly as registered: long descriptions, titles, output schemas, tag block | Get the old behaviour back; contract tests |
 
 `CUTMASTER_TOOLSETS=core,color,fusion` narrows any surface to those groups (`core`, `project`, `media`, `timeline`, `color`, `fusion`, `deliver`, `audio`, `ai`, `system`) by hiding the rest, the way `CUTMASTER_SAFE_MODE=readonly` hides writes. A hidden tool is not callable. Neither variable changes while the server runs: the 2026-07-28 MCP specification does not allow a tool set that varies with other requests on a connection, and several clients ignore `list_changed`.
@@ -85,3 +85,17 @@ Three query sets (240 requests) were written by sub-agents that were told not to
 | FastMCP's stock BM25, top 5 / 8 | 74.8% / 81.3% | 76.0% / 82.0% |
 
 Limits: the labels and the choices come from the same model family reading the same catalogue, so the 100% only says the slim text did not lose a distinction that the full text kept for a model reading both lists (the first picks differed on 8 of 140 and 1 of 100 requests, always between tools the key accepts); it does not measure a model that must fill in arguments from the short parameter text, nor a live session. The search gain over the stock transform did not carry over to the untuned set C (about one point). Roughly one request in six misses the top 8 with lexical search; the model has to rephrase or use `domain` and `safety`.
+
+## Measured in Claude Code (2026-12-16)
+
+Twelve read-only tasks per surface, one `claude -p` session each, `CUTMASTER_SAFE_MODE=readonly` (`scripts/eval_surface.py`). Claude Code defers MCP tool definitions and finds them with its own tool search, so `slim` and `full` cost about the same at session start there.
+
+| Surface | Session start over a no-MCP baseline | Mean tokens per task | Right tool reached | Mean turns |
+|---|---|---|---|---|
+| `slim` | 15.9k | 33.5k | 12/12 | 3.0 |
+| `full` | 16.0k | 36.1k | 12/12 | 3.2 |
+| `search` | 2.9k | 34.1k | 10/12 | 4.6 |
+
+With deferral switched off (`ENABLE_TOOL_SEARCH=false`, standing in for clients that send every definition) session start was 127.1k for `slim`, 201.0k for `full` and 7.0k for `search`. Claude Desktop, Cursor and the other clients were not run themselves.
+
+Hence the defaults: `slim` for Claude Code and other clients that defer tools; `search` for clients that do not. The two `search` misses were a substituted near match (render presets for delivery targets) and a long `list_clips` loop; `cutmaster_list_delivery_targets` and `cutmaster_search_clips` are now in the core list, and the server instructions say to search before substituting.

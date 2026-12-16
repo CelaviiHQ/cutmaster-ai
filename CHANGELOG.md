@@ -307,6 +307,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cutmaster_search_api` and `cutmaster_describe_api` answer "does Resolve have X?" from the packaged per-build surface files and the trap table, with no Resolve connection.
 - Every Fusion tool that takes a comp now takes `comp_name`, `scope` (`item`, `page` for the comp open on the Fusion page, `effect` for a clip's Fusion effect, with `effect_index`) next to `comp_index`.
 
+- `cutmaster-ai <group> <command> --json`: a shell entry point to the same tools. Groups are the toolsets, commands are the tool names without `cutmaster_`, flags come from each tool's parameter schema, `cutmaster-ai tools <plain words>` finds a command with the search behind `cutmaster_search_tools`, and `--help` works per group and per command. Safe mode, the code-execution switch, toolsets and confirm tokens apply as on the server; failures are a JSON error body and an exit code. `cutmaster-ai doctor`, `cutmaster-ai-transcribe` and the bare `cutmaster-ai` stdio server are unchanged. The Bash guard asks before a destructive or code-running `cutmaster-ai` command. See `docs/CLI.md`.
+
 ### Changed
 
 - `safe_resolve_call` can raise an MCP error (`isError`) instead of returning an `Error:` string: set `CUTMASTER_MCP_ERRORS=1`. The default is unchanged until the sweep; `CUTMASTER_LEGACY_ERRORS=1` always restores the strings.
@@ -414,6 +416,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cutmaster_remove_motion_blur` refuses before it calls Resolve when the frames in scope would block the scripting bridge for more than `max_blocking_seconds` (default 120): measured on 21.2.1.7 at about 3.3 s per frame for the default 1920x1080 output and 0.35 s per frame with `RenderAtSourceRes`. The result still lands in `~/DaVinci Resolve Media/<project>/Renders`.
 - `cutmaster_set_color_science_mode`, `cutmaster_set_project_setting('colorScienceMode')` and `set_color_space_keys` refuse once Resolve's log shows the Fusion page was loaded in the session (such a write froze Resolve for good in 4 of 9 runs); `acknowledge_trap=true` on `cutmaster_set_color_science_mode` writes anyway.
 - `cutmaster_monitor_growing_file` says in its result that Resolve's watcher cannot be stopped from the API (it logs every 2 s until the project is closed and reopened) and that a clip follows a growing file without it.
+
+- `scripts/install.py` writes `CUTMASTER_SURFACE=search` by default for clients that send every tool definition on every turn (Claude Desktop, Windsurf, Cline, Roo Code, Zed, Continue, JetBrains); `--slim-surface` keeps them on `slim`. Claude Code, Cursor and VS Code stay on `slim`. `--search-surface` is still accepted. Measurements in `docs/tool-surface.md`.
+- The `search` surface's core list adds `cutmaster_list_delivery_targets` and `cutmaster_search_clips`, and the server instructions tell the model to search before substituting a near match.
 
 ### Fixed
 

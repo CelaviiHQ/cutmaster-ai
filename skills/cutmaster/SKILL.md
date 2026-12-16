@@ -43,6 +43,7 @@ The server can list a short set of tools (the `slim` or `search` surface). Every
 - `cutmaster_search_tools` finds a tool from plain words; `cutmaster_describe_tool` gives its full text, parameters, safety class and limits. Call it before using a tool whose units or return shape you are unsure about.
 - On the `search` surface a hidden tool is reached through `cutmaster_run_read`, `cutmaster_run_write` or `cutmaster_run_destructive`, chosen by the tool's safety class.
 - `cutmaster_search_api` answers "does Resolve have X?" from the captured API surfaces, with no Resolve connection.
+- With a shell you can skip the tool list: `cutmaster-ai tools <plain words> --json` finds a command, `cutmaster-ai <group> <command> --help` shows its flags, and `cutmaster-ai <group> <command> --flag value --json` calls it, with the same safety rules as the tool (`docs/CLI.md`). Image results need MCP.
 
 ## Read the build before you promise a capability
 

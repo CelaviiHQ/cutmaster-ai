@@ -63,7 +63,9 @@ The server registers a few hundred flat `cutmaster_*` tools. A client that sends
 | `search` | A short core list plus `cutmaster_search_tools`, `cutmaster_describe_tool` and three run tools | about 7k |
 | `full` | Every tool exactly as registered, with long descriptions | about 197k |
 
-The tools, their names and their safety rules are the same on every surface. Claude Code, Cursor and VS Code defer or search tool definitions themselves, so they should stay on `slim`. For clients that send every definition on every turn (Claude Desktop, Windsurf, Cline, Zed and others), `python3 scripts/install.py --search-surface` writes `CUTMASTER_SURFACE=search`; it is opt-in because tool search misses about one request in six. `CUTMASTER_TOOLSETS=core,color` narrows any surface to some groups. See [docs/tool-surface.md](docs/tool-surface.md) for the measurements and how the run tools keep the safety rules.
+The tools, their names and their safety rules are the same on every surface. Claude Code, Cursor and VS Code defer or search tool definitions themselves, so they should stay on `slim`. For clients that send every definition on every turn (Claude Desktop, Windsurf, Cline, Zed and others), `python3 scripts/install.py` writes `CUTMASTER_SURFACE=search` (add `--slim-surface` to keep `slim`). `CUTMASTER_TOOLSETS=core,color` narrows any surface to some groups. See [docs/tool-surface.md](docs/tool-surface.md) for the measurements and how the run tools keep the safety rules.
+
+An agent with a shell can skip the schemas entirely: `cutmaster-ai <group> <command> --json` calls the same tools, with the same safety rules. See [docs/CLI.md](docs/CLI.md).
 
 ## Quick Start
 
@@ -80,7 +82,7 @@ git clone https://github.com/CelaviiHQ/cutmaster-ai.git
 cd cutmaster-ai
 python3 scripts/install.py                       # interactive
 python3 scripts/install.py --clients claude-desktop,cursor
-python3 scripts/install.py --clients claude-desktop --search-surface
+python3 scripts/install.py --clients claude-desktop
 python3 scripts/install.py --verify              # only check the Resolve connection
 ```
 

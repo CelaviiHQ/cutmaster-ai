@@ -8,6 +8,7 @@ PreToolUse
   * a Bash command that names a dotenv file                 -> exit 2 (blocks)   [dev sessions]
   * a Bash command that would write, move or delete source media -> permission prompt
   * a destructive cutmaster tool                            -> permission prompt
+  * a Bash `cutmaster-ai <group> <command>` that names one   -> permission prompt (the CLI)
   * a tool that runs or installs code                       -> permission prompt with an excerpt
   * a tool that writes a grade with no frame looked at      -> permission prompt (frame evidence)
   * anything else, or any internal error                    -> no output, exit 0
@@ -90,6 +91,34 @@ def _tool_args(event: dict) -> dict:
     return args if isinstance(args, dict) else {}
 
 
+# `cutmaster-ai <group> <command>` (also `uvx cutmaster-ai ...`, `python -m cutmaster_ai ...`): the
+# groups are `surface.DOMAINS` plus `other`; tests/test_cli.py keeps the two lists equal.
+_CLI_GROUPS = "project|media|timeline|color|fusion|deliver|audio|ai|system|other"
+_CLI_CALL = re.compile(rf"(?<![\w-])cutmaster[-_]ai\s+({_CLI_GROUPS})\s+([A-Za-z][\w-]*)")
+
+
+def _cli_reason(command: str) -> str:
+    """Why a `cutmaster-ai <group> <command>` in this Bash command needs a prompt, else ''.
+
+    The command names the tool (`cutmaster_` plus the command with hyphens as underscores), so the
+    same lists as for an MCP call apply.  Reads the text only: a tripwire, not a sandbox.
+    """
+    destructive, writes_code, _ = _lists()
+    reasons = []
+    for group, word in _CLI_CALL.findall(command):
+        tool = "cutmaster_" + word.replace("-", "_")
+        if tool in writes_code:
+            reasons.append(
+                f"`cutmaster-ai {group} {word}` runs or installs code Resolve will run "
+                f"(set {CODE_EXECUTION_SWITCH}=1 to disable)"
+            )
+        elif tool in destructive:
+            reasons.append(
+                f"`cutmaster-ai {group} {word}` is destructive and cannot be undone in Resolve"
+            )
+    return "; ".join(reasons)
+
+
 def _pre_bash(event: dict, args: dict, env_guard: bool) -> int:
     command = str(args.get("command") or "")
     if env_guard:
@@ -100,17 +129,20 @@ def _pre_bash(event: dict, args: dict, env_guard: bool) -> int:
                 file=sys.stderr,
             )
             return 2
+    reasons = []
+    cli = _cli_reason(command)
+    if cli:
+        reasons.append(cli + ".")
     targets = _media.endangered_targets(command, event.get("cwd") or None)
     if targets:
-        print(
-            decision(
-                "ask",
-                "This command writes to, moves or deletes source media outside a scratch folder: "
-                f"{', '.join(targets[:5])}. Source media is never modified unless you asked for "
-                "this exact operation. This check reads the command text only; it is a tripwire, "
-                "not a sandbox.",
-            )
+        reasons.append(
+            "This command writes to, moves or deletes source media outside a scratch folder: "
+            f"{', '.join(targets[:5])}. Source media is never modified unless you asked for "
+            "this exact operation. This check reads the command text only; it is a tripwire, "
+            "not a sandbox."
         )
+    if reasons:
+        print(decision("ask", " ".join(reasons)))
     return 0
 
 

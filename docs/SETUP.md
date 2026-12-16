@@ -90,7 +90,7 @@ python3 scripts/install.py --clients manual
 # Other flags: --dry-run (preview), --no-venv, --verify (only test the Resolve connection)
 ```
 
-Every client gets the default `slim` tool surface. For a client that sends every tool definition on every turn (Claude Desktop, Windsurf, Cline and similar), add `--search-surface` to write `CUTMASTER_SURFACE=search` instead: a short tool list plus tool search, about 7k tokens against about 124k. It is opt-in because search misses about one request in six. See [tool-surface.md](tool-surface.md).
+Clients that defer or search tool definitions themselves (Claude Code, Cursor, VS Code) get the default `slim` surface. For a client that sends every tool definition on every turn (Claude Desktop, Windsurf, Cline and similar) the installer writes `CUTMASTER_SURFACE=search`: a short tool list plus tool search, about 7k tokens at session start against about 127k. Add `--slim-surface` to keep those clients on `slim`. See [tool-surface.md](tool-surface.md).
 
 ### One-Command Setup (macOS)
 
@@ -682,4 +682,4 @@ chmod 644 ~/Library/LaunchAgents/ai.cutmaster.mcp.plist
 
 ### Fewer tools than expected
 
-The default `slim` surface lists every tool. If a client shows a short list with `cutmaster_search_tools`, the server is on the `search` surface (`CUTMASTER_SURFACE=search`, set by `install.py --search-surface`). `CUTMASTER_TOOLSETS` and `CUTMASTER_SAFE_MODE=readonly` also hide tools. `cutmaster-ai doctor` prints the active surface; see [tool-surface.md](tool-surface.md).
+The default `slim` surface lists every tool. If a client shows a short list with `cutmaster_search_tools`, the server is on the `search` surface (`CUTMASTER_SURFACE=search`, which `install.py` writes for clients that load every tool up front). `CUTMASTER_TOOLSETS` and `CUTMASTER_SAFE_MODE=readonly` also hide tools. `cutmaster-ai doctor` prints the active surface; see [tool-surface.md](tool-surface.md).

@@ -653,7 +653,7 @@ def test_installer_marks_clients_that_load_every_tool_and_nothing_on_the_rest():
     assert "CUTMASTER_SURFACE" not in install.build_zed_entry("/py", "/dir")["command"]["env"]
 
 
-def test_configure_client_writes_the_search_surface_only_when_asked(tmp_path):
+def test_configure_client_writes_the_search_surface_unless_slim_is_asked(tmp_path):
     cfg = tmp_path / "claude_desktop_config.json"
     client = {
         **next(c for c in install.MCP_CLIENTS if c["id"] == "claude-desktop"),
@@ -661,11 +661,18 @@ def test_configure_client_writes_the_search_surface_only_when_asked(tmp_path):
     }
     ok, _ = install.configure_client(client, "/py", dry_run=False)
     assert ok
-    assert "env" not in json.loads(cfg.read_text())["mcpServers"]["cutmaster-ai"]
-    ok, _ = install.configure_client(client, "/py", dry_run=False, search_surface=True)
-    assert ok
     entry = json.loads(cfg.read_text())["mcpServers"]["cutmaster-ai"]
     assert entry["env"] == {"CUTMASTER_SURFACE": "search"}
+    ok, _ = install.configure_client(client, "/py", dry_run=False, search_surface=False)
+    assert ok
+    assert "env" not in json.loads(cfg.read_text())["mcpServers"]["cutmaster-ai"]
+
+
+def test_clients_that_defer_tools_stay_on_slim(tmp_path):
+    for cid in ("claude-code", "cursor"):
+        client = next((c for c in install.MCP_CLIENTS if c["id"] == cid), None)
+        if client is not None:
+            assert "surface" not in client, cid
 
 
 class _Probes(doctor.Probes):

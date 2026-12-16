@@ -114,10 +114,10 @@ def find_python() -> str | None:
 # MCP Client definitions
 # ---------------------------------------------------------------------------
 
-# Every client gets the server default, `slim`.  A "surface" key marks a client that sends every
-# definition on every turn; `--search-surface` writes `search` for those: about 4k tokens instead of
-# 75k (`python scripts/measure_tool_surface.py`).  It is opt-in because tool search misses about one
-# request in six in its top 8 (`docs/tool-surface.md`).
+# A "surface" key marks a client that sends every definition on every turn; those get `search`
+# (about 7k tokens at session start instead of about 127k for `slim`, measured 2026-12-16 in
+# `docs/tool-surface.md`).  `--slim-surface` keeps them on the server default `slim`.  Clients
+# that defer or search tools themselves (Claude Code, Cursor, VS Code) always get `slim`.
 MCP_CLIENTS = [
     {
         "id": "claude-desktop",
@@ -451,7 +451,7 @@ def verify_resolve_connection(python_path: str) -> tuple[bool, str]:
 
 
 def configure_client(
-    client: dict, venv_python: str, dry_run: bool = False, search_surface: bool = False
+    client: dict, venv_python: str, dry_run: bool = False, search_surface: bool = True
 ) -> tuple[bool, str]:
     """Write MCP config for a specific client. Returns (success, message)."""
     config_path = client["get_path"]()
@@ -532,10 +532,15 @@ def main():
         "'all' for all detected, or 'manual' for config snippets",
     )
     parser.add_argument(
+        "--slim-surface",
+        action="store_true",
+        help="Keep clients that load every tool up front on the default slim surface "
+        "instead of writing CUTMASTER_SURFACE=search for them",
+    )
+    parser.add_argument(
         "--search-surface",
         action="store_true",
-        help="Write CUTMASTER_SURFACE=search for clients that load every tool up front "
-        "(a 35-tool list plus tool search instead of the full list)",
+        help=argparse.SUPPRESS,  # the default since 2026-12-16; kept so old commands still run
     )
     parser.add_argument("--dry-run", action="store_true", help="Preview without writing files")
     parser.add_argument("--no-venv", action="store_true", help="Skip virtual environment creation")
@@ -636,7 +641,7 @@ def main():
     print(f"\n  Configuring {len(selected)} client(s)...\n")
     results = []
     for client in selected:
-        success, msg = configure_client(client, venv_python, args.dry_run, args.search_surface)
+        success, msg = configure_client(client, venv_python, args.dry_run, not args.slim_surface)
         status = "OK" if success else "FAILED"
         print(f"    {client['name']:20s} [{status}] {msg}")
         results.append((client["name"], success))

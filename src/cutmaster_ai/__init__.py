@@ -19,15 +19,22 @@ def main():
         return
     if args and args[0] in ("-h", "--help"):
         print(
-            "usage: cutmaster-ai [doctor [--json] | --version]\n"
-            "No argument starts the MCP server on stdio."
+            "usage: cutmaster-ai [doctor [--json] | --version | <group> <command> [--json] | tools <words>]\n"
+            "No argument starts the MCP server on stdio. A group is a toolset (project, media, timeline,\n"
+            "color, fusion, deliver, audio, ai, system); `cutmaster-ai help` lists them and their commands."
         )
         return
+    if args:
+        from . import cli as _cli
+
+        if _cli.is_command(args[0]):
+            _install_usage_sink(source="cli")
+            raise SystemExit(_cli.main(args))
     _install_usage_sink()
     mcp.run()
 
 
-def _install_usage_sink() -> None:
+def _install_usage_sink(source: str = "mcp") -> None:
     """Count this server's model and speech-to-text calls in the ``ai_usage`` table (L9-E-009).
 
     The panel installs the same sink in its own process; both write one SQLite file. The sink
@@ -37,7 +44,7 @@ def _install_usage_sink() -> None:
     try:
         from .migrations.usage import install_usage_sink
 
-        install_usage_sink(source="mcp")
+        install_usage_sink(source=source)
     except Exception:  # noqa: BLE001 - metering must never stop the server from starting
         import logging
 

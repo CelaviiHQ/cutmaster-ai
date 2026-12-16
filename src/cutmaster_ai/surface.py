@@ -88,6 +88,10 @@ CORE_TOOLS = (
     "cutmaster_start_render",
     "cutmaster_check_render_progress",
     "cutmaster_get_render_jobs",
+    # Missed by the search surface when not listed: the model took a visible near-match instead
+    # (research/17, 2026-12-16).
+    "cutmaster_list_delivery_targets",
+    "cutmaster_search_clips",
 )
 
 # ---------------------------------------------------------------------------
