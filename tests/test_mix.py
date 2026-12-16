@@ -279,6 +279,7 @@ def test_the_ad_stems_plan_and_render_land_near_the_field_numbers(tmp_path):
     assert plan["skipped"] == []
     assert plan["dialogue_gain_db"] == pytest.approx(4.4, abs=0.5)  # levels.json a1_gain_db 4.4
     r = mix.render_mix(plan, str(tmp_path / "d5c"))
-    # levels.json reference_lufs is -15.3: the 0.85 limiter ceiling caps this mix there
-    assert r["achieved"]["integrated_lufs"] == pytest.approx(-15.3, abs=0.2)
-    assert r["limiter_bound"] is True
+    # levels.json reference_lufs is -15.3 (the hand mix). The refinement loop rewrites the mix
+    # each pass and reaches the -15 target; an earlier version re-measured an unrewritten file
+    # and reported the limiter as the cap.
+    assert r["achieved"]["integrated_lufs"] == pytest.approx(-15.0, abs=0.3)

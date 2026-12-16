@@ -5,8 +5,10 @@ Hooks run the way Claude Code runs them: event JSON on stdin, decision JSON on s
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -227,6 +229,15 @@ def test_unwritable_data_dir_fails_open(tmp_path):
 SCRATCH = {"TMPDIR": "/private/tmp"}
 
 
+@pytest.fixture
+def media_dir():
+    """A folder outside every scratch root. ``tmp_path`` is under ``/tmp`` on Linux, which the
+    guard treats as scratch, so tests that expect a question cannot use it."""
+    d = Path(tempfile.mkdtemp(prefix=".cm-guard-test-", dir=Path.home()))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -278,34 +289,36 @@ def test_reads_and_scratch_writes_pass(command):
     assert run(pre("Bash", command=command), "--no-env-guard", env=SCRATCH) == (0, "", "")
 
 
-def test_scratch_roots_from_cutmaster_output_dir_and_home(tmp_path):
-    env = {**SCRATCH, "CUTMASTER_OUTPUT_DIR": str(tmp_path / "out")}
-    cmd = f"rm {tmp_path}/out/render.mov"
+def test_scratch_roots_from_cutmaster_output_dir_and_home(media_dir):
+    env = {**SCRATCH, "CUTMASTER_OUTPUT_DIR": str(media_dir / "out")}
+    cmd = f"rm {media_dir}/out/render.mov"
     assert run(pre("Bash", command=cmd), "--no-env-guard", env=env)[1] == ""
-    assert run(pre("Bash", command=f"rm {tmp_path}/other/render.mov"), "--no-env-guard", env=env)[1]
+    assert run(pre("Bash", command=f"rm {media_dir}/other/render.mov"), "--no-env-guard", env=env)[
+        1
+    ]
     home_scratch = "rm ~/.cutmaster/cache/x.wav"
     assert run(pre("Bash", command=home_scratch), "--no-env-guard", env=SCRATCH)[1] == ""
 
 
-def test_copy_and_redirect_onto_an_existing_media_file_ask(tmp_path):
-    existing = tmp_path / "clip.mov"
+def test_copy_and_redirect_onto_an_existing_media_file_ask(media_dir):
+    existing = media_dir / "clip.mov"
     existing.write_bytes(b"x")
     for cmd in (f"cp new.mov {existing}", f"echo x > {existing}", f"cat a >> {existing}"):
         assert run(pre("Bash", command=cmd), "--no-env-guard", env=SCRATCH)[1], cmd
     # onto a file that does not exist yet is a new derivative, not a rewrite
-    fresh = tmp_path / "fresh.mov"
+    fresh = media_dir / "fresh.mov"
     assert run(pre("Bash", command=f"cp a.mov {fresh}"), "--no-env-guard", env=SCRATCH)[1] == ""
     assert run(pre("Bash", command=f"echo x > {fresh}"), "--no-env-guard", env=SCRATCH)[1] == ""
 
 
-def test_ffmpeg_into_an_existing_media_file_asks(tmp_path):
-    existing = tmp_path / "master.mp4"
+def test_ffmpeg_into_an_existing_media_file_asks(media_dir):
+    existing = media_dir / "master.mp4"
     existing.write_bytes(b"x")
     cmd = f"ffmpeg -i other.mov {existing}"
     assert run(pre("Bash", command=cmd), "--no-env-guard", env=SCRATCH)[1]
     assert (
         run(
-            pre("Bash", command=f"ffmpeg -i other.mov {tmp_path}/new.mp4"),
+            pre("Bash", command=f"ffmpeg -i other.mov {media_dir}/new.mp4"),
             "--no-env-guard",
             env=SCRATCH,
         )[1]

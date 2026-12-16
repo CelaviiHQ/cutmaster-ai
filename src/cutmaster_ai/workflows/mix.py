@@ -297,6 +297,7 @@ def _ffmpeg(inputs: list[str], graph: str, total: float, out: str, codec: str) -
             codec,
             "-ar",
             "48000",
+            "-y",  # the refinement loop rewrites reference-mix.wav in its own output folder
             out,
         ],
         duration_seconds=total,

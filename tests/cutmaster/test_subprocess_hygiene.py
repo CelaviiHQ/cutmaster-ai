@@ -122,7 +122,8 @@ def test_tool_found_next_to_the_interpreter(monkeypatch, tmp_path):
     assert tools.find_tool("ffprobe") == str(venv_bin / "ffprobe")
 
 
-def test_missing_tool_error_names_every_directory_searched(only_path):
+def test_missing_tool_error_names_every_directory_searched(only_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(only_path))  # Linux runners ship ffmpeg in /usr/bin
     with pytest.raises(FileNotFoundError) as exc:
         tools.require_tool("ffmpeg", "ffprobe")
     text = str(exc.value)
