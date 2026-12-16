@@ -1,7 +1,7 @@
 {
   "name": "cutmaster-ai",
   "displayName": "CutMaster AI",
-  "version": "0.6.0",
+  "version": "0.10.0",
   "description": "Control DaVinci Resolve Studio from Claude Code: an MCP server for the Resolve scripting API, skills for common jobs, specialist agents (colorist, editor, conform, delivery, sound, VFX, producer, and two read-only reviewers) and safety hooks.",
   "icon": "./.claude-plugin/icon.png",
   "author": {

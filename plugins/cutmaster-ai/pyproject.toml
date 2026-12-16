@@ -3,5 +3,5 @@ name = "cutmaster-ai-plugin"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
-    "cutmaster-ai[ai,interchange,qc]==0.6.0",
+    "cutmaster-ai[ai,interchange,qc]==0.10.0",
 ]

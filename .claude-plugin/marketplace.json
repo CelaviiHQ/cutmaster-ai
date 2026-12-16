@@ -10,9 +10,16 @@
       "name": "cutmaster-ai",
       "source": "./plugins/cutmaster-ai",
       "description": "An MCP server for the DaVinci Resolve scripting API with skills, specialist agents and safety hooks for editing, grading, conform, audio, Fusion and delivery.",
-      "version": "0.6.0",
+      "version": "0.10.0",
       "category": "video-editing",
-      "tags": ["davinci-resolve", "video-editing", "color-grading", "mcp", "fusion", "fairlight"]
+      "tags": [
+        "davinci-resolve",
+        "video-editing",
+        "color-grading",
+        "mcp",
+        "fusion",
+        "fairlight"
+      ]
     }
   ]
 }

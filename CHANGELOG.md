@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-16
+
+v7: repair of the shipped tools, parity with upstream v5.14.48 and support for DaVinci Resolve Studio 21.2.1. Live checks on 21.2.1.7 are recorded in the v7 plan; some remain open, and the measured Resolve limitations are in `docs/api-limitations.md`.
+
 ### BREAKING
 
 - FastMCP is pinned to the 3.4 series (`fastmcp>=3.4,<4`); `uv.lock` moves from 3.2.4 to 3.4.14.

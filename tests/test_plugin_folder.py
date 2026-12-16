@@ -90,8 +90,12 @@ def test_the_versions_agree_across_the_folder():
         "plugins/cutmaster-ai pyproject.toml (pin)",
         "plugins/cutmaster-ai uv.lock",
     }
-    # the lock only moves once the version is on PyPI: this fails between a bump and the re-lock
-    assert set(folder.values()) == {VERSION}, folder
+    assert folder["plugins/cutmaster-ai plugin.json"] == VERSION, folder
+    assert folder["plugins/cutmaster-ai pyproject.toml (pin)"] == VERSION, folder
+    # The lock can only move once the version is on PyPI, and the publish run tests the tagged
+    # tree, so between a bump and the re-lock the lock may lag. It never runs ahead.
+    lock = tuple(int(p) for p in folder["plugins/cutmaster-ai uv.lock"].split("."))
+    assert lock <= tuple(int(p) for p in VERSION.split(".")), folder
     assert MANIFEST["version"] == VERSION
 
 
