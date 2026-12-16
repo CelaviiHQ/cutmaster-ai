@@ -42,7 +42,7 @@ If a tool refuses, quote the remediation line its error carries. Do not invent m
 
 ### Spreading a look to more clips
 1. Get the look right on one clip first.
-2. `cutmaster_copy_grade_to_all` and `cutmaster_copy_grades` **replace each target's whole node graph** and make no version of their own. Without `confirm=true` they list the targets and refuse; with it each target first gets a backup version named `pre-copy <time>`, restorable with `cutmaster_load_version`. Tell the user the targets before confirming.
+2. `cutmaster_copy_grade_to_all` and `cutmaster_copy_grades` **replace each target's whole node graph** and make no version of their own. Without `confirm=true` they list the targets and refuse; with it each target gets a new version named `copied <time>` that receives the copy, and its original grade stays in the version the result reports as `restore_version`; load that with `cutmaster_load_version` to undo. Tell the user the targets before confirming.
 3. Or `cutmaster_batch_apply_lut` for a LUT; targets are validated first and one bad index refuses the whole call; titles, generators and transitions are skipped and listed.
 
 ## Traps
@@ -51,7 +51,7 @@ If a tool refuses, quote the remediation line its error carries. Do not invent m
 |---|---|---|
 | The clip written may not be the clip the user means | Pass `track_index` and `item_index` of the clip you named; compare `target_item` | 21.2.1.7 (tool behaviour; the result reports `target_item`) |
 | Resolve answers True for a write that did not take | Read `readback_cdl` and look at a second frame | 21.2.1.7 |
-| `CopyGrades` replaces the target graph | Confirm targets with the user; restore from the `pre-copy` version | 21.2.1.7 |
+| `CopyGrades` replaces the target graph | Confirm targets with the user; to undo, load each target's `restore_version` (the `copied <time>` version holds the copy, not the original) | 21.2.1.7 |
 | A DRX applied to a node-stack layer above 1 reports `unverified` | Say so; do not claim it applied | 21.2.1.7 |
 | `GetCDL` cannot read before 21.2 | State that the readback is unavailable | DOC 21.2.1 |
 | A grade made in the UI is not in the exported frame | The frame is stale after UI-only Color-page edits; re-capture | 21.2.1.7 |

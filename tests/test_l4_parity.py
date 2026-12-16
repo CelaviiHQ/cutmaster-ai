@@ -325,20 +325,21 @@ def test_apply_auto_color_backs_up_applies_and_reads_back(monkeypatch):
     item = FakeItem("a")
     world(monkeypatch, [item])
     out = call(color.cutmaster_apply_auto_color)
-    assert out["auto_color"] == "enabled" and out["backup_version"].startswith("pre-autocolor ")
-    assert item.v.names[-1] == out["backup_version"]
+    assert out["auto_color"] == "enabled" and out["new_version"].startswith("autocolor ")
+    assert item.v.names[-1] == out["new_version"]
+    assert out["restore_version"] != out["new_version"]
     assert out["nodes_before"]["num_nodes"] == out["nodes_after"]["num_nodes"] == 1
     assert item.auto is True
 
 
-def test_apply_auto_color_failure_names_the_backup(monkeypatch):
+def test_apply_auto_color_failure_names_the_version_to_restore(monkeypatch):
     item = FakeItem("a")
     item.auto_ok = False
     world(monkeypatch, [item])
-    with pytest.raises(WriteNotApplied, match="pre-autocolor"):
+    with pytest.raises(WriteNotApplied, match="Version 1"):
         color.cutmaster_apply_auto_color()
     item.add_version_works = False
-    with pytest.raises(WriteNotApplied, match="backup version"):
+    with pytest.raises(WriteNotApplied, match="new version is not active"):
         color.cutmaster_apply_auto_color()
 
 
@@ -389,7 +390,7 @@ def test_arri_cdl_lut_reports_the_change_from_fresh_graphs(monkeypatch):
     item = FakeItem("a", state=GState(("N1",)))
     world(monkeypatch, [item])
     out = call(color.cutmaster_apply_arri_cdl_lut)
-    assert out["applied"] and out["changed"] and out["backup_version"].startswith("pre-arri ")
+    assert out["applied"] and out["changed"] and out["new_version"].startswith("arri ")
     assert out["before"]["luts"] == [""] and out["after"]["luts"] == ["ARRI/arri.cube"]
 
 
@@ -398,7 +399,7 @@ def test_arri_cdl_lut_that_changes_nothing_says_so(monkeypatch):
     item.state.arri_changes_luts = False
     world(monkeypatch, [item])
     out = call(color.cutmaster_apply_arri_cdl_lut, preserve_previous_version=False)
-    assert out["changed"] is False and out["backup_version"] is None
+    assert out["changed"] is False and out["new_version"] is None
     assert "unchanged" in out["notes"][-1]
 
 

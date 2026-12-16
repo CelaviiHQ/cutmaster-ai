@@ -1,0 +1,3 @@
+### Fixed
+
+- Colour writes that make a grade version first (`cutmaster_copy_grades`, `cutmaster_copy_grade_to_all`, `cutmaster_apply_grade_from_drx`, `cutmaster_apply_auto_color`, `cutmaster_apply_arri_cdl_lut`, `cutmaster_setup_log_grade`) reported that new version as a backup, but `AddVersion` makes it current, so it holds the change and the original grade stays in the version that was current before (measured on 21.2.1.7). Results now return `new_version` (holds the change) and `restore_version` (holds the original; load it to undo) instead of `backup_version`, the versions are named after what they hold (`copied`, `drx`, `autocolor`, `arri`, `log6`), and the skills say to restore `restore_version`.

@@ -52,7 +52,7 @@ Run `cutmaster_setup_log_grade` with your camera format. **Node creation is not 
 Report only what the readback says:
 - `structure_built` is true only when six nodes were read; `nodes_actual` is the count read.
 - `strategy` says which route ran. With no template installed the existing nodes are kept (and labelled, which needs Resolve 21.1.2 or later) and the tool says the structure is missing. Then say plainly that the six-node structure was **not** built, and give the manual route: build the six nodes in the Color page yourself, or save a six-node grade as a PowerGrade and apply it with `cutmaster_apply_grade_from_drx` (a saved DRX is the template route). Never say "created 6 nodes" from the call alone.
-- The CST LUT applied (or the manual instruction), the look LUT applied, `backup_version` (the grade as it was, restorable with `cutmaster_grade_version_restore`), and `ok`. `ok` is false when the structure or a requested LUT is missing.
+- The CST LUT applied (or the manual instruction), the look LUT applied, `new_version` (the `log6 <time>` version the structure was built on) and `restore_version` (the grade as it was; load it with `cutmaster_load_version` to undo), and `ok`. `ok` is false when the structure or a requested LUT is missing.
 - After a DRX apply Resolve invalidates the graph object it ran on, so the tool re-reads it with a fresh `GetNodeGraph()` before reporting; do the same if you read it yourself (`cutmaster_get_node_graph`, `cutmaster_probe_grade`).
 - Switches to the Color page for the call and puts the page back (`stay_on_color_page` to stay).
 
@@ -166,7 +166,7 @@ When the user runs `/grade-log`, perform these steps in order:
 
 - **Less is more**: If it looks obviously color-graded, you've gone too far
 - **LUT gain 0.10–0.25**: The exact number matters less than "barely visible"
-- **Copy grades**: After grading one clip, use `cutmaster_copy_grade_to_all`. It **replaces each target's whole node graph**; without `confirm=true` it lists targets and refuses, and each target gets a `pre-copy` backup version
+- **Copy grades**: After grading one clip, use `cutmaster_copy_grade_to_all`. It **replaces each target's whole node graph**; without `confirm=true` it lists targets and refuses, and each target's original grade stays in its `restore_version` (the copy lands on a new `copied <time>` version)
 - **Grab stills**: Use `cutmaster_grab_still` to snapshot grades for reference (it adds a still to the Gallery; see `export-stills`)
 - **AI assist**: Use `cutmaster_color_assist` after setting up nodes for Gemini CDL suggestions
 

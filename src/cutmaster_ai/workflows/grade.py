@@ -456,7 +456,8 @@ def cutmaster_copy_grade_to_all(
 
     DESTRUCTIVE: ``CopyGrades`` replaces every target's whole graph and creates no version.
     Without ``confirm=True`` this lists the targets and refuses. With it each target first
-    gets a backup version ("pre-copy <time>"); items with no node graph are skipped.
+    gets a new version ("copied <time>") that receives the copy, and its original grade stays
+    in the version reported as ``restore_version``; items with no node graph are skipped.
 
     Args:
         source_item_index: 1-based item position of the source clip on the track.
@@ -557,7 +558,8 @@ def _build_log_tree(project, resolve, item, template=None) -> dict:
         "strategy": "D",
         "structure_built": False,
         "nodes_expected": len(_NODE_LABELS),
-        "backup_version": None,
+        "new_version": None,
+        "restore_version": None,
         "labels_applied": None,
     }
     built = False
@@ -567,15 +569,17 @@ def _build_log_tree(project, resolve, item, template=None) -> dict:
             "through the API (Graph.AddNode does not exist)"
         )
     else:
+        previous = _version_name(item)
         name = f"log6 {datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
         made = item.AddVersion(name, 0)
         if _version_name(item) != name:
             warnings.append(
-                f"AddVersion returned {made!r} but the backup version is not active; "
+                f"AddVersion returned {made!r} but the new version is not active; "
                 "the template was not applied"
             )
         else:
-            record["backup_version"] = name
+            record["new_version"] = name
+            record["restore_version"] = previous
             applied = apply_grade_checked(project, item, str(template), 0, resolve=resolve)
             if not applied["applied"]:
                 warnings.append("ApplyGradeFromDRX returned False (is the Color page open?)")

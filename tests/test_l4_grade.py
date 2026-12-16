@@ -178,7 +178,7 @@ def test_copy_grade_to_all_requires_confirm_and_makes_backups(monkeypatch):
     assert src.copy_calls == []
     out = call(grade.cutmaster_copy_grade_to_all, confirm=True)
     assert [c["id"] for c in out["copied"]] == ["a", "b"] and out["source_name"] == "src"
-    assert a.v.current.startswith("pre-copy")
+    assert a.v.current.startswith("copied")
 
 
 def test_copy_grade_to_all_refuses_a_source_that_has_no_graph(monkeypatch):
@@ -211,7 +211,7 @@ def test_strategy_b_template_gives_six_labelled_nodes(monkeypatch, template):
     state = GState(("Node 1",), drx_labels=TEMPLATE_LABELS)
     item, rec = build(monkeypatch, state)
     assert rec["strategy"] == "B" and rec["structure_built"] and rec["nodes_actual"] == 6
-    assert rec["labels_actual"] == TEMPLATE_LABELS and rec["backup_version"].startswith("log6")
+    assert rec["labels_actual"] == TEMPLATE_LABELS and rec["new_version"].startswith("log6")
     assert item.v.names[0] == "Version 1"  # the previous version is still there
     assert rec["graph"].GetNumNodes() == 6  # a fresh graph, not the one the apply was made on
 
@@ -239,7 +239,7 @@ def test_without_the_template_the_structure_is_not_claimed(monkeypatch, tmp_path
     state = GState(("Node 1", "Node 2"))
     _, rec = build(monkeypatch, state)
     assert rec["strategy"] == "C" and rec["structure_built"] is False and rec["nodes_actual"] == 2
-    assert rec["labels_actual"] == ["WB", "EXP"] and rec["backup_version"] is None
+    assert rec["labels_actual"] == ["WB", "EXP"] and rec["new_version"] is None
     assert any("template" in w for w in rec["warnings"])
 
 

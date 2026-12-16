@@ -371,8 +371,8 @@ def test_copy_grades_backs_up_every_target_first(monkeypatch):
     src, t1, t2, resolve = three(monkeypatch)
     out = call(color.cutmaster_copy_grades, target_item_indices=[2, 3], confirm=True)
     assert [c["id"] for c in out["copied"]] == ["t1", "t2"]
-    assert all(v.startswith("pre-copy") for v in (t1.v.current, t2.v.current))
-    assert out["copied"][0]["previous_version"] == "Version 1"
+    assert all(v.startswith("copied") for v in (t1.v.current, t2.v.current))
+    assert out["copied"][0]["restore_version"] == "Version 1"
     assert len(src.copy_calls) == 2 and "current node-stack layer" in out["layers_note"]
     assert resolve.page == "edit"  # page restored
 
@@ -473,7 +473,8 @@ def test_apply_grade_from_drx_reports_changed_graphs(monkeypatch, tmp_path):
     resolve, _, _ = world(monkeypatch, items=[item])
     out = call(color.cutmaster_apply_grade_from_drx, drx(tmp_path), item_indices=[1])
     assert out["ok"] and out["results"][0]["changed_graphs"] == ["item"]
-    assert out["results"][0]["backup_version"].startswith("pre-drx")
+    assert out["results"][0]["new_version"].startswith("drx")
+    assert out["results"][0]["restore_version"] == "Version 1"
     assert resolve.page == "edit"
 
 

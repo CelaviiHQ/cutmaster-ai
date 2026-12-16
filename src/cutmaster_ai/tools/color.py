@@ -73,7 +73,8 @@ register_destructive(
     confirm=True,
     trap="TimelineItem.CopyGrades",
 )
-# These make their own backup version first, so no project snapshot is asked for.
+# These apply on a new grade version (the original stays in restore_version), so no project
+# snapshot is asked for.
 register_destructive("apply_auto_color", rating="medium")
 register_destructive("apply_arri_cdl_lut", rating="medium")
 register_destructive("clear_auto_color", rating="medium")
@@ -870,12 +871,14 @@ def _unique_id(item) -> str:
     return item.GetUniqueId()
 
 
-def copy_grades_checked(project, resolve, source, targets, *, label="pre-copy") -> dict:
+def copy_grades_checked(project, resolve, source, targets, *, label="copied") -> dict:
     """Copy ``source``'s grade to ``targets`` safely; the caller has checked ``confirm``.
 
     ``CopyGrades`` replaces every target's whole graph and makes no version, so each target
-    first gets ``AddVersion("<label> <time>", 0)``, read back; a target whose new version is
-    not active is refused.  Items with no node graph are skipped.  Only the current
+    first gets ``AddVersion("<label> <time>", 0)``, read back. ``AddVersion`` makes the new
+    version current, so the copy lands on it and the target's original grade stays in the
+    version that was current before (``restore_version``). A target whose new version is not
+    active is refused.  Items with no node graph are skipped.  Only the current
     node-stack layer's grade is copied.  Runs on the Color page and puts the page back.
     Returns ``{source, copied, skipped, refused, layers_note}``.
     """
@@ -907,7 +910,7 @@ def copy_grades_checked(project, resolve, source, targets, *, label="pre-copy") 
                 continue
             ok = source.CopyGrades([target])
             (copied if ok else refused).append(
-                {"id": tid, "previous_version": previous, "backup_version": name}
+                {"id": tid, "new_version": name, "restore_version": previous}
                 if ok
                 else {"id": tid, "reason": "CopyGrades returned False"}
             )
@@ -959,9 +962,10 @@ def cutmaster_copy_grades(
 
     DESTRUCTIVE: ``CopyGrades`` replaces each target's whole node graph and creates no
     version. Without ``confirm=True`` this lists the resolved targets (name, id, current
-    version) and refuses. With it, every target first gets a backup version
-    ("pre-copy <time>") that ``cutmaster_load_version`` restores; targets that are not
-    clips are skipped. All target references are validated before anything is written.
+    version) and refuses. With it, every target first gets a new version ("copied <time>")
+    that receives the copy, and its original grade stays in the version reported as
+    ``restore_version`` (load it with ``cutmaster_load_version`` to undo); targets that are
+    not clips are skipped. All target references are validated before anything is written.
 
     Args:
         source_track_type: Source track type.
@@ -1240,7 +1244,8 @@ def cutmaster_apply_grade_from_drx(
     ``grade_mode`` 0. Resolve answers True for an apply that changed nothing, so the node
     count, labels and LUTs of the item, group (pre/post) and timeline graphs are compared
     before and after and the result lists ``changed_graphs``. With
-    ``preserve_previous_version`` each item first gets a backup version.
+    ``preserve_previous_version`` each item first gets a new version that receives the grade;
+    the original stays in ``restore_version``.
 
     Args:
         drx_path: Path to the .drx grade file.
@@ -1300,16 +1305,18 @@ def cutmaster_apply_grade_from_drx(
             entry: dict = {"id": _unique_id(item) if item is not None else None}
             before = _fingerprints(project, item, layer_index, group)
             if item is not None and preserve_previous_version:
-                name = f"pre-drx {datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+                previous = _version_name(item)
+                name = f"drx {datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
                 made = item.AddVersion(name, 0)
                 if _version_name(item) != name:
                     entry.update(
                         status="refused",
-                        reason=f"AddVersion returned {made!r} but the backup version is not active",
+                        reason=f"AddVersion returned {made!r} but the new version is not active",
                     )
                     results.append(entry)
                     continue
-                entry["backup_version"] = name
+                entry["new_version"] = name
+                entry["restore_version"] = previous
             if reset_first and item is not None:
                 reset_graph_checked(project, item, layer_index)
             applied = apply_grade_checked(
@@ -1503,13 +1510,21 @@ def _has_method(obj, name: str) -> None:
         raise _unsupported(f"{name}() is not available on this Resolve build ({_build()}).")
 
 
-def _backup_version(item, label: str) -> str:
-    """``AddVersion("<label> <time>", 0)`` read back; raises when the new version is not active."""
+def _new_version(item, label: str) -> tuple[str, str]:
+    """``AddVersion("<label> <time>", 0)`` read back: ``(new_version, restore_version)``.
+
+    ``AddVersion`` makes the new version current, so the write that follows lands on it and the
+    original grade stays in the version that was current before. Raises when the new version
+    is not active.
+    """
+    previous = _version_name(item)
     name = f"{label} {datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    if name == previous:  # a second call in the same second: the readback must see a new name
+        name += "-2"
     made = item.AddVersion(name, 0)
     if _version_name(item) != name:
-        raise WriteNotApplied(f"AddVersion returned {made!r} but the backup version is not active.")
-    return name
+        raise WriteNotApplied(f"AddVersion returned {made!r} but the new version is not active.")
+    return name, previous
 
 
 @mcp.tool
@@ -1756,8 +1771,9 @@ def cutmaster_apply_auto_color(
     """Analyse a clip and replace its grade with the automatic balance (Resolve 21.2+).
 
     DESTRUCTIVE. It grades the frame under the playhead, or the clip's first frame when the
-    playhead is elsewhere, and replaces a previous auto color. A backup version
-    ``pre-autocolor <time>`` is made first (reload it with ``cutmaster_load_version``).
+    playhead is elsewhere, and replaces a previous auto color. It is applied on a new version
+    ``autocolor <time>``; the earlier grade stays in ``restore_version`` (reload it with
+    ``cutmaster_load_version`` to undo).
     Works from any page (measured on 21.2.1.7). Returns the node records before and after.
 
     Args:
@@ -1769,7 +1785,7 @@ def cutmaster_apply_auto_color(
     )
     _requires_method(item, "ApplyAutoColor", "21.2", build=_build())
     context.playback_guard(tl)
-    backup = _backup_version(item, "pre-autocolor")
+    new, restore = _new_version(item, "autocolor")
     before = read_graph_nodes(resolve_graph(project, item, False, layer_index), resolve, project)
     ok = item.ApplyAutoColor()
     state = _auto_color_state(item)
@@ -1777,13 +1793,14 @@ def cutmaster_apply_auto_color(
     if not ok or state != "enabled":
         raise WriteNotApplied(
             f"ApplyAutoColor returned {ok!r} and auto color reads {state!r}; "
-            f"the backup version {backup!r} holds the earlier grade."
+            f"version {restore!r} still holds the earlier grade."
         )
     return json.dumps(
         {
             "item": _unique_id(item),
             "auto_color": state,
-            "backup_version": backup,
+            "new_version": new,
+            "restore_version": restore,
             "nodes_before": before,
             "nodes_after": after,
             "notes": [note] if note else [],
@@ -1883,8 +1900,8 @@ def cutmaster_apply_arri_cdl_lut(
 ) -> str:
     """Apply the clip's ARRI CDL and LUT (Graph.ApplyArriCdlLut) and report what changed.
 
-    DESTRUCTIVE: the call rewrites the node graph. A backup version ``pre-arri <time>`` is
-    made first. Works from any page; on a clip with no ARRI metadata Resolve answers True and
+    DESTRUCTIVE: the call rewrites the node graph. It is applied on a new version
+    ``arri <time>``; the earlier grade stays in ``restore_version``. Works from any page; on a clip with no ARRI metadata Resolve answers True and
     changes nothing (measured 21.2.1.7). Node count, labels and LUTs are compared on graphs fetched before and after.
 
     Args:
@@ -1898,8 +1915,8 @@ def cutmaster_apply_arri_cdl_lut(
     graph = resolve_graph(project, item, False, layer_index)
     _has_method(graph, "ApplyArriCdlLut")
     before = graph_fingerprint(graph)
-    backup = _backup_version(item, "pre-arri") if preserve_previous_version else None
-    if backup:
+    new, restore = _new_version(item, "arri") if preserve_previous_version else (None, None)
+    if new:
         graph = resolve_graph(project, item, False, layer_index)
     ok = graph.ApplyArriCdlLut()
     del graph  # the call rewrites the graph; read the result through a fresh one
@@ -1914,7 +1931,8 @@ def cutmaster_apply_arri_cdl_lut(
             "item": _unique_id(item),
             "applied": True,
             "changed": changed,
-            "backup_version": backup,
+            "new_version": new,
+            "restore_version": restore,
             "before": before,
             "after": after,
             "notes": ([note] if note else [])
