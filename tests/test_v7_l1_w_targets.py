@@ -414,3 +414,17 @@ def test_against_a_real_file_ffprobe_decides(tmp_path):
     broken.write_bytes(path.read_bytes()[:200])
     with pytest.raises(ResolveError, match="cannot read"):
         R.cutmaster_verify_deliverable(str(broken), target="youtube", check_loudness=False)
+
+
+def test_dnxhr_hqx_and_444_match_the_bit_depth_ids_of_21_2_1_7():
+    """Measured 2026-12-15 on 21.2.1.7: mxf offers DNxHRHQX_10/_12 and DNxHR444_10/_12, no bare id."""
+    codecs = {
+        "Avid DNxHR 444 10-bit": "DNxHR444_10",
+        "Avid DNxHR 444 12-bit": "DNxHR444_12",
+        "Avid DNxHR HQ 12-bit": "DNxHRHQ",
+        "Avid DNxHR HQX 10-bit": "DNxHRHQX_10",
+        "Avid DNxHR HQX 12-bit": "DNxHRHQX_12",
+    }
+    assert T._match_codec(codecs, T.TARGETS["dnxhr_hqx"]["codecs"]) == "DNxHRHQX_10"
+    assert T._match_codec(codecs, T.TARGETS["dnxhr_444"]["codecs"]) == "DNxHR444_10"
+    assert T._match_codec(codecs, T.TARGETS["dnxhr_hq"]["codecs"]) == "DNxHRHQ"

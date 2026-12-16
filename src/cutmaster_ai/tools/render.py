@@ -204,6 +204,41 @@ def _render_codec_id(project, format_id: str, name: str) -> str:
     return _match_by_label_or_id(codecs, name) or name
 
 
+def _format_pair(project) -> tuple[str, str] | None:
+    """``(format, codec)`` from ``GetCurrentRenderFormatAndCodec()``, or ``None`` without a readback."""
+    if not api_has(project, "GetCurrentRenderFormatAndCodec"):
+        return None
+    now = project.GetCurrentRenderFormatAndCodec() or {}
+    return str(now.get("format", "")), str(now.get("codec", ""))
+
+
+def load_render_preset_checked(project, name: str) -> dict:
+    """``LoadRenderPreset(name)`` with the format and codec read back.
+
+    Measured on 21.2.1.7 (2026-12-15): loading the preset that was loaded last returns True and
+    changes nothing, even after a script has pinned another format since (``Audio Only`` right
+    after ``SetCurrentRenderFormatAndCodec('mp4', 'H264')`` left mp4/H264, and a job queued from
+    it was an MP4 job named 'Audio Only'); any other preset in between makes the load take.  When
+    the pair reads the same after the load as before it, a different preset is loaded and the
+    target loaded again.  Returns ``{format, codec, reloaded_through}``.
+    """
+    before = _format_pair(project)
+    if not project.LoadRenderPreset(name):
+        raise WriteNotApplied(f"LoadRenderPreset({name!r}) returned False.")
+    after = _format_pair(project)
+    through = None
+    if before is not None and after == before:
+        through = next((str(p) for p in (project.GetRenderPresetList() or []) if p != name), None)
+        if through and project.LoadRenderPreset(through):
+            if not project.LoadRenderPreset(name):
+                raise WriteNotApplied(f"LoadRenderPreset({name!r}) returned False.")
+            after = _format_pair(project)
+        else:
+            through = None
+    fmt, codec = after if after is not None else (None, None)
+    return {"format": fmt, "codec": codec, "reloaded_through": through}
+
+
 def _apply_format_codec(project, format_name: str, codec: str) -> dict:
     """Resolve both ids, call ``SetCurrentRenderFormatAndCodec`` and read the pair back.
 
@@ -837,8 +872,8 @@ def _apply_render_settings(
             warnings.append(f"{key} needs Resolve {floor[0]} or later ({floor[1]}).")
 
     # Writes.  The preset is loaded first, then one SetRenderSettings call per key.
-    if from_preset is not None and not project.LoadRenderPreset(from_preset):
-        raise WriteNotApplied(f"LoadRenderPreset({from_preset!r}) returned False.")
+    if from_preset is not None:
+        load_render_preset_checked(project, from_preset)
     applied: dict[str, Any] = {}
     refused: dict[str, Any] = {}
     for key in RENDER_SETTING_KEYS:
@@ -977,7 +1012,11 @@ def cutmaster_list_render_presets() -> str:
 @mcp.tool
 @safe_resolve_call
 def cutmaster_load_render_preset(name: str) -> str:
-    """Load a render preset by name (validated against the preset list).
+    """Load a render preset by name (validated against the preset list) and report the format it set.
+
+    Returns ``{loaded, format, codec, reloaded_through}``. Resolve ignores a load of the preset it
+    loaded last (even after a format was pinned since); the tool then loads another preset and
+    this one again, and ``reloaded_through`` names it. An audio-only preset reads ``unknown``.
 
     Args:
         name: Preset name.
@@ -991,10 +1030,8 @@ def cutmaster_load_render_preset(name: str) -> str:
             unresolved=[name],
         )
     with restoring_page(resolve):
-        loaded = project.LoadRenderPreset(name)
-    if not loaded:
-        raise WriteNotApplied(f"LoadRenderPreset({name!r}) returned False.")
-    return f"Render preset '{name}' loaded."
+        result = load_render_preset_checked(project, name)
+    return json.dumps({"loaded": name, **result}, indent=2)
 
 
 @mcp.tool

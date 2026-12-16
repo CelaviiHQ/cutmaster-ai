@@ -344,6 +344,9 @@ def place_title(
             )
             middle = start + duration_frames // 2
             with contextlib.ExitStack() as stack:
+                # measured 21.2.1.7: AppendToTimeline leaves the target's playhead at the end of
+                # what it appended
+                stack.enter_context(context.restoring_playhead(target))
                 before_frame = None
                 if verify_render:
                     try:

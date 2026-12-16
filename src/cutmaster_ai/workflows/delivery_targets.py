@@ -91,12 +91,13 @@ def _prores(key: str, label: str, ids: list[str], descr: str) -> dict:
     )
 
 
-def _dnxhr(key: str, label: str, cid: str, descr: str) -> dict:
+def _dnxhr(key: str, label: str, cid: str | list[str], descr: str) -> dict:
+    ids = [cid] if isinstance(cid, str) else cid
     return _target(
         key,
         label,
         "mxf",
-        [cid, descr, f"Avid {descr}"],
+        [*ids, descr, f"Avid {descr}"],
         audio="lpcm",
         video_codec="dnxhd",
         audio_probe="pcm_*",
@@ -135,8 +136,9 @@ TARGETS: dict[str, dict] = {
         _dnxhr("dnxhr_lb", "DNxHR LB", "DNxHRLB", "DNxHR LB"),
         _dnxhr("dnxhr_sq", "DNxHR SQ", "DNxHRSQ", "DNxHR SQ"),
         _dnxhr("dnxhr_hq", "DNxHR HQ", "DNxHRHQ", "DNxHR HQ"),
-        _dnxhr("dnxhr_hqx", "DNxHR HQX", "DNxHRHQX", "DNxHR HQX"),
-        _dnxhr("dnxhr_444", "DNxHR 444", "DNxHR444", "DNxHR 444"),
+        # 21.2.1.7 offers HQX and 444 only with a bit depth in the id (DNxHRHQX_10/_12, DNxHR444_10/_12).
+        _dnxhr("dnxhr_hqx", "DNxHR HQX", ["DNxHRHQX_10", "DNxHRHQX_12", "DNxHRHQX"], "DNxHR HQX"),
+        _dnxhr("dnxhr_444", "DNxHR 444", ["DNxHR444_10", "DNxHR444_12", "DNxHR444"], "DNxHR 444"),
         _target(
             "dnxhd_1080p_220",
             "DNxHD 1080p 220",

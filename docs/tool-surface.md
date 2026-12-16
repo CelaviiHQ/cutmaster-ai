@@ -20,7 +20,7 @@ Layer B (lossy, served back on demand): the description becomes its first paragr
 
 ## Sizes
 
-Measured with `python scripts/measure_tool_surface.py --tokens --breakdown --domains` on branch `v7/phase-0-1` (478 registered tools, including the five catalogue and run tools and two tools another lane was adding). Bytes are the compact JSON of `tools/list`. Tokens are bytes divided by 4, the repo's convention, and two real tokenizers that are *not* Claude's. Claude's own count needs `ANTHROPIC_API_KEY` (the script calls `messages.count_tokens`, which runs no model); it had not been run when this was written.
+Measured with `python scripts/measure_tool_surface.py --tokens --breakdown --domains` on branch `v7/phase-0-1` (478 registered tools, including the five catalogue and run tools and two tools another lane was adding). Bytes are the compact JSON of `tools/list`. Tokens are bytes divided by 4, the repo's convention, and two real tokenizers that are *not* Claude's. Claude's own count needs `ANTHROPIC_API_KEY` (the script calls `messages.count_tokens`, which runs no model); it had not been run when this was written. Measured another way on 2026-12-15 with `claude -p --output-format json` (input tokens with the server connected minus 5,273 without it, no tool search): `search` 6.8k, `slim` 123.8k, `full` 197.0k, that is 74%, 65% and 44% above bytes/4 (the figure includes the `mcp__<server>__` name prefix, the server instructions and Claude Code's own wrapping of each definition).
 
 | Surface | Tools | Bytes | bytes/4 | o200k (tiktoken) | Gemini |
 |---|---|---|---|---|---|

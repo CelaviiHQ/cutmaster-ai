@@ -296,6 +296,8 @@ def import_timeline_checked(
         )
     for b in analysis["blocking"]:
         warnings.append(f"allow_blocking: {b['message']}")
+    for a in analysis.get("advisories", []):
+        warnings.append(a["message"])
     if analysis["needs_sanitize"] and not sanitize:
         warnings.append(
             f"{analysis['missing_media_count']} clip item(s) with missing media and "
@@ -510,8 +512,7 @@ def cutmaster_import_timeline_file(
     existing timeline of that name instead: pass the ``Info.fcpxml`` inside it), OTIO,
     AAF and EDL, and ignored for DRT.
     Known importer limits: EDL/XML transitions may render inert, B-L dissolves in an
-    EDL are dropped, and an XMEML ``<file>`` holding an ``<audio><channelcount>``
-    block aborts the import silently.  Resolve merges media across imports by a
+    EDL are dropped.  Resolve merges media across imports by a
     coarse identity, so verify per-item paths after importing into a non-empty
     project.  The caller's current timeline is restored unless ``make_current``.
 

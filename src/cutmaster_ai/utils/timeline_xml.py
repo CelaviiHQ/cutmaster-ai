@@ -6,8 +6,10 @@ leaves nothing behind, for an XML that Resolve's own "Load XML" dialog would acc
 * a clip item whose media file is not on disk (the dialog makes an offline placeholder);
 * an xmeml clip item that is a generator (a ``<file>`` with no ``<pathurl>``, or no
   ``<file>`` at all: bars, counting leaders, solids);
-* an xmeml ``<file>`` that carries an ``<audio><channelcount>`` block (measured to abort
-  the import silently on 19.1.3.7; not rewritten here, reported as ``blocking``).
+* an xmeml ``<file>`` that carries an ``<audio><channelcount>`` block aborted the import on
+  19.1.3.7.  Not on 21.2.1.7 (measured: Resolve's own exports with such blocks imported with
+  source clips off, and a copy with the blocks removed failed and succeeded exactly where the
+  original did), so it is reported as an ``advisory``, not ``blocking``.
 
 Resolve also takes the timeline name from inside the file (``<sequence><name>`` in xmeml,
 ``<project name>`` in FCPXML) and ignores the ``timelineName`` option for it, so
@@ -185,14 +187,15 @@ def _classify_xmeml(seq: ET.Element) -> dict[str, Any]:
             if disk:
                 kept_paths.append(os.path.normpath(disk))
     blocking = []
+    advisories = []
     chans = _channelcount_files(seq)
     if chans:
-        blocking.append(
+        advisories.append(
             {
                 "code": "AUDIO_CHANNELCOUNT",
                 "message": (
                     f"{len(chans)} <file> element(s) carry an <audio><channelcount> block; "
-                    "this aborted the scripting import silently on 19.1.3.7 (not rewritten here)"
+                    "this aborted the scripting import on 19.1.3.7 but did not on 21.2.1.7"
                 ),
                 "items": chans,
             }
@@ -206,6 +209,7 @@ def _classify_xmeml(seq: ET.Element) -> dict[str, Any]:
         "generators": generators,
         "offenders": offenders,
         "blocking": blocking,
+        "advisories": advisories,
     }
 
 
@@ -270,6 +274,7 @@ def _classify_fcpxml(root: ET.Element) -> dict[str, Any]:
         "generators": [],
         "offenders": offenders,
         "blocking": [],
+        "advisories": [],
         "projects": projects,
     }
 
@@ -292,6 +297,7 @@ def _report(path: str, fmt: str, found: dict[str, Any]) -> dict[str, Any]:
         "generators": found["generators"],
         "generator_count": len(found["generators"]),
         "blocking": found["blocking"],
+        "advisories": found.get("advisories", []),
         "kept_paths": sorted(set(found["kept_paths"])),
         "needs_sanitize": bool(removable),
     }

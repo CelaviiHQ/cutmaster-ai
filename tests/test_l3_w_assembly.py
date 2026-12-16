@@ -392,7 +392,25 @@ class TestBuild:
         assert r["matched"] == 2
         assert r["gaps"] == [{"track": "video 1", "start": 143, "end": 144, "frames": 1}]
         text = " ".join(r["warnings"])
-        assert "144 source frames place 143" in text and "left offset was not compared" in text
+        assert "144 source frames place 143" in text and "left offset" not in text
+
+    def test_mixed_rate_left_offset_is_in_timeline_frames_floored(self, env):
+        # Measured 21.2.1.7: a 24 fps file placed from source frame 10 on a 23.976 timeline reads
+        # GetLeftOffset 9 (10 * 23.976 / 24 = 9.99, floored), and the build compares it.
+        w, files, tmp = env
+        res, project, pool = w
+        project.settings["timelineFrameRate"] = "23.976"
+        path, info = video_file(tmp, "d.mov", fps=24.0, frames=300)
+        pool.disk[path] = info
+        plan = {
+            "timeline": "MixedLeft",
+            "video": [{"file": path, "track": 1, "in": 10, "out": 34, "rec": 0}],
+        }
+        r = asm.build_timeline_from_plan(plan)
+        tl = tl_named(project, "MixedLeft")
+        assert tl.GetItemListInTrack("video", 1)[0].GetLeftOffset() == 9
+        assert r["matched"] == 1 and r["mismatches"] == []
+        assert "left offset" not in " ".join(r["warnings"])
 
     def test_the_overlap_precheck_uses_the_floored_length(self, env):
         w, files, tmp = env

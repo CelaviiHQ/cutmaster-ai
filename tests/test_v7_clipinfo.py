@@ -111,6 +111,19 @@ def test_overlap_on_one_track_refused_but_other_track_ok():
     clipinfo.validate_clip_infos(tl(), [a, d])
 
 
+def test_adjacent_mixed_rate_rows_are_sized_in_timeline_frames_not_an_overlap():
+    # 37 frames of a 24 fps clip land as floor(37 * 23.976 / 24) = 36 timeline frames (L8-E-003)
+    fast = FakeClip("c24", "A24.mov", props={"FPS": "24"})
+    a = {"mediaPoolItem": fast, "startFrame": 0, "endFrame": 37, "recordFrame": 86400}
+    b = {"mediaPoolItem": fast, "startFrame": 100, "endFrame": 137, "recordFrame": 86436}
+    out = clipinfo.validate_clip_infos(
+        tl(fps="23.976"), [{**a, "trackIndex": 1}, {**b, "trackIndex": 1}]
+    )
+    assert [r["recordFrame"] for r in out] == [86400, 86436]
+    c = {**b, "recordFrame": 86435, "trackIndex": 1}
+    assert code_of(tl(fps="23.976"), [{**a, "trackIndex": 1}, c]).code == "OVERLAP"
+
+
 def test_record_frame_at_start_ok():
     clipinfo.validate_clip_infos(tl(), [row(recordFrame=86400)])
 

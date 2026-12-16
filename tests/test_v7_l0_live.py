@@ -220,6 +220,35 @@ def test_probe_responsive_distinguishes_answer_hang_and_failure(monkeypatch, tmp
     assert out["responsive"] is False and out["hung"] is False
 
 
+def test_probe_retries_once_when_scriptapp_gives_no_handle(monkeypatch, tmp_path):
+    """Measured 2026-12-15: one NONE on the day's first connection, then answers."""
+    monkeypatch.delenv("CUTMASTER_OFFLINE", raising=False)
+    monkeypatch.setattr(resolve, "_resolve_lib_path", lambda: None)
+    monkeypatch.setattr(resolve, "_PROBE_RETRY_PAUSE", 0.0)
+    flag = tmp_path / "first_call_done"
+    flaky = _fake_scripting_dir(
+        tmp_path,
+        f"""
+        import os
+        class R:
+            def GetVersionString(self): return "21.2.1.7"
+        def scriptapp(name):
+            if os.path.exists({str(flag)!r}):
+                return R()
+            open({str(flag)!r}, "w").close()
+            return None
+        """,
+    )
+    monkeypatch.setattr(resolve, "_resolve_module_path", lambda: flaky)
+    out = resolve.probe_responsive(10)
+    assert out["responsive"] is True and out["build"] == "21.2.1.7" and out["retried"] is True
+
+    refuses = _fake_scripting_dir(tmp_path, "def scriptapp(name): return None\n")
+    monkeypatch.setattr(resolve, "_resolve_module_path", lambda: refuses)
+    out = resolve.probe_responsive(10)
+    assert out["responsive"] is False and out["hung"] is False and out["retried"] is True
+
+
 def test_probe_is_a_no_op_offline():
     assert os.environ["CUTMASTER_OFFLINE"] == "1"
     assert resolve.probe_responsive(1)["responsive"] is None

@@ -341,6 +341,8 @@ class Pool:
                         i._start += length
                         i._end += length
             placed.append(tl.new_item(pool.GetName(), start, end, track, pool=pool))
+        if placed:  # measured 21.2.1.7: the playhead is left at the end of what was appended
+            tl.playhead = max(i._end for i in placed)
         return placed
 
 

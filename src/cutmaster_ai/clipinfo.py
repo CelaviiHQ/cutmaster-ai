@@ -270,7 +270,18 @@ def validate_clip_infos(
 
         # overlap on one (media type, track)
         if rec is not None and start is not None and end is not None:
-            span = (rec, rec + (end - start), n)
+            width = end - start
+            if tl_fps:
+                try:
+                    clip_fps = float(_clip_prop(mpi, "FPS"))
+                except (TypeError, ValueError):
+                    clip_fps = 0.0
+                if clip_fps > 0 and abs(clip_fps - tl_fps) > 0.01:
+                    from .addressing import source_frames_to_timeline
+
+                    # Resolve floors a ranged append's placed length (measured 21.2.1.7)
+                    width = source_frames_to_timeline(clip_fps, tl_fps, width)
+            span = (rec, rec + width, n)
             for t in [media_type] if media_type else [MEDIA_VIDEO, MEDIA_AUDIO]:
                 for lo, hi, other in occupied.setdefault((t, track), []):
                     if span[0] < hi and lo < span[1]:

@@ -23,7 +23,7 @@ import re
 
 from .. import addressing, compat, context
 from ..config import mcp
-from ..errors import InvalidAddress, safe_resolve_call
+from ..errors import InvalidAddress, api_has, safe_resolve_call
 from ..resolve import _boilerplate
 from ..tools.interchange import import_timeline_checked
 from ..tools.timeline_edit import _timeline_scope
@@ -93,6 +93,41 @@ def _walk_timeline_items(tl):
         for ti in range(1, int(tl.GetTrackCount(track_type) or 0) + 1):
             for pos, item in enumerate(tl.GetItemListInTrack(track_type, ti) or [], 1):
                 yield track_type, ti, pos, item
+
+
+def _declared_not_media(item) -> bool:
+    """True when the item itself says (``GetType`` 21.1+) it is a generator or title.
+
+    The geometry guess in ``addressing.classify_item`` calls any item without a pool item a
+    generator, which would hide an offline clip (``GetType`` ``'video'``, no pool item), so only
+    the declared type counts here.
+    """
+    if not api_has(item, "GetType"):
+        return False
+    try:
+        declared = item.GetType()
+    except Exception:  # noqa: BLE001 - an unreadable type means "not declared"
+        return False
+    low = declared.lower() if isinstance(declared, str) else ""
+    return "generator" in low or "title" in low or "transition" in low
+
+
+def _walk_media_items(tl):
+    """``(rows, not_media)``: ``(track_type, track, position, item)`` of the clip items, and
+    the count of generators, titles and transitions, which have no media pool item by design
+    (measured 21.2.1.7: ``GetMediaPoolItem()`` is None for Solid Color, Text and Cross Dissolve)
+    and so are never ``unlinked``."""
+    rows, not_media = [], 0
+    for track_type in ("video", "audio"):
+        for ti in range(1, int(tl.GetTrackCount(track_type) or 0) + 1):
+            listed = tl.GetItemListInTrack(track_type, ti) or []
+            kinds = addressing.classify_items(listed, track_type)
+            for pos, (item, kind) in enumerate(zip(listed, kinds, strict=True), 1):
+                if kind == "transition" or _declared_not_media(item):
+                    not_media += 1
+                else:  # a clip, or an item with no pool item that GetType does not call a generator
+                    rows.append((track_type, ti, pos, item))
+    return rows, not_media
 
 
 def _identity_suspects(tl, limit: int = 20) -> list[dict]:
@@ -200,7 +235,8 @@ def cutmaster_conform_timeline(
         tl = addressing.resolve_timeline(project, imported["unique_id"])
         counts = {"online": 0, "missing": 0, "unlinked": 0, "foreign_os_path": 0, "unreadable": 0}
         total = 0
-        for _t, _i, _p, item in _walk_timeline_items(tl):
+        rows, not_media = _walk_media_items(tl)
+        for _t, _i, _p, item in rows:
             total += 1
             counts[_item_state(item)[0]] += 1
         suspects = _identity_suspects(tl)
@@ -359,7 +395,8 @@ def cutmaster_verify_timeline_media(timeline: str = "") -> str:
     track.  ``unlinked`` (no media pool item) is kept apart from ``missing`` (file
     absent); a foreign-OS path (``E:\\`` on macOS) is ``foreign_os_path``, not an
     unmounted volume; an image-sequence path (``name.[0000-8999].jpeg``) is online
-    when its first or last frame exists.
+    when its first or last frame exists.  Generators, titles and transitions have no media
+    pool item by design: they are counted under ``not_media``, not as ``unlinked``.
 
     Args:
         timeline: Timeline name or unique id; empty = the current timeline.
@@ -371,7 +408,8 @@ def cutmaster_verify_timeline_media(timeline: str = "") -> str:
         issues = []
         counts = {"online": 0, "missing": 0, "unlinked": 0, "foreign_os_path": 0, "unreadable": 0}
         total = 0
-        for track_type, ti, pos, item in _walk_timeline_items(tl):
+        rows, not_media = _walk_media_items(tl)
+        for track_type, ti, pos, item in rows:
             total += 1
             state, path = _item_state(item)
             counts[state] += 1
@@ -394,6 +432,7 @@ def cutmaster_verify_timeline_media(timeline: str = "") -> str:
             "issues": len(issues),
             "all_online": len(issues) == 0,
             "counts": counts,
+            "not_media": not_media,
             "details": issues if issues else "All clips online",
         },
         indent=2,

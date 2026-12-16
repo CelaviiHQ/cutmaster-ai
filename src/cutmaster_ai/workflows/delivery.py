@@ -302,8 +302,7 @@ def _prepare_job(
                     f"{', '.join(presets) or 'none'}.",
                     unresolved=[from_preset],
                 )
-            if not project.LoadRenderPreset(from_preset):
-                raise WriteNotApplied(f"LoadRenderPreset({from_preset!r}) returned False.")
+            _render.load_render_preset_checked(project, from_preset)
         pinned_fc = None
         if info:
             pinned_fc = _apply_format_codec(project, info["format"], info["codec"])
@@ -316,8 +315,7 @@ def _prepare_job(
                     f"Resolve presets: {', '.join(presets) or 'none'}.",
                     unresolved=[preset],
                 )
-            if not project.LoadRenderPreset(preset):
-                raise WriteNotApplied(f"LoadRenderPreset({preset!r}) returned False.")
+            _render.load_render_preset_checked(project, preset)
 
         masks = masks if masks is not None else _scan_magic_masks(project, tl, allow_node_scan)
         mask_note = _mask_warning(masks)
@@ -1073,8 +1071,10 @@ def _set_scale_checked(mpi, want: int, rec: dict) -> dict:
 def _restore_clip(mpi, rec: dict) -> dict:
     """Put one clip's Super Scale back from its ledger record, reading back.
 
-    Plain form first; when that leaves the 2x Enhanced strengths different from the record,
-    the four-argument ``SetClipProperty('Super Scale', 2, sharpness, noise_reduction)`` form.
+    Plain form first; when that leaves the strengths different from the record, the four-argument
+    ``SetClipProperty('Super Scale', 2, sharpness, noise_reduction)`` form.  Measured on 21.2.1.7:
+    a plain write keeps the strengths of the last 2x write, and the strengths are only written
+    while the scale is 2, so another scale is set to 2 with the strengths first and then put back.
     """
     want = _scale_int(rec.get("super_scale"))
     note = None
@@ -1086,15 +1086,10 @@ def _restore_clip(mpi, rec: dict) -> dict:
         rec.get("noise_reduction"), read["noise_reduction"]
     )
     s, n = _num(rec.get("sharpness")), _num(rec.get("noise_reduction"))
-    if (
-        not strengths_ok
-        and want == 2
-        and s is not None
-        and n is not None
-        and 0.0 <= s <= 1.0
-        and 0.0 <= n <= 1.0
-    ):
+    if not strengths_ok and s is not None and n is not None and 0.0 <= s <= 1.0 and 0.0 <= n <= 1.0:
         mpi.SetClipProperty(_SS, 2, s, n)
+        if want != 2:
+            mpi.SetClipProperty(_SS, want)
         read = _read_super_scale(mpi)
         strengths_ok = _strength_same(rec.get("sharpness"), read["sharpness"]) and _strength_same(
             rec.get("noise_reduction"), read["noise_reduction"]

@@ -424,6 +424,8 @@ def known_build_string() -> str | None:
     return _version_cache if _resolve is not None else None
 
 
+_PROBE_RETRY_PAUSE = 0.3
+
 _PROBE_SRC = (
     "import os, sys\n"
     "sys.path.insert(0, sys.argv[1])\n"
@@ -447,6 +449,8 @@ def probe_responsive(timeout: float = 8.0) -> dict:
     Returns ``{"responsive": True|False|None, "hung": bool, "seconds": float, "build": str|None,
     "error": str|None}``; ``responsive`` is ``None`` when the probe could not be set up (offline
     test mode, no scripting module).  ``hung`` is True only when the child had to be killed.
+    A child that gets no handle from ``scriptapp`` ("NONE") is run once more after a short pause
+    (``retried`` is then True): one false negative on a day's first connection was measured.
     """
     out: dict = {"responsive": None, "hung": False, "seconds": 0.0, "build": None, "error": None}
     if os.environ.get("CUTMASTER_OFFLINE") == "1":
@@ -458,14 +462,28 @@ def probe_responsive(timeout: float = 8.0) -> dict:
         return out
     from .utils.proc import safe_run
 
-    res = safe_run(
-        [sys.executable, "-I", "-c", _PROBE_SRC, mod, _resolve_lib_path() or ""], timeout
-    )
+    cmd = [sys.executable, "-I", "-c", _PROBE_SRC, mod, _resolve_lib_path() or ""]
+    res = safe_run(cmd, timeout)
     out["seconds"] = round(res.elapsed, 2)
     if res.timed_out:
         out.update(responsive=False, hung=True, error=f"no answer within {timeout:g} s")
         return out
     text = (res.stdout or "").strip()
+    if res.returncode == 0 and text == "NONE":
+        # Measured 2026-12-15: ``scriptapp`` gave no handle once, on the day's first connection,
+        # then answered; 0 of 420 fresh-process probes against a warm Resolve (8 in parallel
+        # included) did it again.  One short retry costs ~0.05 s and keeps ``doctor`` from
+        # reporting a transient as "not responsive".  A Resolve that is not running answers
+        # NONE twice and is reported as before.
+        time.sleep(_PROBE_RETRY_PAUSE)
+        retry = safe_run(cmd, timeout)
+        out["seconds"] = round(res.elapsed + _PROBE_RETRY_PAUSE + retry.elapsed, 2)
+        out["retried"] = True
+        if retry.timed_out:
+            out.update(responsive=False, hung=True, error=f"no answer within {timeout:g} s")
+            return out
+        res = retry
+        text = (res.stdout or "").strip()
     if res.returncode == 0 and text and text != "NONE":
         out.update(responsive=True, build=text)
     else:

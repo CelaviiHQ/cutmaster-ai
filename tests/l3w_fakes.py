@@ -198,6 +198,10 @@ class WPool(Pool):
                 n = src_out - src_in
                 if kind == "video" and src_fps and abs(src_fps - fps) > 0.01:
                     n = addressing.source_frames_to_timeline(src_fps, fps, n)
+                left = src_in
+                if kind == "video" and src_fps and abs(src_fps - fps) > 0.01:
+                    # measured 21.2.1.7: GetLeftOffset is in timeline frames, floored
+                    left = addressing.source_frames_to_timeline(src_fps, fps, src_in)
                 trk = tracks[idx - 1]
                 end_of_track = max([i._end for i in trk.items], default=tl._start)
                 rec = row.get("recordFrame", end_of_track)
@@ -214,7 +218,7 @@ class WPool(Pool):
                     rec + n,
                     kind=kind,
                     track=(kind, idx),
-                    src_start=src_in,
+                    src_start=left,
                     media_len=frames,
                     pool=clip,
                 )

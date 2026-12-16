@@ -33,6 +33,7 @@ guardrails work without it, and every function that touches pixels calls ``requi
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 
 from ..errors import AddressNotFound, InvalidAddress, ResolveError
@@ -144,6 +145,38 @@ def _lut_filter(lut_path: str) -> str:
     return f"lut3d=file='{escaped}'"
 
 
+_INPUT_RANGE = re.compile(r"^[ \t]*LUT_[13]D_INPUT_RANGE[ \t]+(\S+)[ \t]+(\S+)[ \t]*$", re.M)
+
+
+def _ffmpeg_cube(lut_path: str, tmp: str) -> str:
+    """A copy of a ``.cube`` ffmpeg will load, or the file itself when it already loads.
+
+    Resolve's own Film Looks and HDR cubes carry ``LUT_3D_INPUT_RANGE lo hi``; ffmpeg 8.1's
+    ``lut3d`` filter rejects the file ("3D LUT is empty", measured on 21.2.1.7's master LUT
+    folder).  The same range is ``DOMAIN_MIN`` / ``DOMAIN_MAX`` to ffmpeg, so a copy with that
+    one line rewritten goes in the work folder.
+    """
+    if os.path.splitext(lut_path)[1].lower() != ".cube":
+        return lut_path
+    try:
+        with open(lut_path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return lut_path
+    fixed, count = _INPUT_RANGE.subn(
+        lambda m: (
+            f"DOMAIN_MIN {' '.join([m.group(1)] * 3)}\nDOMAIN_MAX {' '.join([m.group(2)] * 3)}"
+        ),
+        text,
+    )
+    if not count:
+        return lut_path
+    out = os.path.join(tmp, "lut.cube")
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(fixed)
+    return out
+
+
 def _decode(path: str, width: int, height: int, *, lut_path: str = "", gray: bool = False):
     """One frame as a uint8 array, shape ``(h, w, 3)`` or ``(h, w)`` when ``gray``.
 
@@ -153,11 +186,11 @@ def _decode(path: str, width: int, height: int, *, lut_path: str = "", gray: boo
     amplification ratios).  Neighbour sampling carries real pixel values through unchanged.
     """
     require()
-    chain = [f"scale={width}:{height}:flags=neighbor", "format=rgb24"]
-    if lut_path:
-        chain.append(_lut_filter(lut_path))
     pix_fmt = "gray" if gray else "rgb24"
     with tempfile.TemporaryDirectory(prefix="cutmaster-qc-") as tmp:
+        chain = [f"scale={width}:{height}:flags=neighbor", "format=rgb24"]
+        if lut_path:
+            chain.append(_lut_filter(_ffmpeg_cube(lut_path, tmp)))
         out = os.path.join(tmp, "frame.raw")
         res = proc.safe_run(
             proc.ffmpeg_cmd(

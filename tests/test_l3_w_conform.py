@@ -104,7 +104,9 @@ class TestTimelineXml:
         )
         assert tx.analyze_timeline_xml(str(f))["needs_sanitize"] is False
 
-    def test_channelcount_is_reported_as_blocking_and_not_rewritten(self, tmp_path, media):
+    def test_channelcount_is_an_advisory_not_blocking_and_not_rewritten(self, tmp_path, media):
+        # Measured on 21.2.1.7: Resolve's own exports hold these blocks and import (the
+        # 19.1.3.7 abort did not reproduce), so the block is advisory.
         f = tmp_path / "cc.xml"
         f.write_text(
             xmeml(
@@ -113,7 +115,8 @@ class TestTimelineXml:
             )
         )
         r = tx.analyze_timeline_xml(str(f))
-        assert r["blocking"][0]["code"] == "AUDIO_CHANNELCOUNT"
+        assert r["blocking"] == []
+        assert r["advisories"][0]["code"] == "AUDIO_CHANNELCOUNT"
         out = tx.sanitize_timeline_xml(str(f), str(tmp_path / "out"))
         assert "<channelcount>2</channelcount>" in Path(out["output_path"]).read_text()
 
@@ -267,17 +270,15 @@ class TestImportChecked:
             ic.import_timeline_checked(str(src), timeline_name="A")
         assert world[2].import_calls == []
 
-    def test_a_blocking_finding_refuses_unless_allowed(self, world, tmp_path, media):
+    def test_a_channelcount_block_imports_and_is_a_warning(self, world, tmp_path, media):
         src = tmp_path / "cc.xml"
         src.write_text(
             xmeml(media, extra_file="<media><audio><channelcount>2</channelcount></audio></media>")
         )
-        with pytest.raises(InvalidAddress, match="channelcount") as e:
-            ic.import_timeline_checked(str(src), timeline_name="X")
-        assert e.value.code == "XML_BLOCKING" and world[2].import_calls == []
         spy_import(world, imported_timeline(media, name="X"))
-        r = ic.import_timeline_checked(str(src), timeline_name="X", allow_blocking=True)
-        assert any("allow_blocking" in w for w in r["warnings"])
+        r = ic.import_timeline_checked(str(src), timeline_name="X")
+        assert r["blocking"] == [] and any("channelcount" in w for w in r["warnings"])
+        assert len(world[2].import_calls) == 1
 
     def test_prproj_and_untitled_projects_are_refused(self, world, tmp_path):
         p = tmp_path / "x.prproj"
@@ -586,14 +587,11 @@ class TestConformPipeline:
         assert r["lint"]["item_count"] == 1
         assert "removed_clipitems" in r and r["removed_clipitems"] == []
 
-    def test_a_blocking_xml_is_refused_before_the_import(self, world, tmp_path, media):
+    def test_a_channelcount_xml_conforms_without_allow_blocking(self, world, tmp_path, media):
         src = tmp_path / "cc.xml"
         src.write_text(
             xmeml(media, extra_file="<media><audio><channelcount>2</channelcount></audio></media>")
         )
-        with pytest.raises(InvalidAddress, match="channelcount"):
-            raw(cf.cutmaster_conform_timeline)(str(src))
-        r = None
         spy_import(world, imported_timeline(media, name="Premiere Seq"))
-        r = call(cf.cutmaster_conform_timeline, str(src), allow_blocking=True)
+        r = call(cf.cutmaster_conform_timeline, str(src))
         assert r["total_clips"] == 1

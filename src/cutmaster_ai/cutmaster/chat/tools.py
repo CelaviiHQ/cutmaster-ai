@@ -793,6 +793,7 @@ def cutmaster_cut_prepare(
             estimate_only,
             pause_min_s,
             page_words,
+            audio_tracks,
         )
     )
 

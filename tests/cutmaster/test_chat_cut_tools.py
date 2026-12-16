@@ -567,3 +567,18 @@ def test_take_fluency_evidence_comes_with_the_overview_and_the_run(world):
     run = state.load(out["run_id"])
     assert run["take_evidence"] == run["chat"]["digest"]["take_evidence"] and first
     assert run["unverified"] == run["chat"]["digest"]["unverified"]
+
+
+def test_prepare_wrapper_forwards_audio_tracks(monkeypatch):
+    """Live 2026-12-15 (L8-E-038): the MCP wrapper dropped ``audio_tracks``, so a two-track
+    prepare transcribed A1 only and said ``tracks: [1]``."""
+    seen: dict = {}
+
+    def fake(*args, **kwargs):
+        seen["args"] = args
+        return {"ok": True}
+
+    monkeypatch.setattr(tools, "prepare_cut", fake)
+    tools.cutmaster_cut_prepare(timeline="T", audio_tracks=[1, 2])
+    assert seen["args"][-1] == [1, 2]
+    assert len(seen["args"]) == 9

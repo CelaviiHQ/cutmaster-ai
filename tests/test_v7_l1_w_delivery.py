@@ -694,3 +694,20 @@ def test_unrecorded_scale_restores_to_one_and_says_so(clips_world, tmp_path):
     assert mpis[0].props["Super Scale"] == 1
     assert "restored to 1" in json.dumps(rep) or rep["restored"] == 1
     assert os.path.exists(str(path)) is False
+
+
+def test_restore_puts_strengths_back_through_2x_when_the_recorded_scale_is_not_2():
+    """Measured 2026-12-15 on 21.2.1.7: the strengths are written only while the scale is 2, and a
+    plain write back to 1 keeps them, so a clip recorded at 1x with 0.5/0.5 and left at 0.8/0.1
+    needs ``(2, 0.5, 0.5)`` and then a plain 1."""
+    mpi = FakeMPI("c1", "clip", scale=1, sharpness="0.8", noise_reduction="0.1")
+    rec = {"super_scale": 1, "sharpness": "0.5", "noise_reduction": "0.5"}
+    out = D._restore_clip(mpi, rec)
+    assert out["ok"] is True and out["strengths_match"] is True
+    assert mpi.props["Super Scale"] == 1
+    assert [w[:2] for w in mpi.writes] == [
+        ("Super Scale", 1),
+        ("Super Scale", 2),
+        ("Super Scale", 1),
+    ]
+    assert mpi.writes[1] == ("Super Scale", 2, 0.5, 0.5)

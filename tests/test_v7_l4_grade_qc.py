@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -284,6 +285,23 @@ def test_the_lut_route_applies_the_lut_with_ffmpeg_to_the_source(frames, tmp_pat
     assert ok["grade_shift_delta_e2000"] < 0.5
     bad = grade_qc.assess_grade(source_path=frames["source"], lut_path=boost)
     assert "clipped" in [f["id"] for f in bad["flags"]]
+
+
+@needs_pixels
+def test_a_resolve_cube_with_an_input_range_line_loads_in_ffmpeg(frames, tmp_path):
+    """Measured 2026-12-15: ffmpeg 8.1 rejects ``LUT_3D_INPUT_RANGE`` ("3D LUT is empty"), and
+    Resolve's own Film Looks and HDR cubes carry it; the decode rewrites it to DOMAIN_MIN/MAX."""
+    plain = write_cube(tmp_path / "plain.cube", lambda r, g, b: (r, g, b))
+    text = (
+        Path(plain)
+        .read_text()
+        .replace("LUT_3D_SIZE 17\n", "LUT_3D_SIZE 17\nLUT_3D_INPUT_RANGE 0.0 1.0\n")
+    )
+    ranged = tmp_path / "ranged.cube"
+    ranged.write_text("# Resolve Film Look LUT\n" + text)
+    ok = grade_qc.assess_grade(source_path=frames["source"], lut_path=str(ranged))
+    assert ok["acceptable"] is True and ok["grade_shift_delta_e2000"] < 0.5
+    assert "LUT_3D_INPUT_RANGE" in ranged.read_text()  # the user's file is not rewritten
 
 
 @needs_pixels

@@ -688,7 +688,13 @@ def _expectations(entries: list[dict], facts: list[dict | None], timeline_fps) -
             "file": f["path"] if f else e["file"],
             "start": e["rec"],
             "end": e["rec"] + length,
-            "left_offset": None if mixed else e["in"],
+            # GetLeftOffset is in timeline frames on a rate-converted placement, floored like the
+            # length (measured 21.2.1.7: 24 fps file in 10 -> 9, 29.97 fps file in 5 -> 4).
+            "left_offset": (
+                addressing.source_frames_to_timeline(clip_fps, timeline_fps, e["in"])
+                if mixed
+                else e["in"]
+            ),
             "mixed_rate": mixed,
         }
         out.append({**base, "kind": e["kind"], "track": e["track"]})
@@ -1179,16 +1185,6 @@ def build_timeline_from_plan(plan, *, make_current=None, save=None, refresh=None
             snap = snapshot_timeline_data(tl, include_effects=False)
             compared = compare_snapshot_to_plan(snap, _expectations(entries, facts, tl_fps))
             unique_id = tl.GetUniqueId()
-            mixed_left = sum(
-                1
-                for ex in _expectations(entries, facts, tl_fps)
-                if ex["mixed_rate"] and ex["track"] is not None
-            )
-            if mixed_left:
-                warnings.append(
-                    f"{mixed_left} mixed-rate entr{'y' if mixed_left == 1 else 'ies'}: the left "
-                    "offset was not compared (its unit on a rate-converted placement is unmeasured)"
-                )
             if appended["short"]:
                 warnings.append(appended.get("note", "Resolve returned fewer items than requested"))
     except Exception as exc:

@@ -256,6 +256,32 @@ class TestVerifyTimelineMedia:
         assert by_id["i4"]["issue"] == "foreign_os_path"
         assert not r["all_online"] and r["issues"] == 4
 
+    def test_generators_titles_and_transitions_are_not_unlinked(self, world, tmp_path):
+        # Measured 21.2.1.7: GetMediaPoolItem() is None for Solid Color, Text and Cross Dissolve,
+        # and an offline clip (GetType 'video', no pool item) is still unlinked.
+        ok = tmp_path / "ok.mov"
+        ok.write_text("x")
+
+        class Typed(Item):
+            def __init__(self, uid, name, kind, pool=None):
+                super().__init__(uid, name, pool=pool)
+                self._kind = kind
+
+            def GetType(self):
+                return self._kind
+
+        world[1].current.tracks["video"][0].items = [
+            Typed("g", "Solid Color", "generator"),
+            Typed("t", "Text+", "title"),
+            Typed("x", "Cross Dissolve", "transition"),
+            Typed("c", "ok", "video", pool=Clip("p1", "ok.mov", str(ok))),
+            Typed("u", "offline", "video"),
+        ]
+        r = call(cf.cutmaster_verify_timeline_media)
+        assert r["not_media"] == 3 and r["total_clips"] == 2
+        assert r["counts"]["online"] == 1 and r["counts"]["unlinked"] == 1
+        assert [d["unique_id"] for d in r["details"]] == ["u"]
+
     def test_all_online(self, world, tmp_path):
         ok = tmp_path / "ok.mov"
         ok.write_text("x")
