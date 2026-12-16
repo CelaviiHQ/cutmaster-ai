@@ -125,6 +125,7 @@ from .workflows import grade_qc  # noqa: F401, E402 — L4
 from .workflows import titles  # noqa: F401, E402 — L5
 from .workflows import mix  # noqa: F401, E402 — L6
 from .workflows import look_match  # noqa: F401, E402 — L7-O-013
+from .workflows import matting  # noqa: F401, E402 — L7-O-006, O-009
 from . import prompts  # noqa: F401, E402 — L0 (Phase 7, O-013)
 from . import resources  # noqa: F401, E402
 

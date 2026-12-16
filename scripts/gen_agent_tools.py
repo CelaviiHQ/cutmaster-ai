@@ -301,6 +301,9 @@ ASSIGN: dict[str, list[str]] = {
         "place_title_on_track",
         "set_title_text",
         "get_title_text",
+        # mattes
+        "segment_object",
+        "place_matte",
         # markers
         "add_timeline_marker",
         "add_timeline_markers",
@@ -699,6 +702,8 @@ ASSIGN: dict[str, list[str]] = {
         "add_clip_mattes",
         "add_timeline_mattes",
         "chroma_key",
+        "segment_object",
+        "place_matte",
         "place_title_on_track",
         "set_title_text",
         "get_title_text",

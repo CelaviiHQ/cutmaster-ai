@@ -78,6 +78,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_list_timeline_items
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_list_timelines
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_load_fusion_comp
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_place_matte
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_place_title_on_track
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_read_fuse
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_read_script
@@ -95,6 +96,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_runtime_status
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_search_tools
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_seconds_to_frame
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_segment_object
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_set_composite_mode
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_set_item_property
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_set_opacity

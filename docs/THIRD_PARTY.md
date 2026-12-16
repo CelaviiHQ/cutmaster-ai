@@ -55,6 +55,12 @@ Skills and agents under `skills/` and `agents/` that adapt upstream wording cred
 - Upstream's captured `.drx` and `.drp` fixture files. Their provenance was not established. Our grade and project fixtures are our own.
 - Upstream's source files as a whole. Upstream was read as a reference for what Resolve does; the files above are the places where text or code crossed over.
 
+## SAM 2.1 and the "SAM Phone Comp" workflow
+
+- `src/cutmaster_ai/utils/sam.py` and `src/cutmaster_ai/workflows/matting.py` port the prompting and propagation method of Celavii's own validated compositing workflow (`sam_obj.py` of the ad-production compositing skill, as used for the StoreMingle b-roll): one SAM session per object, a box plus a point for a surface, a point plus a negative point for an occluder, propagated forward then backward from the prompt frame, logits through a sigmoid so masks stay soft. The code is rewritten for this package; what is carried over is the method and the model call sequence.
+- Model: SAM 2.1 (Segment Anything Model 2.1) from Meta AI, `facebook/sam2.1-hiera-{tiny,small,base-plus,large}`. Licence: Apache-2.0, for the model weights and the code. Weights are downloaded by the user's own run into the Hugging Face cache; none are in this repository or the wheel.
+- Runtime: Hugging Face `transformers` (Apache-2.0), `Sam2VideoModel` and `Sam2VideoProcessor`, and PyTorch (BSD-3-Clause), installed only by the optional `[sam]` extra.
+
 ## Blackmagic Design
 
 DaVinci Resolve, its scripting README, `DaVinciResolveScript.pyi` stub, changelog and manual are Blackmagic Design's. None of them is copied into this repository. `src/cutmaster_ai/ledger/surfaces/` holds a list of `Class.method` names derived from the stub, and `docs/RESOLVE_COMPAT.md` and `docs/api-limitations.md` state facts from the documentation in our own words. "DaVinci Resolve", "Fusion" and "Fairlight" are trademarks of Blackmagic Design Pty Ltd; this project is not affiliated with or endorsed by Blackmagic Design.

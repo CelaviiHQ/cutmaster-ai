@@ -1438,7 +1438,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Apply the clip's ARRI CDL and LUT (Graph.ApplyArriCdlLut) and report what changed.\n\nDESTRUCTIVE: the call rewrites the node graph. A backup version ``pre-arri <time>`` is\nmade first. Works from any page; on a clip with no ARRI metadata Resolve answers True and\nchanges nothing (measured 21.2.1.7). Node count, labels and LUTs are compared on graphs fetched before and after.",
+      "description": "Apply the clip's ARRI CDL and LUT (Graph.ApplyArriCdlLut) and report what changed.\n\nDESTRUCTIVE: the call rewrites the node graph. It is applied on a new version\n``arri <time>``; the earlier grade stays in ``restore_version``. Works from any page; on a clip with no ARRI metadata Resolve answers True and\nchanges nothing (measured 21.2.1.7). Node count, labels and LUTs are compared on graphs fetched before and after.",
       "name": "cutmaster_apply_arri_cdl_lut",
       "output_schema": {
         "properties": {
@@ -1495,7 +1495,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Analyse a clip and replace its grade with the automatic balance (Resolve 21.2+).\n\nDESTRUCTIVE. It grades the frame under the playhead, or the clip's first frame when the\nplayhead is elsewhere, and replaces a previous auto color. A backup version\n``pre-autocolor <time>`` is made first (reload it with ``cutmaster_load_version``).\nWorks from any page (measured on 21.2.1.7). Returns the node records before and after.",
+      "description": "Analyse a clip and replace its grade with the automatic balance (Resolve 21.2+).\n\nDESTRUCTIVE. It grades the frame under the playhead, or the clip's first frame when the\nplayhead is elsewhere, and replaces a previous auto color. It is applied on a new version\n``autocolor <time>``; the earlier grade stays in ``restore_version`` (reload it with\n``cutmaster_load_version`` to undo).\nWorks from any page (measured on 21.2.1.7). Returns the node records before and after.",
       "name": "cutmaster_apply_auto_color",
       "output_schema": {
         "properties": {
@@ -1661,7 +1661,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Apply a grade from a .drx file to timeline items, the timeline or a color group.\n\nDESTRUCTIVE. Runs ``Graph.ApplyGradeFromDRX`` on the Color page. A .drx carries the\nnode graph but not color-group grades, Color-page input sizing, or keyframes at\n``grade_mode`` 0. Resolve answers True for an apply that changed nothing, so the node\ncount, labels and LUTs of the item, group (pre/post) and timeline graphs are compared\nbefore and after and the result lists ``changed_graphs``. With\n``preserve_previous_version`` each item first gets a backup version.",
+      "description": "Apply a grade from a .drx file to timeline items, the timeline or a color group.\n\nDESTRUCTIVE. Runs ``Graph.ApplyGradeFromDRX`` on the Color page. A .drx carries the\nnode graph but not color-group grades, Color-page input sizing, or keyframes at\n``grade_mode`` 0. Resolve answers True for an apply that changed nothing, so the node\ncount, labels and LUTs of the item, group (pre/post) and timeline graphs are compared\nbefore and after and the result lists ``changed_graphs``. With\n``preserve_previous_version`` each item first gets a new version that receives the grade;\nthe original stays in ``restore_version``.",
       "name": "cutmaster_apply_grade_from_drx",
       "output_schema": {
         "properties": {
@@ -3967,7 +3967,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Copy the current node-stack layer's grade from one clip to all other clips on the track.\n\nDESTRUCTIVE: ``CopyGrades`` replaces every target's whole graph and creates no version.\nWithout ``confirm=True`` this lists the targets and refuses. With it each target first\ngets a backup version (\"pre-copy <time>\"); items with no node graph are skipped.",
+      "description": "Copy the current node-stack layer's grade from one clip to all other clips on the track.\n\nDESTRUCTIVE: ``CopyGrades`` replaces every target's whole graph and creates no version.\nWithout ``confirm=True`` this lists the targets and refuses. With it each target first\ngets a new version (\"copied <time>\") that receives the copy, and its original grade stays\nin the version reported as ``restore_version``; items with no node graph are skipped.",
       "name": "cutmaster_copy_grade_to_all",
       "output_schema": {
         "properties": {
@@ -4024,7 +4024,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Copy the current node-stack layer's grade from one timeline item to others.\n\nDESTRUCTIVE: ``CopyGrades`` replaces each target's whole node graph and creates no\nversion. Without ``confirm=True`` this lists the resolved targets (name, id, current\nversion) and refuses. With it, every target first gets a backup version\n(\"pre-copy <time>\") that ``cutmaster_load_version`` restores; targets that are not\nclips are skipped. All target references are validated before anything is written.",
+      "description": "Copy the current node-stack layer's grade from one timeline item to others.\n\nDESTRUCTIVE: ``CopyGrades`` replaces each target's whole node graph and creates no\nversion. Without ``confirm=True`` this lists the resolved targets (name, id, current\nversion) and refuses. With it, every target first gets a new version (\"copied <time>\")\nthat receives the copy, and its original grade stays in the version reported as\n``restore_version`` (load it with ``cutmaster_load_version`` to undo); targets that are\nnot clips are skipped. All target references are validated before anything is written.",
       "name": "cutmaster_copy_grades",
       "output_schema": {
         "properties": {
@@ -19239,6 +19239,65 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "description": "Put a matte clip on the track above its source item, on the same frames, and read it back.\n\nImports the matte (a file path from ``cutmaster_segment_object``, or the id of a clip already in\nthe pool) and appends it as a video-only item so that its first frame sits on the source item's\nframe ``first_frame``. The result reads back track, start, end and duration from the timeline\nand states the offset from the source (``delta_frames`` is 0 when aligned). A ProRes 4444 matte\ncarries its alpha, so on the track above the source it paints white where the object is; use a\n``gray`` matte, or wire the alpha into Fusion MatteControl, to key with it. Adds the track when\nnone exists above; refuses an occupied span, a matte that runs past the item, and a matte whose\nframe rate differs from the timeline's. Uses only AppendToTimeline, AddTrack and import, so it has no build floor of its own.",
+      "name": "cutmaster_place_matte",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "first_frame": {
+            "default": 0,
+            "description": "Offset from the source item's first frame where the matte starts (the\n``first_frame`` given to ``cutmaster_segment_object``).",
+            "type": "integer"
+          },
+          "matte_clip": {
+            "description": "Matte file path (imported when not already in the pool) or media pool clip id.",
+            "type": "string"
+          },
+          "source": {
+            "description": "Unique id of the timeline item the matte belongs to.",
+            "type": "string"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline id, name or index; empty = the current timeline.",
+            "type": "string"
+          },
+          "track_index": {
+            "default": 0,
+            "description": "1-based video track to place on; 0 = the track above the source item.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "matte_clip",
+          "source"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Place matte"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Place a Fusion title or generator on a chosen video track at a chosen frame, with text.\n\n``Insert*IntoTimeline`` has no track or frame and cuts V1 at the playhead, so this builds\nthe title in a new inner timeline and appends that on the track you name, leaving V1\nalone. The result gives the track and extent read back, and lists anything the append\nmoved. The placed item has no Fusion comp of its own: its text is shared by every placement\nof the same inner timeline (``share_with`` an earlier placement's id to place it again) and\nis read and written with ``cutmaster_get_title_text`` / ``cutmaster_set_title_text``.\nStructural check by default; ``verify_render`` compares a frame inside the extent before\nand after. Needs the target track to exist, be unlocked and be free; Resolve 21.0.4+.",
       "name": "cutmaster_place_title_on_track",
       "output_schema": {
@@ -22671,6 +22730,99 @@
         "safety:read"
       ],
       "title": "Seconds to frame"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Cut an object out of a clip with SAM 2.1 and write a matte clip per object (background job).\n\nPrompt each object on one frame; SAM follows it forward and backward over the range and the\nresult is one soft matte per object, same frame count, fps and start timecode as the source\nrange. Returns a ``job_id`` at once: poll ``cutmaster_job_status`` for the matte paths, a debug\nsheet and the arguments for ``cutmaster_place_matte``. Look at the debug sheet before using a\nmatte: a box often takes the whole object (a phone, case and all), and a point that misses\nthe object returns nothing. For a thumb or hand in front of a surface use two objects: the\nsurface (box plus a point on it) and the occluder (a point on it, a negative point on the\nsurface). Magic Mask (``cutmaster_create_magic_mask``) and ``cutmaster_chroma_key`` need no\ninstall; use this when they do not hold the edge. Needs ``pip install 'cutmaster-ai[sam]'``\n(torch, transformers >= 4.56) and ffmpeg. The first run downloads the weights from\nhuggingface.co once (the Hugging Face cache, or ``CUTMASTER_MODEL_CACHE``). Runs on Apple\n``mps`` and falls back to ``cpu``. About 2 minutes per object for 90 frames at 1280 px.",
+      "name": "cutmaster_segment_object",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "default": "auto",
+            "description": "``auto`` (mps, then cpu), ``mps``, ``cpu`` or ``cuda``.",
+            "type": "string"
+          },
+          "first_frame": {
+            "default": 0,
+            "description": "First frame of the range.",
+            "type": "integer"
+          },
+          "last_frame": {
+            "default": -1,
+            "description": "Last frame of the range, inclusive; -1 = to the end of the item or clip.",
+            "type": "integer"
+          },
+          "max_dimension": {
+            "default": 1280,
+            "description": "Longest side SAM sees (0 = the file's own size). Mattes are written at the\nfile's size either way.",
+            "type": "integer"
+          },
+          "model": {
+            "default": "small",
+            "description": "``tiny``, ``small`` (the validated default), ``base_plus``, ``large`` or a Hugging\nFace model id.",
+            "type": "string"
+          },
+          "objects": {
+            "description": "One entry per matte: ``{\"name\": \"phone\", \"box\": [x0, y0, x1, y1], \"points\":\n[[x, y], [x, y, 0]], \"frame\": N}``. Points are ``[x, y]`` (on the object) or\n``[x, y, label]`` with label 1 (on it) or 0 (on what it must not take). Pixels of the\nsource file. ``frame`` is the frame the prompt was read from (default ``prompt_frame``).\nNames use letters, digits, space, dot, dash and underscore and become file names.",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "output": {
+            "default": "prores4444",
+            "description": "``prores4444`` (alpha) or ``gray`` (a grayscale matte clip).",
+            "type": "string"
+          },
+          "output_dir": {
+            "default": "",
+            "description": "Folder for the mattes; empty = ``~/Documents/resolve-exports/mattes``.",
+            "type": "string"
+          },
+          "prompt_frame": {
+            "default": -1,
+            "description": "Default prompt frame; -1 = ``first_frame``.",
+            "type": "integer"
+          },
+          "source": {
+            "description": "Unique id of a timeline item (frames are offsets from its first visible frame; it\nmust not be retimed and must run at the timeline's rate) or of a media pool clip\n(offsets from the clip's first frame).",
+            "type": "string"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline id, name or index holding the item; empty = the current timeline.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "objects"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Segment object"
     },
     {
       "annotations": {

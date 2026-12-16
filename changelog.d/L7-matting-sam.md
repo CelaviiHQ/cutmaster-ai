@@ -1,0 +1,7 @@
+### Added
+
+- `cutmaster_segment_object`: cut an object out of a timeline item or media pool clip with SAM 2.1 from point and box prompts (a surface is a box plus a point; an occluder is a point plus a negative point), propagated forward and backward over a frame range. One matte clip per object, plus a debug sheet and coverage numbers. A background job: it returns a `job_id`, and `cutmaster_job_status` gives the matte paths. Runs on Apple `mps` and falls back to `cpu`; the checkpoint size is a parameter (`tiny`, `small`, `base_plus`, `large`). Optional extra: `pip install 'cutmaster-ai[sam]'`. The weights download once on first use from huggingface.co and are never shipped.
+- `cutmaster_place_matte`: imports a matte clip and places it frame-aligned on the track above its source item, adding the track when needed, and reads back track, start, end and duration.
+- `utils/matte.py`: one writer for matting tools. Soft mask frames in, ProRes 4444 with alpha or a grayscale matte clip out, with the source range's frame count, frame rate and start timecode, read back with ffprobe. A taken name is never overwritten (`-r2`, `-r3`).
+- Skill `masking`: when to use Magic Mask, the built-in keyer, SAM or CorridorKey, and the lessons from the validated phone-screen compositing work.
+- `docs/PRIVACY.md` and `docs/THIRD_PARTY.md` record the one-time model download and SAM 2.1's Apache-2.0 licence.

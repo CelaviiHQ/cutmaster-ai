@@ -128,6 +128,7 @@ DOMAIN_MODULES: dict[str, str] = {
     "workflows.assembly": "timeline",
     "workflows.conform": "timeline",
     "workflows.titles": "timeline",
+    "workflows.matting": "timeline",
     "tools.fusion": "fusion",
     "tools.fusion_anim": "fusion",
     "tools.fusion_inspect": "fusion",

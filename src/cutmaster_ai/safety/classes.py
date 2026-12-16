@@ -174,6 +174,8 @@ WRITE_EXACT = frozenset(
         "match_look",  # L7-O-013: adds a grade version and writes one node on it
         "grade_loop",  # L4-W-003: reads only while dry_run; dry_run=False sets one node's LUT
         "place_title_on_track",  # L5-W-001: makes a nested timeline and appends it on the chosen track
+        "place_matte",  # L7-O-009: imports a matte clip and appends it on the track above its source
+        "segment_object",  # L7-O-006: background job; writes matte clips and a debug sheet to disk
         "create_subtitles_from_audio",
         "attenuate_lut",  # L4-P-019: writes a new file under <master>/MCP/
         "detect_scene_cuts",
@@ -294,6 +296,7 @@ OPEN_WORLD = frozenset(
         "run_destructive",  # the three proxies can reach the cloud tools above
         "run_read",
         "run_write",
+        "segment_object",  # L7-O-006: the first run downloads the SAM 2.1 weights from huggingface.co
         "suggest_markers",
         "timeline_critique",
         "transcribe_timeline",

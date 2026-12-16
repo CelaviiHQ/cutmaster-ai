@@ -123,6 +123,7 @@ TOOL_MODULES = [
     "cutmaster_ai.workflows.grade_qc",
     "cutmaster_ai.workflows.titles",
     "cutmaster_ai.workflows.mix",
+    "cutmaster_ai.workflows.matting",
 ]
 
 # Route modules aren't tool modules — the TOOL_MODULES guard doesn't cover
@@ -332,6 +333,7 @@ class TestConventionRules:
             "workflows/grade_qc.py",
             "workflows/titles.py",
             "workflows/mix.py",
+            "workflows/matting.py",
         ]
         for rel in stubs:
             src = (PACKAGE_DIR / rel).read_text()

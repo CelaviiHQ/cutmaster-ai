@@ -357,6 +357,7 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_open_project` | write | producer |
 | `cutmaster_open_project_folder` | write | producer |
 | `cutmaster_organize_clips` | write | producer |
+| `cutmaster_place_matte` | write | editor, vfx |
 | `cutmaster_place_title_on_track` | write | editor, vfx |
 | `cutmaster_plan_mix` | read | sound |
 | `cutmaster_plan_prebalance` | read | colorist |
@@ -423,6 +424,7 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_search_clips` | read | editor, conform, producer, sound |
 | `cutmaster_search_tools` | read | colorist, editor, conform, delivery, producer, sound, vfx, grade-match-verifier, cut-reviewer |
 | `cutmaster_seconds_to_frame` | read | colorist, editor, conform, delivery, producer, sound, vfx, grade-match-verifier, cut-reviewer |
+| `cutmaster_segment_object` | write | editor, vfx |
 | `cutmaster_select_take` | write | editor |
 | `cutmaster_set_audio_clip_level` | write | sound |
 | `cutmaster_set_auto_color_enabled` | write | colorist |

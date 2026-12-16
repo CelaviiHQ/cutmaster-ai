@@ -1,12 +1,12 @@
 {
-  "_comment": "Budget for tools/list per surface, re-measured at the Phase 4 gate (2026-12-12) with about 3% headroom: full 511 tools / 612,644 B, slim 508 / 332,864 B, search 35 / 15,779 B, core 32 / 14,592 B. `tools` and `bytes` at the top are the `full` surface. Real Claude tokens differ from bytes/4; see research/16 and docs/tool-surface.md. Raise a number deliberately when a phase adds tools. Phase 6 (2026-12-16): search and core raised for cutmaster_list_delivery_targets and cutmaster_search_clips in CORE_TOOLS (search 37 / 16,839 B, core 34 / 15,652 B).",
+  "_comment": "Budget for tools/list per surface, re-measured at the Phase 4 gate (2026-12-12) with about 3% headroom: full 511 tools / 612,644 B, slim 508 / 332,864 B, search 35 / 15,779 B, core 32 / 14,592 B. `tools` and `bytes` at the top are the `full` surface. Real Claude tokens differ from bytes/4; see research/16 and docs/tool-surface.md. Raise a number deliberately when a phase adds tools. Phase 6 (2026-12-16): search and core raised for cutmaster_list_delivery_targets and cutmaster_search_clips in CORE_TOOLS (search 37 / 16,839 B, core 34 / 15,652 B). L7-O-006/O-009 (2026-12-16): cutmaster_segment_object and cutmaster_place_matte added to the full and slim surfaces; full bytes 631,000 -> 640,000 and slim 343,000 -> 351,000 (measured 629,613 and 340,060 before the raise left under 1% headroom for the next tool). Search and core are unchanged: neither tool is in CORE_TOOLS.",
   "phase": "4",
   "tools": 525,
-  "bytes": 631000,
+  "bytes": 640000,
   "surfaces": {
     "slim": {
       "tools": 522,
-      "bytes": 343000
+      "bytes": 351000
     },
     "search": {
       "tools": 40,

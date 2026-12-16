@@ -120,6 +120,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_move_effect
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_move_timeline_items
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_ocr_frame
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_place_matte
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_place_title_on_track
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_plan_report
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_quick_assembly
@@ -133,6 +134,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_search_clips
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_search_tools
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_seconds_to_frame
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_segment_object
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_select_take
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_set_clip_enabled
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_set_clip_marks
