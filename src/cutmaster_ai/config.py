@@ -24,7 +24,7 @@ log = logging.getLogger("cutmaster-ai")
 # ---------------------------------------------------------------------------
 # Optional AI client (Gemini) — lazy init to avoid crash on bad key
 # ---------------------------------------------------------------------------
-GEMINI_API_KEY: str | None = os.getenv("GEMINI_API_KEY")
+GEMINI_API_KEY: str | None = os.getenv("GEMINI_API_KEY") or None
 _gemini_client = None
 
 
@@ -112,8 +112,8 @@ _INSTRUCTIONS = (
     "  - Every tool declares read-only, write or destructive. CUTMASTER_SAFE_MODE=readonly "
     "hides every write; =confirm makes high-risk destructive tools refuse until retried "
     "with the confirm_token they return\n"
-    "  - CUTMASTER_DISABLE_CODE_EXECUTION=1 hides tools that run code (execute_python, "
-    "execute_lua, install_fuse, install_dctl)\n"
+    "  - CUTMASTER_DISABLE_CODE_EXECUTION=1 hides tools that run or install code (execute_python, "
+    "execute_lua, fusion_bulk_set_expressions, install_fuse, install_dctl, install_script)\n"
 )
 
 mcp = _ClassifiedFastMCP(

@@ -2273,7 +2273,7 @@
   },
   "cutmaster_install_dctl": {
     "class": "write",
-    "code_exec": false,
+    "code_exec": true,
     "confirm": false,
     "destructive": false,
     "open_world": false,

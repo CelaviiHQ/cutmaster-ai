@@ -3,10 +3,6 @@
     "cutmaster-ai": {
       "command": "uv",
       "args": ["run", "python", "-m", "cutmaster_ai"]
-    },
-    "mcp-playwright": {
-      "command": "npx",
-      "args": ["-y", "@playwright/mcp@latest"]
     }
   }
 }

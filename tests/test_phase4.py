@@ -35,6 +35,8 @@ EXPECTED_AGENTS = [
     "conform",
     "delivery",
     "producer",
+    "grade-match-verifier",
+    "cut-reviewer",
 ]
 
 
@@ -101,8 +103,8 @@ class TestAgents:
     @pytest.mark.parametrize("agent", EXPECTED_AGENTS)
     def test_agent_tools_reference_cutmaster_ai(self, agent):
         content = (AGENTS_DIR / f"{agent}.md").read_text()
-        # All tool references should use cutmaster-ai server name
-        assert "mcp__cutmaster-ai__cutmaster_" in content, (
+        # Tool references name the cutmaster-ai server: the plugin form (the plugin registers it)
+        assert "mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_" in content, (
             f"Agent '{agent}' tools don't reference cutmaster-ai MCP server"
         )
 
@@ -140,9 +142,13 @@ class TestHooks:
         data = json.loads(HOOKS_FILE.read_text())
         assert len(data["hooks"]["PreToolUse"]) >= 1
 
-    def test_hooks_has_no_post_tool_use(self):
-        # L10-F-005: the ruff formatter is a dev convenience, not shipped to users.
+    def test_hooks_ship_no_formatter(self):
+        # L10-F-005: the ruff formatter is a dev convenience, not shipped to users. PostToolUse
+        # exists only to record frame evidence (L10-S-010).
         data = json.loads(HOOKS_FILE.read_text())
-        assert "PostToolUse" not in data["hooks"]
+        for entries in data["hooks"].values():
+            for entry in entries:
+                for hook in entry["hooks"]:
+                    assert "--post-format" not in hook["command"]
 
     # Behaviour of the guard is covered in tests/test_hooks.py.

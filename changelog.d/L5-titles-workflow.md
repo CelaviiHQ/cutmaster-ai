@@ -1,4 +1,0 @@
-### Added
-
-- `cutmaster_place_title_on_track`: place a Fusion title or generator on a chosen video track at a chosen frame, with text and duration. `Insert*IntoTimeline` lands on the current timeline at the playhead, splits the V1 item under it and ripples what follows, so this builds the title in a new inner timeline and appends that on the track you name, leaving V1 alone; track and extent are read back and anything the append moved is listed. `share_with` places an earlier placement's title again (one text for every placement), `verify_render` compares a frame inside the extent before and after.
-- `cutmaster_get_title_text` and `cutmaster_set_title_text` reach the text of a nested-timeline placement (no Fusion comp of its own) through its inner timeline and say the text is shared; a compound clip is refused with `TEXT_NOT_REACHABLE`.

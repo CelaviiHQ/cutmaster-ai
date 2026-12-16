@@ -1,8 +1,8 @@
 # CutMaster AI
 
-A DaVinci Resolve toolkit with two faces: an **MCP server** (for AI clients like Claude Code / Desktop) and a **CutMaster AI panel** (a React UI that runs inside Resolve as a Workflow Integration).
+CutMaster AI lets an AI assistant, or an editor, drive DaVinci Resolve Studio. It has two faces: an **MCP server** (for AI clients like Claude Code and Claude Desktop) that exposes Resolve's scripting API as typed, annotated tools, and a **CutMaster AI panel** (a React UI that runs next to Resolve, or inside it as a Workflow Integration) that cuts a transcript-driven timeline from a preset. Every tool declares whether it reads, writes or destroys, writes are checked by reading the result back, and no tool modifies your source media. MIT licensed.
 
-> **DaVinci Resolve Studio required.** The Scripting API is Studio-only ($295). The free edition will not work. Verify via `DaVinci Resolve → About` — must say "DaVinci Resolve **Studio**".
+> **DaVinci Resolve Studio is required.** The primary verified build is **Resolve Studio 21.2.1**; older builds work through per-tool version gates. The free edition is untested and not supported. Blackmagic's release notes report that Python scripting moved to Studio in 21.1; their scripting README does not say so. Verify the edition under `DaVinci Resolve → About DaVinci Resolve`. Details: [docs/RESOLVE_COMPAT.md](docs/RESOLVE_COMPAT.md).
 
 ---
 
@@ -11,18 +11,20 @@ A DaVinci Resolve toolkit with two faces: an **MCP server** (for AI clients like
 | If you want to… | Start here |
 |---|---|
 | **Use CutMaster AI inside Resolve** (editors, one-click podcast → YouTube/Shorts cuts) | [docs/CUTMASTER_SETUP.md](docs/CUTMASTER_SETUP.md) |
-| **Use MCP tools in Claude Code / Desktop** (chat-driven Resolve automation, 233 tools) | [docs/SETUP.md](docs/SETUP.md) |
+| **Use MCP tools in Claude Code / Desktop** (chat-driven Resolve automation) | [docs/SETUP.md](docs/SETUP.md) |
+| **Cut a timeline from chat** (Claude reads the transcript and writes the cut) | the `/cut` skill, see [Cutting from chat](#cutting-from-chat) |
 | **Contribute code** (Python server, React panel, Resolve plugin, or skills) | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) |
 
 ### What ships in this repo
 
 | Artifact | What it does | Who consumes it |
 |---|---|---|
-| **MCP server** (`cutmaster-ai`) | 233 stdio tools wrapping the Resolve API | Claude Code, Claude Desktop, Cursor, any MCP client |
+| **MCP server** (`cutmaster-ai`) | Stdio tools wrapping the Resolve API; the full list is [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md) | Claude Code, Claude Desktop, Cursor, any MCP client |
 | **Panel backend** (`cutmaster-ai-panel`) | FastAPI HTTP server on `127.0.0.1:8765` that drives CutMaster AI | The React panel |
+| **Transcription command** (`cutmaster-ai-transcribe`) | Word-timed transcript of an audio file as JSON on stdout; see [SURFACE.md](SURFACE.md) | Scripts and other repositories |
 | **React panel** ([apps/panel/](apps/panel/)) | The CutMaster UI | A browser, or Resolve's Workflow Integration webview |
-| **Resolve Workflow Integration plugin** ([apps/resolve-plugin/](apps/resolve-plugin/)) | Thin Electron wrapper that opens the panel inside Resolve's docked webview | DaVinci Resolve Studio 21+ |
-| **Claude Code plugin** ([.claude-plugin/](.claude-plugin/) + `skills/` + `agents/` + `hooks/`) | Packaged skills (`/deliver`, `/grade-log` etc.), domain agents, safety hooks | Claude Code CLI |
+| **Resolve Workflow Integration plugin** ([apps/resolve-plugin/](apps/resolve-plugin/)) | Thin Electron wrapper that opens the panel inside Resolve's docked webview | DaVinci Resolve Studio |
+| **Claude Code plugin** ([.claude-plugin/](.claude-plugin/) + `skills/` + `agents/` + `hooks/`) | Packaged skills (`/deliver`, `/cut`, `/grade-log` etc.), domain agents, safety hooks | Claude Code CLI |
 
 > The **Resolve Workflow Integration plugin** and the **Claude Code plugin** are two entirely separate artifacts. They share no files and follow different install paths. See [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md#two-plugins-one-repo) for the disambiguation.
 
@@ -30,68 +32,67 @@ A DaVinci Resolve toolkit with two faces: an **MCP server** (for AI clients like
 
 | # | Name | Audience | Source | Distribution |
 |---|---|---|---|---|
-| 1 | **CutMaster MCP** (Claude Code plugin) | AI engineers, Claude Code users | This repo | `pip install cutmaster-ai` + Claude Code marketplace |
-| 2 | **CutMaster Resolve Workflow plugin** | Any Resolve 21+ user | This repo | Copy into Resolve's plugin folder |
-| 3 | **CutMaster Studio** (paid macOS app) | Colorists, editors, designers | Separate private repo | Notarized DMG from [celavii.com](https://celavii.com) — pins a PyPI version of this package |
+| 1 | **CutMaster MCP** | AI engineers, Claude Code users | This repo | The `cutmaster-ai` Python package, and the Claude Code plugin |
+| 2 | **CutMaster Resolve Workflow plugin** | Resolve Studio users | This repo | Copy into Resolve's plugin folder |
+| 3 | **CutMaster Studio** (paid macOS app) | Colorists, editors, designers | Separate private repo | Notarized DMG from [celavii.com](https://celavii.com); pins a PyPI version of this package |
 
-Studio extends the OSS core via two **entry-point groups** (`cutmaster_ai.tools` and `cutmaster_ai.panel_routes`) — third-party plugins can register the same way. See [SURFACE.md](SURFACE.md) for the contract and [`src/cutmaster_ai/plugins.py`](src/cutmaster_ai/plugins.py) for the discovery code.
+Studio extends the OSS core via two **entry-point groups** (`cutmaster_ai.tools` and `cutmaster_ai.panel_routes`); third-party plugins can register the same way. See [SURFACE.md](SURFACE.md) for the contract and [`src/cutmaster_ai/plugins.py`](src/cutmaster_ai/plugins.py) for the discovery code.
 
 ---
 
 ## Features
 
-- **203 granular tools** — full coverage of the DaVinci Resolve Scripting API (324 methods)
-- **14 workflow tools** — compound operations for ingest, assembly, delivery, conform, and grading
-- **10 AI tools** — Gemini-powered frame analysis, OCR, color assist, editorial critique
-- **5 MCP resources** — passive context for version, project, timelines, bins, render queue
-- **9 skills** — Claude Code slash commands (`/deliver`, `/preflight`, `/color-assist`, `/grade-log`, etc.)
-- **7 agents** — domain-specific roles (editor, colorist, VFX, sound, conform, delivery, producer)
-- **Safety hooks** — destructive operation warnings, .env protection, auto-lint
-- **LUT library** — registry + installer for 9 camera brands (DJI, Insta360, GoPro, Canon, Nikon, Fujifilm, etc.)
-- **Auto-launch** — starts DaVinci Resolve automatically if not running
-- **Cross-platform** — macOS, Windows, Linux
+- **Tools for the Media, Cut, Edit, Fusion, Color, Fairlight and Deliver pages.** They wrap Resolve's scripting API; the Photo page is not covered. The generated catalogue, with each tool's safety class and the Resolve build it needs, is [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md). What the API cannot do on a given build is in [docs/api-limitations.md](docs/api-limitations.md).
+- **Addressing and readback.** Clips, bins, timelines and timeline items are addressed by unique id (names and indexes still work). A write is confirmed by reading the value back, and the tool reports what it read.
+- **Safety classes.** Every tool is read, write or destructive, and carries the matching MCP annotations. See [Safety](#safety).
+- **Workflow tools.** Compound operations for ingest, assembly, delivery, conform, grading, loudness and QC.
+- **AI tools.** Gemini-powered frame analysis, OCR, color assist, editorial critique, and look matching. See [Your data](#what-leaves-your-machine) for what each sends.
+- **Cutting from chat.** The `cutmaster_cut_*` tools and the `/cut` skill.
+- **Skills and agents** for Claude Code, and **safety hooks**.
+- **LUT library.** Registry and installer for camera-brand LUTs (DJI, Insta360, GoPro, Canon, Nikon, Fujifilm, and others).
+- **Auto-launch.** If Resolve is not running, the first tool call starts it and waits for it; it never launches over a running Resolve.
+- **Cross-platform.** macOS, Windows, Linux.
+
+## Tool surfaces
+
+The server registers a few hundred flat `cutmaster_*` tools. A client that sends every definition on every turn pays for all of them, so the server serves one of three **surfaces**, chosen once at start-up with `CUTMASTER_SURFACE`:
+
+| Surface | What the client receives | Claude tokens (measured) |
+|---|---|---|
+| `slim` (default, every client) | Every tool, with a lean wire format and one-line descriptions | about 124k |
+| `search` | A short core list plus `cutmaster_search_tools`, `cutmaster_describe_tool` and three run tools | about 7k |
+| `full` | Every tool exactly as registered, with long descriptions | about 197k |
+
+The tools, their names and their safety rules are the same on every surface. Claude Code, Cursor and VS Code defer or search tool definitions themselves, so they should stay on `slim`. For clients that send every definition on every turn (Claude Desktop, Windsurf, Cline, Zed and others), `python3 scripts/install.py --search-surface` writes `CUTMASTER_SURFACE=search`; it is opt-in because tool search misses about one request in six. `CUTMASTER_TOOLSETS=core,color` narrows any surface to some groups. See [docs/tool-surface.md](docs/tool-surface.md) for the measurements and how the run tools keep the safety rules.
 
 ## Quick Start
 
-### One-Command Setup (macOS)
+There are two routes. Pick one.
+
+### Route 1: register the server with your MCP client
+
+This gives you the tools in any MCP client. It does **not** install skills, agents or hooks; those are Claude Code features and come with the plugin (Route 2) or `scripts/setup.sh --global`. The `pip install` wheel contains `src/cutmaster_ai` only.
+
+**From a checkout, with the installer** (creates a venv, finds Resolve's scripting module, writes the client config):
 
 ```bash
 git clone https://github.com/CelaviiHQ/cutmaster-ai.git
 cd cutmaster-ai
-bash scripts/setup.sh
+python3 scripts/install.py                       # interactive
+python3 scripts/install.py --clients claude-desktop,cursor
+python3 scripts/install.py --clients claude-desktop --search-surface
+python3 scripts/install.py --verify              # only check the Resolve connection
 ```
 
-This will create a venv, install all dependencies, configure Claude Desktop, and verify the Resolve connection. For the full setup including global skills, agents, hooks, and auto-start:
+On macOS, `bash scripts/setup.sh` does the same and also configures Claude Desktop; add `--global` for skills and hooks in `~/.claude`, and `--launchagent` for start-on-login.
+
+**Without a checkout**, from the published package:
 
 ```bash
-bash scripts/setup.sh --all
+uvx cutmaster-ai          # starts the stdio server; point the client's "command" at uvx with args ["cutmaster-ai"]
 ```
 
-### Interactive Installer
-
-```bash
-git clone https://github.com/CelaviiHQ/cutmaster-ai.git
-cd cutmaster-ai
-python3 scripts/install.py
-```
-
-### Manual Install
-
-```bash
-git clone https://github.com/CelaviiHQ/cutmaster-ai.git
-cd cutmaster-ai
-python3.11 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-```
-
-## Setup & Configuration
-
-**For detailed setup instructions — Claude Desktop config, Claude Code skills/agents/hooks, LaunchAgent auto-start, and distributable packaging — see the [Complete Setup Guide](docs/SETUP.md).**
-
-### Claude Desktop
-
-Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
+**Manual**, in a Claude Desktop-style config (Claude Desktop: `~/Library/Application Support/Claude/claude_desktop_config.json`):
 
 ```json
 {
@@ -105,137 +106,78 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 }
 ```
 
-Or run `python3 scripts/install.py --clients claude-desktop` to configure automatically.
+Claude Code opens the repo's own `.mcp.json` automatically (`cd cutmaster-ai && claude`); for use from any directory see [docs/SETUP.md](docs/SETUP.md#32-claude-code-cli).
 
-### Claude Code
+### Route 2: the Claude Code plugin
 
-The project includes a `.mcp.json` file — Claude Code auto-detects it:
+The plugin bundles the server, the skills, the agents and the safety hooks. In the plugin build, **code execution is off** (`CUTMASTER_DISABLE_CODE_EXECUTION=1`, see [Safety](#safety)). Install and local-testing steps are in [docs/SETUP.md](docs/SETUP.md#5-claude-code-plugin). Skills appear namespaced, for example `/cutmaster-ai:deliver` and `/cutmaster-ai:cut`.
 
-```bash
-cd cutmaster-ai
-claude
-```
-
-For global access (use from any directory), add the MCP server to `~/.claude/settings.json`. See [Setup Guide](docs/SETUP.md#32-claude-code-cli).
-
-### Skills, Agents & Hooks Installation
-
-Skills/agents/hooks are Claude Code features. Install globally with:
+### Check the setup
 
 ```bash
-bash scripts/setup.sh --global
+cutmaster-ai doctor            # read-only; add --json for a machine-readable report
 ```
 
-This copies all 9 skills to `~/.claude/commands/`, merges hooks into `~/.claude/settings.json`, and configures the global MCP server. See [Setup Guide](docs/SETUP.md#4-skills-agents--hooks-claude-code).
-
-### Auto-Start (macOS LaunchAgent)
-
-Start the MCP server automatically on login:
-
-```bash
-bash scripts/setup.sh --launchagent
-```
-
-This installs a LaunchAgent at `~/Library/LaunchAgents/ai.cutmaster.mcp.plist`. See [Setup Guide](docs/SETUP.md#5-auto-start-with-launchagent-macos).
-
-### Claude Code Plugin
-
-Build and install as a Claude Code plugin:
-
-```bash
-bash scripts/build-plugin.sh
-claude plugin install ./cutmaster-ai-plugin-v0.1.0.zip
-```
-
-Skills become available as `/cutmaster-ai:deliver`, `/cutmaster-ai:grade-log`, etc. See [Setup Guide](docs/SETUP.md#5-claude-code-plugin).
-
-### Creating a Distributable Package
-
-Share with team members:
-
-```bash
-bash scripts/package.sh
-```
-
-Creates `cutmaster-ai-v0.1.0.zip` — the recipient runs `bash scripts/setup.sh` and they're ready.
+`doctor` diagnoses why Resolve will not connect: whether Resolve is running, the scripting module and library, the External scripting preference, the Python version and optional packages, which API keys are set (never their values), ffmpeg, and the active tool surface. It connects to nothing, launches nothing and installs nothing.
 
 ## Requirements
 
-- **DaVinci Resolve Studio 18.5+** — [purchase](https://www.blackmagicdesign.com/products/davinciresolve/studio) ($295)
-- **External scripting enabled** — Preferences > System > General > External scripting: **Local**
-- **Python 3.11+**
-- **[uv](https://docs.astral.sh/uv/)** — fast Python package manager. The committed `.mcp.json` invokes the MCP server via `uv run`, so **Claude Code / Desktop won't connect without it.** Install:
+- **DaVinci Resolve Studio**, primary verified build 21.2.1 ([purchase](https://www.blackmagicdesign.com/products/davinciresolve/studio)). Builds from 21.1 ship a built-in Python 3.14 that Blackmagic's README says needs no environment variables; that interpreter is for scripts run inside Resolve, not for this server. Per-build capabilities: [docs/RESOLVE_COMPAT.md](docs/RESOLVE_COMPAT.md).
+- **External scripting enabled**: Preferences > System > General > External scripting (labelled "External scripting using" in some builds) set to **Local**, then restart Resolve.
+- **Python 3.11+** for this package (`pyproject.toml`). Blackmagic documents no upper bound for external interpreters.
+- **[uv](https://docs.astral.sh/uv/)**: the committed `.mcp.json` invokes the server via `uv run`, so Claude Code won't connect from a checkout without it.
   ```bash
-  brew install uv                              # macOS
-  curl -LsSf https://astral.sh/uv/install.sh | sh   # Linux
+  brew install uv                                              # macOS
+  curl -LsSf https://astral.sh/uv/install.sh | sh              # Linux
   powershell -c "irm https://astral.sh/uv/install.ps1 | iex"   # Windows
   ```
-- **GEMINI_API_KEY** (optional, for AI-powered tools)
+- **Optional keys:** `GEMINI_API_KEY` (AI tools and the panel's Director), `DEEPGRAM_API_KEY` (speech to text; required for `cutmaster_cut_prepare`). **Optional programs you install yourself:** `ffmpeg`, and any local speech models. CutMaster never downloads them.
 
-## Tool Categories
+If the connection fails, run `cutmaster-ai doctor` first. The manual fallback is Blackmagic's `RESOLVE_SCRIPT_API`, `RESOLVE_SCRIPT_LIB` and `PYTHONPATH` variables (paths are in the Developer/Scripting README that ships with Resolve); CutMaster normally finds them itself. See [Troubleshooting](docs/SETUP.md#9-troubleshooting).
 
-| Category | Tools | Description |
-|----------|-------|-------------|
-| Project | 24 | CRUD, import/export/archive, folders, databases, settings |
-| Media Pool | 23 | Bins, clips, import, metadata, search, relink, proxy |
-| Render | 20 | Formats, codecs, presets, queue, start/stop/monitor |
-| Fusion | 19 | Comp lifecycle, node graph, connections, inputs, undo |
-| Timeline Mgmt | 18 | Timeline CRUD, tracks, import/export, duplicate |
-| Timeline Items | 17 | Versions, takes, flags, colors, color groups, playhead |
-| Timeline Edit | 15 | Properties, transform, crop, speed, generators, titles |
-| Color | 12 | CDL, node graph, LUTs, cache, grade copy, stills |
-| Markers | 11 | Timeline markers, clip markers, media pool markers |
-| Layout | 11 | UI presets, burn-in presets, LUT refresh, keyframe mode |
-| Gallery | 9 | Albums, stills, export/import, power grades |
-| Graph | 7 | Color groups, pre/post-clip node graphs |
-| Interchange | 6 | EDL, FCPXML, AAF, OTIO, CSV export/import |
-| Media Storage | 5 | Volumes, browse, files, import, reveal |
-| Fairlight | 4 | Audio insertion, voice isolation, track info |
-| Scripting | 2 | Execute arbitrary Python or Lua |
+## Safety
 
-### Workflow Tools
+- **Every tool has a safety class.** Read, write or destructive. The class sets the MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) that clients use to decide when to prompt. A tool nobody classified fails the test suite.
+- **Safe mode.** `CUTMASTER_SAFE_MODE=readonly` hides every write tool. `CUTMASTER_SAFE_MODE=confirm` makes high-risk destructive tools refuse until retried with the `confirm_token` they return, which is bound to that tool and those arguments. `CUTMASTER_AUTO_ARCHIVE=1` makes an archive before a destructive call and refuses the call if the archive fails. Allowed, blocked and failed destructive calls are written to an audit log (macOS: `~/Library/Logs/cutmaster-ai/audit.jsonl`; `CUTMASTER_AUDIT_LOG` moves it).
+- **Source media is not modified.** No tool writes to your source files. Cuts build into a new timeline, and the pipeline snapshots the project first.
+- **Code execution.** `cutmaster_execute_python` and `cutmaster_execute_lua` run code you give them with Resolve's API objects in scope; the installers for code Resolve later runs (`cutmaster_install_fuse`, `cutmaster_install_dctl`, `cutmaster_install_script`) write files Resolve loads. They are **on** for the `pip` or checkout install and **off** in the Claude Code plugin build. `CUTMASTER_DISABLE_CODE_EXECUTION=1` turns them off anywhere (they are hidden from the tool list and refuse if called). `cutmaster_execute_python` returns `{ok, result, result_type, stdout, stderr, truncated}` and raises on failure.
+- **Hooks.** The plugin ships a hook script, `hooks/guard.py`, that asks before destructive CutMaster tools, before any tool that runs or installs code (showing the first part of the code), before a Bash command that would write, move or delete source media, and before a grade is written when no frame has been looked at. It is a tripwire, not a sandbox. In this repo's own dev sessions the same script also blocks reads and edits of `.env` files.
+- **Panel.** The panel's HTTP server binds to loopback and requires a bearer token; see [docs/CUTMASTER_SETUP.md](docs/CUTMASTER_SETUP.md).
 
-| Tool | Description |
-|------|-------------|
-| `cutmaster_ingest_media` | Scan folder, import, organise bins, set metadata |
-| `cutmaster_ingest_with_bins` | Mirror folder structure as media pool bins |
-| `cutmaster_quick_assembly` | Create timeline from clips or bin |
-| `cutmaster_assembly_from_bin` | Timeline with track configuration |
-| `cutmaster_quick_deliver` | One-command render with preset shorthands |
-| `cutmaster_batch_deliver` | Multi-format render (h264 + prores + proxy) |
-| `cutmaster_render_status` | Poll render queue progress |
-| `cutmaster_conform_timeline` | Import EDL/XML + relink + verify |
-| `cutmaster_relink_offline_clips` | Fix offline media |
-| `cutmaster_verify_timeline_media` | Check all clips online |
-| `cutmaster_quick_grade` | Apply LUT + CDL + grab still |
-| `cutmaster_batch_apply_lut` | LUT to multiple clips |
-| `cutmaster_copy_grade_to_all` | Copy grade from one clip to all |
-| `cutmaster_setup_log_grade` | 6-node structure: WB/EXP/SAT/CURVES/CST/LUT |
-| `cutmaster_list_cst_luts` | List available camera CST LUTs and film looks |
-| `cutmaster_lut_library_status` | Show installed vs available LUTs for all cameras |
-| `cutmaster_install_lut_file` | Install a downloaded .cube/.zip LUT into the library |
-| `cutmaster_get_lut_install_guide` | Step-by-step guide for a camera's LUT |
-| `cutmaster_scan_lut_folder` | Scan all Resolve LUT folders |
+Report a vulnerability through [SECURITY.md](SECURITY.md).
 
-### AI Tools (requires GEMINI_API_KEY)
+## What leaves your machine
 
-| Tool | Description |
-|------|-------------|
-| `cutmaster_analyze_frame` | Gemini vision analysis of current frame |
-| `cutmaster_ocr_frame` | Extract text from current frame |
-| `cutmaster_describe_shot` | Cinematography breakdown |
-| `cutmaster_compare_frames` | A/B comparison with reference image |
-| `cutmaster_frame_info` | Frame metadata (no API key needed) |
-| `cutmaster_color_assist` | AI CDL recommendations with auto-apply |
-| `cutmaster_match_to_reference` | Color match to reference image |
-| `cutmaster_timeline_critique` | AI editorial feedback |
-| `cutmaster_suggest_markers` | AI marker suggestions |
-| `cutmaster_visual_continuity_check` | Cut point analysis |
+CutMaster AI has no telemetry. It writes structured logs locally ([docs/TELEMETRY.md](docs/TELEMETRY.md)). Data goes out only when you use a feature that needs a cloud model:
+
+| Feature | Sent | To |
+|---|---|---|
+| Vision and grading tools: `cutmaster_analyze_frame`, `ocr_frame`, `describe_shot`, `compare_frames`, `color_assist`, `match_to_reference`, `generate_look_reference`, `visual_continuity_check`, `timeline_critique`, `suggest_markers` | Frames from the timeline (and timeline data for critique); each reply carries a `data_sent` field saying what | Google (Gemini), key `GEMINI_API_KEY` |
+| Speech to text (`cutmaster_transcribe_*`, `cutmaster_cut_prepare`, the panel's Analyze) | The audio | Deepgram when `DEEPGRAM_API_KEY` is set (always for `cutmaster_cut_prepare`), otherwise Google (Gemini) |
+| The panel's Director and other model steps | Transcript text and, for the vision layers, frames | Google (Gemini) |
+
+`cutmaster_capture_frame`, `cutmaster_contact_sheet`, `cutmaster_review_cuts` and `cutmaster_frame_info` send nothing. In chat cutting the model that reads the transcript is the assistant you already run; CutMaster itself makes no call to any Anthropic API. Every model and speech-to-text call is counted in a local table (`ai_usage`) so the panel can show "today: N tokens, about $X". Full data flow: [docs/PRIVACY.md](docs/PRIVACY.md).
+
+## Cutting from chat
+
+`/cut` (the `cut` skill) lets the assistant do the editorial work the panel's Director does. It needs only `DEEPGRAM_API_KEY`:
+
+1. `cutmaster_cut_prepare` transcribes the timeline (cached, priced before it runs) and returns a paged digest with cut-point evidence.
+2. The assistant picks the story and writes a cut plan; `cutmaster_cut_validate_plan` names every problem (a cut inside a word, overlaps, short handles, a stale fingerprint).
+3. `cutmaster_cut_review` renders the plan as a review page (HTML, which a client can show as an artifact, or Markdown) so you approve before anything changes.
+4. `cutmaster_cut_build` builds the approved plan into a **new** timeline and returns a report with a cut sheet.
+
+The panel's Review screen shows the same evidence per cut: confidence, "Needs a human", "Not verified", and why a take was chosen.
+
+## Tool areas
+
+The generated [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md) lists every tool by module with its safety class and version floor. In outline: project and database, media pool and storage, timelines and items, markers, color and gallery, Fusion (comps, fuses, templates), Fairlight and loudness, render and delivery, interchange (EDL, AAF, FCPXML, OTIO, CSV), vision and AI, script and plugin installation, and the CutMaster pipeline and chat-cut tools. Ask the server itself with `cutmaster_search_tools` and `cutmaster_describe_tool`.
 
 ## Skills (Claude Code)
 
 | Command | Description |
 |---------|-------------|
+| `/cut` | Cut a timeline from chat: transcript, plan, review, build |
 | `/deliver` | Quick render with preset shorthands |
 | `/preflight` | Pre-render verification checklist |
 | `/color-assist` | AI color grading assistant |
@@ -245,6 +187,8 @@ Creates `cutmaster-ai-v0.1.0.zip` — the recipient runs `bash scripts/setup.sh`
 | `/assembly` | Build rough cut from clips |
 | `/review` | AI editorial feedback |
 | `/export-stills` | Gallery still batch export |
+
+The `skills/` directory is the authoritative list. Some skills depend on the Resolve build; each says what it cannot do on yours.
 
 ## Agents
 
@@ -258,28 +202,35 @@ Creates `cutmaster-ai-v0.1.0.zip` — the recipient runs `bash scripts/setup.sh`
 | Delivery | Render config, format selection, QC |
 | Producer | Project admin, status reports, databases |
 
-## AI Setup (Optional)
+## The panel
 
 ```bash
-cp .env.example .env
-# Edit .env and set GEMINI_API_KEY=your-key-here
-pip install -e ".[all]"
+pip install -e ".[panel,ai]"        # in the repo's venv
+cutmaster-ai-panel                  # serves http://127.0.0.1:8765
 ```
 
-Get a Gemini API key at [aistudio.google.com](https://aistudio.google.com/apikey).
+The panel generates a token at start and prints `cutmaster-ai-panel: open http://127.0.0.1:8765/#token=...` on stderr. Open that URL: the page reads the token from the fragment and removes it, and the fragment is never sent to the server. A supervisor can supply the token itself in `CUTMASTER_PANEL_TOKEN`. Full steps and troubleshooting: [docs/CUTMASTER_SETUP.md](docs/CUTMASTER_SETUP.md).
+
+Captions: a pipeline run always writes the SRT. On Resolve 21 and later it does **not** add a subtitle track, because appending the SRT clip can abort Resolve; the run reports why and where the SRT is, and you drag it onto a subtitle track yourself. The subtitle-track import is kept only for builds below 21.
+
+## Running next to Blackmagic's built-in server
+
+Resolve 21.1 and later can register Blackmagic's own AI assistant server (File > Setup AI Assistants). Both servers can be registered at once; they sit on the same scripting API, and their calls are not serialised against each other, so do not let two agents write at the same time. Ours is typed, annotated and individually described, for repeatable operations; theirs is a script runner. See [docs/RESOLVE_COMPAT.md](docs/RESOLVE_COMPAT.md).
 
 ## Development
 
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[all,dev]"
 
-pytest tests/ -v          # Run tests (no Resolve needed)
-ruff check src/ --fix     # Lint
-ruff format src/          # Format
-python -m cutmaster_ai # Run server
+uv run pytest tests -q -m 'not live'   # no Resolve needed
+uv run ruff check src tests scripts hooks
+uv run python scripts/gen_tool_docs.py --check   # docs/MCP_TOOLS.md is generated
+python -m cutmaster_ai                 # run the server
 ```
+
+How the package is laid out, how to add a tool and the conventions: [CLAUDE.md](CLAUDE.md) and [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md). Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/CUTMASTER_ARCHITECTURE.md](docs/CUTMASTER_ARCHITECTURE.md). The embedding contract for plugin authors and CutMaster Studio is [SURFACE.md](SURFACE.md). The v7 port record: [docs/v7-port-notes.md](docs/v7-port-notes.md); third-party notices: [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
 
 ## Project Structure
 
@@ -288,33 +239,30 @@ cutmaster-ai/
 ├── src/cutmaster_ai/
 │   ├── config.py          # FastMCP server, constants
 │   ├── resolve.py         # Connection management, helpers
-│   ├── errors.py          # Exception hierarchy, @safe_resolve_call
-│   ├── constants.py       # API constants (colors, modes, types)
-│   ├── resources.py       # 5 MCP resources
-│   ├── tools/             # 17 modules (incl. lut_registry), granular tools
-│   ├── workflows/         # 6 modules, compound workflow tools
+│   ├── errors.py          # Typed errors, @safe_resolve_call
+│   ├── addressing.py      # Unique-id addressing, frame and timecode math
+│   ├── readback.py        # Prove a write took
+│   ├── safety/            # Safety classes, annotations, safe mode, audit log
+│   ├── ledger/            # Which Resolve build has which method; known traps
+│   ├── surface.py         # The full, slim and search tool surfaces
+│   ├── doctor.py          # `cutmaster-ai doctor`
+│   ├── tools/             # Granular tools, one module per domain
+│   ├── workflows/         # Compound workflow tools
 │   ├── intelligence/      # Single-shot LLM tools (vision, color-assist, critique) + shared llm.py
-│   ├── cutmaster/         # CutMaster AI product (core/, stt/, analysis/, media/, resolve_ops/, data/)
-│   ├── http/              # FastAPI backend for the panel (split routes/cutmaster/ package)
-│   └── utils/             # Platform, media, path helpers
-├── .claude-plugin/
-│   └── plugin.json        # Claude Code plugin manifest
+│   ├── cutmaster/         # CutMaster AI product (core/, chat/, stt/, analysis/, media/, resolve_ops/, data/)
+│   ├── http/              # FastAPI backend for the panel
+│   ├── migrations/        # Panel SQLite migrations, including ai_usage
+│   └── utils/             # Platform, media, path, subprocess helpers
+├── .claude-plugin/        # Claude Code plugin manifest
 ├── skills/                # Claude Code skills (plugin distribution)
 ├── agents/                # Domain agents (plugin distribution)
 ├── hooks/                 # Safety hooks (plugin distribution)
 ├── apps/
 │   ├── panel/             # React panel (Vite, talks to cutmaster-ai-panel)
 │   └── resolve-plugin/    # DaVinci Resolve Workflow Integration manifest
-├── scripts/
-│   ├── install.py         # Universal installer (10 MCP clients)
-│   ├── build-plugin.sh    # Build Claude Code plugin ZIP
-│   ├── setup.sh           # One-command setup (macOS/Linux)
-│   ├── package.sh         # Create distributable zip
-│   └── launchd/
-│       └── ai.cutmaster.mcp.plist  # macOS auto-start
-├── docs/
-│   └── SETUP.md           # Complete setup guide
-├── tests/                 # Test suite
+├── scripts/               # Installer, setup, plugin build, generators, probes
+├── docs/                  # Guides; MCP_TOOLS.md and api-limitations.md are generated
+├── tests/
 ├── .mcp.json              # Claude Code project config
 └── pyproject.toml         # Package config
 ```

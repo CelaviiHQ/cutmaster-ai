@@ -269,6 +269,7 @@ CODE_EXEC = frozenset(
         "execute_lua",
         "execute_python",
         "fusion_bulk_set_expressions",
+        "install_dctl",
         "install_fuse",
         "install_script",
     }

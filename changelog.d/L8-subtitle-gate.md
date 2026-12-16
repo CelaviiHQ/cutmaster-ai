@@ -1,3 +1,0 @@
-- CutMaster: the captions step no longer appends the SRT to a subtitle track on Resolve 21 and later, or when the version cannot be read, because that call can abort the Resolve process. The SRT stays beside the timeline and the run reports `subtitle_track.ok = false` with a reason (L8-G-001).
-- CutMaster: run ids are validated as 12 lowercase hex characters before they become file names (L8-R-019).
-- CutMaster: secondary-layer track creation is bounded and skips the secondary pass with a warning when `AddTrack` fails, instead of looping forever (L8-R-004).

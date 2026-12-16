@@ -15582,7 +15582,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Import a timeline from a file (AAF, EDL, XML, FCPXML, DRT, OTIO).\n\nWhen the import fails with ``import_source_clips`` on (the normal state of an AAF\nor XML turnover whose source paths do not resolve), retry with\n``import_source_clips=False``: Resolve then links to clips in\n``source_clips_folders`` when given, otherwise lands offline, and\n``cutmaster_relink_offline_clips`` relinks them.  A ``.otio`` failure is not a\nmissing-media problem: Resolve accepts OTIO only in its own document shape.\nMeasured on 21.2.1.7: an FCP7 XML exported from this project's own media came back\nas nothing with source clips on and imported with ``import_source_clips=False``;\n``timeline_name`` is honoured for XML, FCPXML (a ``.fcpxmld`` bundle returned the\nexisting timeline of that name instead: pass the ``Info.fcpxml`` inside it), OTIO,\nAAF and EDL, and ignored for DRT.\nKnown importer limits: EDL/XML transitions may render inert, B-L dissolves in an\nEDL are dropped, and an XMEML ``<file>`` holding an ``<audio><channelcount>``\nblock aborts the import silently.  Resolve merges media across imports by a\ncoarse identity, so verify per-item paths after importing into a non-empty\nproject.  The caller's current timeline is restored unless ``make_current``.",
+      "description": "Import a timeline from a file (AAF, EDL, XML, FCPXML, DRT, OTIO).\n\nWhen the import fails with ``import_source_clips`` on (the normal state of an AAF\nor XML turnover whose source paths do not resolve), retry with\n``import_source_clips=False``: Resolve then links to clips in\n``source_clips_folders`` when given, otherwise lands offline, and\n``cutmaster_relink_offline_clips`` relinks them.  A ``.otio`` failure is not a\nmissing-media problem: Resolve accepts OTIO only in its own document shape.\nMeasured on 21.2.1.7: an FCP7 XML exported from this project's own media came back\nas nothing with source clips on and imported with ``import_source_clips=False``;\n``timeline_name`` is honoured for XML, FCPXML (a ``.fcpxmld`` bundle returned the\nexisting timeline of that name instead: pass the ``Info.fcpxml`` inside it), OTIO,\nAAF and EDL, and ignored for DRT.\nKnown importer limits: EDL/XML transitions may render inert, B-L dissolves in an\nEDL are dropped.  Resolve merges media across imports by a\ncoarse identity, so verify per-item paths after importing into a non-empty\nproject.  The caller's current timeline is restored unless ``make_current``.",
       "name": "cutmaster_import_timeline_file",
       "output_schema": {
         "properties": {
@@ -16101,6 +16101,7 @@
         "type": "object"
       },
       "tags": [
+        "code-exec",
         "safety:write"
       ],
       "title": "Install DCTL"
@@ -17909,7 +17910,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Load a render preset by name (validated against the preset list).",
+      "description": "Load a render preset by name (validated against the preset list) and report the format it set.\n\nReturns ``{loaded, format, codec, reloaded_through}``. Resolve ignores a load of the preset it\nloaded last (even after a format was pinned since); the tool then loads another preset and\nthis one again, and ``reloaded_through`` names it. An audio-only preset reads ``unknown``.",
       "name": "cutmaster_load_render_preset",
       "output_schema": {
         "properties": {
@@ -18589,7 +18590,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Ask Resolve to keep watching a clip's file while it grows (``MonitorGrowingFile``, 20.0+).\n\nResolve returns a bool and nothing readable changes (``File Path``, ``Duration`` stay), so the\nresult reports that bool, the path and the file size.  It is not a cache refresh.  The watcher\ncannot be stopped from the API: on 21.2.1.7 Resolve logged \"Recording for <file> has stopped\"\nevery 2 s afterwards, until the pool item was deleted.",
+      "description": "Ask Resolve to keep watching a clip's file while it grows (``MonitorGrowingFile``, 20.0+).\n\nResolve returns a bool and nothing readable changes (``File Path``, ``Duration`` stay), so the\nresult reports that bool, the path and the file size.  It is not a cache refresh.  Measured on\n21.2.1.7 (2026-12-15): it returns at once and never froze Resolve (8 runs: finished files, a\nfile being written by ffmpeg, repeated calls, a render and a project reload while watched), and\na clip that points at a growing file reports a growing ``Frames`` whether or not this was\ncalled.  The watcher cannot be stopped from the API and deleting the pool item does not stop\nit: from 30 to 50 s after a call Resolve may log \"Recording for <file> has stopped\" every 2 s\n(about 100 bytes a second into its rotating log), until the project is closed and opened\nagain.  Calls do not stack.",
       "name": "cutmaster_monitor_growing_file",
       "output_schema": {
         "properties": {
@@ -20870,7 +20871,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Render deblurred copies of a clip or bin (``RemoveMotionBlur``, 21.0+, Studio).\n\nRENDERS NEW MEDIA and BLOCKS the scripting bridge until done (on 21.2.1.7 a 6 s 640x360 clip\ndid not return in 5 minutes and no file appeared), so ``confirm=true`` is required.  The\nsource stays.  Returns ``[{source_id, new_id, new_name}]``.  Only the mark in/out range is\nprocessed by default (``cutmaster_set_clip_marks``).  ``options`` (``DeblurOptions``, sent\nas given): ``FileName`` (default ``'%{Source Name} Deblur'``), ``Format``, ``Codec``,\n``EncodingProfile`` (H.264/H.265), ``Encoder`` (``Native``/``MainConcept``, H.265),\n``UseExtremeMode`` (True), ``UseMarkInMarkOut`` (True), ``RenderAtSourceRes`` (False),\n``UseMoreGpuMemory`` (False).",
+      "description": "Render deblurred copies of a clip or bin (``RemoveMotionBlur``, 21.0+, Studio).\n\nRENDERS NEW MEDIA and BLOCKS the scripting bridge until done, so ``confirm=true`` is required.\nIt is slow, not hung (measured on 21.2.1.7): the default output is 1920x1080 at about 3.3 s\nper frame (36 frames of a 320x180 clip took 2 minutes, 144 frames about 8 minutes) and while it\nruns Resolve answers no other call.  With ``RenderAtSourceRes`` true it is about 0.35 s per\nframe (144 frames of 640x360: 47 s).  The call is refused before it starts when the estimate\nfor the frames in scope exceeds ``max_blocking_seconds`` (default 120): narrow the range\n(``cutmaster_set_clip_marks``; only the mark in/out range is processed by default), set\n``RenderAtSourceRes`` true, or raise ``max_blocking_seconds`` deliberately.  The copy is written\nto ``~/DaVinci Resolve Media/<project>/Renders``.  The source stays.  Returns\n``[{source_id, new_id, new_name}]``.  ``options`` (``DeblurOptions``, sent as given):\n``FileName`` (default ``'%{Source Name} Deblur'``), ``Format``, ``Codec``, ``EncodingProfile``\n(H.264/H.265), ``Encoder`` (``Native``/``MainConcept``, H.265), ``UseExtremeMode`` (True),\n``UseMarkInMarkOut`` (True), ``RenderAtSourceRes`` (False), ``UseMoreGpuMemory`` (False).",
       "name": "cutmaster_remove_motion_blur",
       "output_schema": {
         "properties": {
@@ -20896,6 +20897,11 @@
             "default": false,
             "description": "Required: this renders media and blocks Resolve.",
             "type": "boolean"
+          },
+          "max_blocking_seconds": {
+            "default": 120.0,
+            "description": "Longest estimated block accepted; the estimate is frames x measured\nseconds per frame (a clip whose frame count Resolve does not report is not estimated).",
+            "type": "number"
           },
           "options": {
             "anyOf": [
@@ -23493,7 +23499,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Set the project's color science mode and read it back.",
+      "description": "Set the project's color science mode and read it back.\n\nRefused once the Fusion page has been loaded in this Resolve session (read from Resolve's\nlog): on 21.2.1.7 such a write froze Resolve for good in 4 of 9 runs (Fusion's\n``SyncProjectSettings`` deadlocked with a Fusion render task); until the Fusion page is\nloaded every mode round-trips in 0.00 s.  Restart Resolve, change it in the UI, or pass\n``acknowledge_trap=true`` to accept the risk.  Some changes only take effect after the\nproject reloads.",
       "name": "cutmaster_set_color_science_mode",
       "output_schema": {
         "properties": {
@@ -23510,6 +23516,11 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "acknowledge_trap": {
+            "default": false,
+            "description": "Write even though the Fusion page was loaded in this session.",
+            "type": "boolean"
+          },
           "mode": {
             "description": "One of ``davinciYRGB`` / ``davinciYRGBColorManaged`` /\n``davinciYRGBColorManagedv2`` / ``acescct`` / ``acescc``. Aliases:\n``yrgb`` (-> ``davinciYRGB``) and ``managed`` (-> ``davinciYRGBColorManagedv2``,\nthe current color-managed pipeline; the legacy v1 is reachable only by its\nfull name ``davinciYRGBColorManaged``).",
             "type": "string"
@@ -28600,7 +28611,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Verify that all clips in a timeline are online.\n\nReports each issue with the item's ``unique_id`` and a 1-based ``index`` on its\ntrack.  ``unlinked`` (no media pool item) is kept apart from ``missing`` (file\nabsent); a foreign-OS path (``E:\\`` on macOS) is ``foreign_os_path``, not an\nunmounted volume; an image-sequence path (``name.[0000-8999].jpeg``) is online\nwhen its first or last frame exists.",
+      "description": "Verify that all clips in a timeline are online.\n\nReports each issue with the item's ``unique_id`` and a 1-based ``index`` on its\ntrack.  ``unlinked`` (no media pool item) is kept apart from ``missing`` (file\nabsent); a foreign-OS path (``E:\\`` on macOS) is ``foreign_os_path``, not an\nunmounted volume; an image-sequence path (``name.[0000-8999].jpeg``) is online\nwhen its first or last frame exists.  Generators, titles and transitions have no media\npool item by design: they are counted under ``not_media``, not as ``unlinked``.",
       "name": "cutmaster_verify_timeline_media",
       "output_schema": {
         "properties": {

@@ -4,7 +4,8 @@
     python scripts/bump_version.py 0.7.0
     python scripts/bump_version.py --show
 
-Files: ``pyproject.toml``, ``src/cutmaster_ai/__init__.py``, ``.claude-plugin/plugin.json`` and
+Files: ``pyproject.toml``, ``src/cutmaster_ai/__init__.py``, ``.claude-plugin/plugin.json`` (its
+``version`` and the ``cutmaster-ai[...]==X`` pin its MCP server is launched with) and
 ``.claude-plugin/marketplace.json`` (when it exists). The plugin files belong to lane L10; this
 script edits them only when run by the release skill. ``tests/test_release_surface_drift.py``
 fails when the four disagree.
@@ -22,6 +23,7 @@ PYPROJECT = ROOT / "pyproject.toml"
 INIT = ROOT / "src" / "cutmaster_ai" / "__init__.py"
 PLUGIN = ROOT / ".claude-plugin" / "plugin.json"
 MARKETPLACE = ROOT / ".claude-plugin" / "marketplace.json"
+PIN = re.compile(r"^(cutmaster-ai(?:\[[^\]]*\])?==)(.+)$")
 SEMVER = re.compile(r"^\d+\.\d+\.\d+([ab]\d+|rc\d+|\.dev\d+)?$")
 
 
@@ -32,7 +34,13 @@ def read_versions() -> dict[str, str | None]:
     m = re.search(r'^__version__\s*=\s*"([^"]+)"', INIT.read_text(), re.M)
     out["src/cutmaster_ai/__init__.py"] = m.group(1) if m else None
     if PLUGIN.exists():
-        out[".claude-plugin/plugin.json"] = json.loads(PLUGIN.read_text()).get("version")
+        plugin = json.loads(PLUGIN.read_text())
+        out[".claude-plugin/plugin.json"] = plugin.get("version")
+        for server in (plugin.get("mcpServers") or {}).values():
+            for arg in server.get("args", []):
+                m = PIN.match(arg)
+                if m:
+                    out[".claude-plugin/plugin.json (server pin)"] = m.group(2)
     if MARKETPLACE.exists():
         data = json.loads(MARKETPLACE.read_text())
         plugins = data.get("plugins") or []
@@ -57,6 +65,9 @@ def _set_json(path: Path, version: str) -> None:
             plugin["version"] = version
     else:
         data["version"] = version
+        if path == PLUGIN:  # the release the plugin's server is launched from
+            for server in (data.get("mcpServers") or {}).values():
+                server["args"] = [PIN.sub(rf"\g<1>{version}", a) for a in server.get("args", [])]
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 

@@ -1,6 +1,6 @@
 ---
 name: cut
-description: Cut a timeline from chat. You read a transcript digest, choose the story, write a cut plan, show a review, and build a new timeline once the user approves. Needs DEEPGRAM_API_KEY; the source timeline is never modified.
+description: Cut a timeline from chat. Use when the user asks to cut, tighten, shorten or restructure a timeline and wants you to make the editorial calls. You read a transcript digest, choose the story, write a cut plan, show a review, and build a new timeline once the user approves. Needs DEEPGRAM_API_KEY; the source timeline is never modified.
 ---
 
 # /cut: cut a timeline from chat
@@ -105,3 +105,10 @@ You are the editor. CutMaster supplies facts (a Deepgram transcript with word ti
 - V2 and higher video tracks and A2 and higher audio are not carried into the cut from chat.
 - A cut is placed at frame precision; word times come from Deepgram and can be a few hundredths of a second off.
 - Cuts inside the digest's word times were checked against the transcript, not by ear. Say what you looked at and what you did not.
+
+## What this build cannot do
+
+- If a tool refuses, quote the remediation line its error carries. Do not invent menu paths or UI steps.
+- The cut sheet and `cutmaster_review_cuts` use Resolve's native labelled grid, which needs Resolve 21.2 or later; below that they tile frames with ffmpeg and the legend says which frame is in which cell.
+- `captions: true` writes an SRT; the subtitle track is not filled on Resolve 21 and later (see `docs/api-limitations.md`).
+- Floors for every skill: `docs/skill-build-floors.md`.

@@ -129,10 +129,11 @@ def _commands(cfg):
 
 def test_hooks_json_shape_and_no_stale_variable():
     cfg = json.loads(HOOKS_JSON.read_text())
-    assert "PreToolUse" in cfg["hooks"] and "PostToolUse" not in cfg["hooks"]
+    assert {"PreToolUse", "PostToolUse"} <= set(cfg["hooks"])
     cmds = list(_commands(cfg))
     assert cmds and all("CLAUDE_TOOL_INPUT" not in c for c in cmds)
-    assert all('"${CLAUDE_PLUGIN_ROOT}/hooks/guard.py"' in c for c in cmds)
+    # the quoted form, and the shipped plugin leaves the dotenv guard to dev sessions
+    assert all('"${CLAUDE_PLUGIN_ROOT}/hooks/guard.py" --no-env-guard' in c for c in cmds)
     assert (ROOT / "hooks" / "guard.py").is_file()
 
 
@@ -143,14 +144,25 @@ def test_settings_uses_same_guard_and_no_stale_pretool_variable():
     assert all("CLAUDE_TOOL_INPUT" not in c for c in pre_cmds)
 
 
-def test_same_mcp_matcher_in_both():
-    a = {e["matcher"] for e in json.loads(HOOKS_JSON.read_text())["hooks"]["PreToolUse"]}
-    b = {e["matcher"] for e in json.loads(SETTINGS.read_text())["hooks"]["PreToolUse"]}
-    assert a <= b
+def _mcp_matchers(cfg, event):
+    return {e["matcher"] for e in cfg["hooks"][event] if "cutmaster" in e["matcher"]}
+
+
+@pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse"])
+def test_same_mcp_matcher_in_both(event):
+    a = _mcp_matchers(json.loads(HOOKS_JSON.read_text()), event)
+    b = _mcp_matchers(json.loads(SETTINGS.read_text()), event)
+    assert a and a == b
     for m in a:
         assert re.search(m, P + "cutmaster_delete_clips") and re.search(
             m, PLUGIN_P + "cutmaster_delete_clips"
         )
+
+
+def test_shipped_hooks_cover_bash_and_image_reads():
+    cfg = json.loads(HOOKS_JSON.read_text())["hooks"]
+    assert "Bash" in {e["matcher"] for e in cfg["PreToolUse"]}
+    assert "Read" in {e["matcher"] for e in cfg["PostToolUse"]}
 
 
 def test_destructive_names_are_live_tools():
