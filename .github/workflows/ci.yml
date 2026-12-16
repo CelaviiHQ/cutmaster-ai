@@ -60,6 +60,10 @@ jobs:
   test:
     name: Pytest (py${{ matrix.python-version }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # macOS runners sometimes never start (2026-12-16: two runs cancelled with no runner
+    # assigned), so macOS results inform but do not gate a release; Linux results do.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
