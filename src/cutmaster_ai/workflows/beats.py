@@ -1,0 +1,731 @@
+"""Beat detection for cutting to music (L7-O-019).
+
+``cutmaster_detect_beats`` reads a music file, media pool clip or timeline item and returns its
+tempo, beat times, bar starts and a confidence, with the beats mapped to the timeline's marker
+frames when the source is a timeline item. It writes nothing.
+
+``cutmaster_mark_beats`` runs the same analysis on a timeline item and puts timeline markers on
+the beats or the bar starts, then reads them back.
+
+Why two tools and no ``markers=`` option on the analysis tool: a tool's safety class is fixed, and
+a tool that sometimes writes cannot be classed read (safe mode ``readonly`` hides writes). The
+write does not go through ``cutmaster_add_timeline_markers`` from the caller's side either: a
+three minute track at 120 BPM is 360 rows to carry through the model's context, so the write tool
+runs the analysis itself and writes server side with the same checks (colour, existing frame).
+
+The analysis is ``utils/beats.py`` (librosa, ISC licence, no model weights). Resolve is read in
+one scope first; decoding and analysis (seconds, and about 25 s on the first run after an install
+while numba compiles) run after it with the Resolve call gate released, so other calls are not
+held up (``CUTMASTER_GATE=1`` holds the gate for the body of a write tool otherwise). The write
+takes the gate again. ``cutmaster_detect_beats`` holds the gate only around its Resolve reads, and
+only when the gate is on.
+
+Output names follow the music record the ad-production skill keeps (``tempo_bpm``, ``beats_s``,
+``bar_starts_s``), in seconds of the source file, so that skill can read the result later.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+
+from .. import addressing, compat, readback, resolve_gate
+from ..config import mcp
+from ..cutmaster.media import ffmpeg_audio, source_resolver
+from ..errors import (
+    AddressNotFound,
+    InvalidAddress,
+    WriteNotApplied,
+    gate_default,
+    safe_resolve_call,
+)
+from ..resolve import _boilerplate
+from ..tools import audio_qc
+from ..tools.markers import DEFAULT_MARKER_NAME, _check_color, _markers_of
+from ..tools.timeline_edit import _timeline_scope
+from ..utils import beats
+
+#: Written into every marker so the beats can be found, and removed, again.
+MARKER_TAG = "cm-beat"
+_READ = ("GetMarkers", "GetStartFrame", "GetEndFrame", "GetSettings", "GetItemListInTrack")
+_WHICH = ("beats", "downbeats")
+_UNITS = ("auto", "seconds", "frames", "both")
+#: Seconds of audio either side of the window that are analysed and then dropped.
+PAD_S = 4.0
+#: The longest span analysed in one call (about 150 MB of samples and minutes of work above it).
+MAX_SPAN_S = 900.0
+#: The most markers one call writes (or lists in a dry run); ``every`` or a range brings it down.
+MAX_MARKERS = 500
+
+
+@contextlib.contextmanager
+def _held(label: str):
+    """Hold the Resolve call gate around Resolve reads when the gate is on (``CUTMASTER_GATE=1``)."""
+    if gate_default():
+        with resolve_gate.hold(label):
+            yield
+    else:
+        yield
+
+
+def _dumps(obj) -> str:
+    return json.dumps(obj, separators=(",", ":"))
+
+
+# ---------------------------------------------------------------------------
+# Source
+# ---------------------------------------------------------------------------
+
+
+def _locate(
+    source: str, timeline: str, window_start_s: float | None, window_end_s: float | None
+) -> dict:
+    """What to analyse and how to place it: plain data, read from Resolve in one scope.
+
+    ``kind`` is ``file`` (an absolute path), ``item`` (a timeline item: its visible source range,
+    speed and place on the timeline) or ``clip`` (a media pool clip: the whole file or the window).
+    A window is in seconds of the source file; on an item it is cut to what the item shows.
+    """
+    if not isinstance(source, str) or not source.strip():
+        raise InvalidAddress(
+            "source must be a timeline item id, a media pool clip id or a file path"
+        )
+    full = os.path.expanduser(source)
+    if os.path.isabs(full):
+        path = audio_qc.clean_path(full, "source")
+        return _window(
+            {"kind": "file", "id": None, "name": os.path.basename(path), "path": path},
+            window_start_s,
+            window_end_s,
+        )
+
+    with _held("cutmaster_detect_beats"):
+        _, project, mp = _boilerplate()
+        with _timeline_scope(project, timeline, _READ) as tl:
+            item = None
+            with contextlib.suppress(AddressNotFound):
+                item = addressing.resolve_item(tl, source)
+            if item is not None:
+                loc = _locate_item(project, tl, item)
+                return _cut_window(loc, window_start_s, window_end_s)
+        try:
+            clip = addressing.resolve_clip(mp, source)
+        except AddressNotFound:
+            raise AddressNotFound(
+                f"{source!r} is not a timeline item, a media pool clip or an absolute file path",
+                unresolved=[source],
+            ) from None
+        props = compat.get_clip_property(clip) or {}
+        path = props.get("File Path") or ""
+        if not path or not os.path.isfile(path):
+            raise InvalidAddress(
+                f"the media file for {clip.GetName()!r} is not on disk ({path or 'no path'}); "
+                "relink it"
+            )
+        return _window(
+            {
+                "kind": "clip",
+                "id": clip.GetUniqueId(),
+                "name": clip.GetName(),
+                "path": path,
+                "frame_rate": _float(props.get("FPS")),
+            },
+            window_start_s,
+            window_end_s,
+        )
+
+
+def _float(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _check_window(start: float | None, end: float | None) -> None:
+    if start is not None and start < 0:
+        raise InvalidAddress("window_start_s must be 0 or more")
+    if end is not None and end <= (start or 0.0):
+        raise InvalidAddress("window_end_s must be after window_start_s")
+
+
+def _window(loc: dict, start: float | None, end: float | None) -> dict:
+    _check_window(start, end)
+    loc["in_s"] = float(start or 0.0)
+    loc["out_s"] = float(end) if end is not None else None
+    loc["speed"] = 1.0
+    return loc
+
+
+def _cut_window(loc: dict, start: float | None, end: float | None) -> dict:
+    """Limit the part of an item that is analysed to source seconds ``[start, end)``."""
+    _check_window(start, end)
+    if start is None and end is None:
+        return loc
+    lo = max(loc["in_s"], start or 0.0)
+    hi = min(loc["out_s"], end if end is not None else loc["out_s"])
+    if hi - lo < 2.0:
+        raise InvalidAddress(
+            f"the window leaves under two seconds of what item {loc['name']!r} shows "
+            f"(source {loc['in_s']:.2f} to {loc['out_s']:.2f} s)"
+        )
+    loc["win_in"], loc["win_out"] = lo, hi
+    return loc
+
+
+def _locate_item(project, tl, item) -> dict:
+    fps = addressing.timeline_frame_rate(tl)
+    if not fps:
+        raise InvalidAddress("the timeline frame rate is unreadable")
+    pool = item.GetMediaPoolItem()
+    if pool is None:
+        raise InvalidAddress(
+            f"item {item.GetName()!r} has no media pool clip (a generator, title or gap has no "
+            "audio file)"
+        )
+    segments = source_resolver.resolve_item_to_segments(project, item, outer_fps=float(fps))
+    speed = 1.0
+    if segments:
+        segments, speed, why = ffmpeg_audio.apply_item_speed(item, pool, segments)
+        if why:
+            raise InvalidAddress(f"item {item.GetName()!r} cannot be mapped: {why}")
+    if len(segments) != 1:
+        raise InvalidAddress(
+            f"item {item.GetName()!r} does not resolve to one source file "
+            f"({len(segments)} found); a nested timeline needs its inner clip analysed instead"
+        )
+    seg = segments[0]
+    tl_start = addressing.timeline_start_frame(tl)
+    return {
+        "kind": "item",
+        "id": item.GetUniqueId(),
+        "name": item.GetName(),
+        "path": str(seg.path),
+        "in_s": float(seg.in_s),
+        "out_s": float(seg.out_s),
+        "speed": float(speed),
+        "frame_rate": float(fps),
+        "item_start_frame": int(item.GetStart()) - tl_start,
+        "item_end_frame": int(item.GetEnd()) - tl_start,
+        "source_start_frame": int(item.GetSourceStartFrame() or 0),
+        "timeline": tl.GetName(),
+        "timeline_id": tl.GetUniqueId(),
+        "timeline_start_frame": tl_start,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Analysis and mapping
+# ---------------------------------------------------------------------------
+
+
+def _analyse(
+    loc: dict,
+    *,
+    beats_per_bar: int,
+    bpm_hint: float | None,
+    min_bpm: float,
+    max_bpm: float,
+    downbeat_at_s: float | None,
+) -> dict:
+    """Decode the located window and analyse it; times come back in seconds of the source file."""
+    beats.require()
+    info = audio_qc.probe_media(loc["path"])
+    duration = info.get("duration_seconds")
+    # Times here are Resolve's: for a timeline item or a clip, Resolve plays an MP3 that carries
+    # encoder delay later than ffmpeg decodes it (``playback_offset``), so the decode window
+    # moves earlier by that and the beats found move later. A bare file is in ffmpeg's time.
+    probe = beats.playback_offset(loc["path"])
+    offset = probe["offset_s"] if loc["kind"] != "file" else 0.0
+    if duration:
+        duration = float(duration) + offset
+    start = loc.get("win_in", loc["in_s"])
+    end = loc.get("win_out", loc["out_s"])
+    if end is None:
+        end = duration
+    if duration and end is not None:
+        end = min(end, duration)
+    if end is not None and end - start < 2.0:
+        raise InvalidAddress(f"the window ({start:g} to {end:g} s) is under two seconds")
+    if end is None or end - start > MAX_SPAN_S:
+        raise InvalidAddress(
+            f"the span to analyse is {'unknown' if end is None else f'{end - start:.0f} s'}, over "
+            f"the {MAX_SPAN_S:.0f} s limit of one call: give window_start_s and window_end_s "
+            "(cutmaster_detect_beats) or from_s and to_s (cutmaster_mark_beats) for a part of it"
+        )
+    # Four seconds of music either side (where the file has it) keep the tracker's start-up and
+    # tail out of the part asked for: measured on a 30 s excerpt, the first beats were off by up
+    # to 0.24 s without it and within 5 ms with it.
+    lead = min(PAD_S, start)
+    tail = 0.0 if duration is None else max(0.0, min(PAD_S, duration - end))
+    decode_start = max(0.0, start - lead - offset)
+    shift = decode_start + offset  # Resolve time of the first decoded sample
+    samples = beats.decode_mono(loc["path"], decode_start, (end + tail - offset) - decode_start)
+    anchor = None if downbeat_at_s is None else float(downbeat_at_s) - shift
+    result = beats.analyse(
+        samples,
+        beats_per_bar=beats_per_bar,
+        bpm_hint=bpm_hint,
+        min_bpm=min_bpm,
+        max_bpm=max_bpm,
+        downbeat_at_s=anchor,
+    )
+
+    def keep(times):
+        return [round(t + shift, 4) for t in times if start <= t + shift < end]
+
+    result["beats_s"] = keep(result["beats_s"])
+    result["bar_starts_s"] = keep(result["bar_starts_s"])
+    if probe["note"] and loc["kind"] != "file":
+        result["notes"].append(probe["note"])
+    elif probe["offset_s"]:
+        result["notes"].append(
+            f"this MP3 carries encoder delay: these are ffmpeg's times for the file; Resolve "
+            f"plays it {probe['offset_s'] * 1000:.1f} ms later (a timeline item or clip result "
+            "includes that)"
+        )
+    result["resolve_offset_s"] = round(offset, 5)
+    segments = []
+    for seg in result["tempo_segments"]:
+        a, b = max(seg["start_s"] + shift, start), min(seg["end_s"] + shift, end)
+        if b > a:
+            count = sum(1 for t in result["beats_s"] if a <= t <= b)
+            segments.append({**seg, "start_s": round(a, 3), "end_s": round(b, 3), "beats": count})
+    result["tempo_segments"] = segments
+    result["steady"] = len(segments) <= 1
+    result["window"] = {"start_s": round(start, 3), "end_s": round(end, 3)}
+    return result
+
+
+def place(times_s, loc: dict) -> tuple[list[tuple[float, int]], int, int]:
+    """``(rows, collapsed, at_edge)``: ``(source second, timeline-relative marker frame)`` rows.
+
+    A time is shown when it lies in the analysed part of the item's source range. The place on the
+    timeline is the item's start plus the time into the source range divided by the item's speed,
+    rounded to the nearest frame (marker frames are relative to the timeline start, so a timeline
+    that starts at 01:00:00:00 needs no extra offset). Two times that round to one frame keep the
+    first (``collapsed`` counts the others); a time that rounds past either end of the item is
+    dropped (``at_edge``).
+    """
+    fps = loc["frame_rate"]
+    lo = loc.get("win_in", loc["in_s"])
+    hi = loc.get("win_out", loc["out_s"])
+    rows: list[tuple[float, int]] = []
+    seen: set[int] = set()
+    collapsed = at_edge = 0
+    for t in times_s:
+        if t < lo or t >= hi:
+            continue
+        frame = loc["item_start_frame"] + round((t - loc["in_s"]) / loc["speed"] * fps)
+        if frame < loc["item_start_frame"] or frame >= loc["item_end_frame"]:
+            at_edge += 1
+        elif frame in seen:
+            collapsed += 1
+        else:
+            seen.add(frame)
+            rows.append((t, frame))
+    return rows, collapsed, at_edge
+
+
+def to_timeline_frames(times_s, loc: dict) -> list[tuple[float, int]]:
+    """The rows of :func:`place`."""
+    return place(times_s, loc)[0]
+
+
+def _report(loc: dict, analysis: dict, units: str) -> dict:
+    out = {
+        "source": {k: loc.get(k) for k in ("kind", "id", "name", "path")},
+        "library": beats.LIBRARY,
+        "tempo_bpm": analysis["tempo_bpm"],
+        "tempo_alternatives": analysis["tempo_alternatives"],
+        "steady": analysis["steady"],
+        "tempo_segments": analysis["tempo_segments"],
+        "confidence": analysis["confidence"],
+        "confidence_parts": analysis["confidence_parts"],
+        "beats_per_bar": analysis["beats_per_bar"],
+        "downbeat_source": analysis["downbeat_source"],
+        "downbeat_confidence": analysis["downbeat_confidence"],
+        "window": analysis["window"],
+        "resolve_offset_s": analysis["resolve_offset_s"],
+        "beat_count": len(analysis["beats_s"]),
+        "bar_count": len(analysis["bar_starts_s"]),
+        "notes": list(analysis["notes"]),
+    }
+    if analysis["downbeat_source"] == "heuristic":
+        out["notes"].append(_BAR_WARNING)
+    frames = None
+    if loc["kind"] == "item":
+        beat_rows, collapsed, edge = place(analysis["beats_s"], loc)
+        bar_rows, _, _ = place(analysis["bar_starts_s"], loc)
+        out["item"] = {
+            "timeline": loc["timeline"],
+            "start_frame": loc["item_start_frame"],
+            "end_frame": loc["item_end_frame"],
+            "source_in_s": round(loc["in_s"], 4),
+            "source_out_s": round(loc["out_s"], 4),
+            "speed": loc["speed"],
+            "frame_rate": loc["frame_rate"],
+            "frame_space": "timeline-relative (0 = first frame of the timeline, as markers use)",
+        }
+        if collapsed or edge:
+            out["beats_dropped"] = {"same_frame": collapsed, "at_item_edge": edge}
+        frames = ([f for _, f in beat_rows], [f for _, f in bar_rows])
+    elif loc.get("frame_rate"):
+        rate = loc["frame_rate"]
+        out["frame_rate"] = rate
+        frames = (
+            [round(t * rate) for t in analysis["beats_s"]],
+            [round(t * rate) for t in analysis["bar_starts_s"]],
+        )
+        out["frame_space"] = "frames from the start of the file at frame_rate"
+    want = units
+    if want == "auto":
+        want = "frames" if loc["kind"] == "item" else "seconds"
+    if want in ("frames", "both"):
+        if frames is None:
+            raise InvalidAddress(
+                "units='frames' needs a frame rate: a bare file has none (use a media pool "
+                "clip or a timeline item, or ask for seconds)"
+            )
+        out["beat_frames"], out["bar_start_frames"] = frames
+    if want in ("seconds", "both"):
+        out["beats_s"] = analysis["beats_s"]
+        out["bar_starts_s"] = analysis["bar_starts_s"]
+    out["units"] = want
+    return out
+
+
+_BAR_WARNING = (
+    "bar starts are a heuristic (librosa has no downbeat tracker; one real track came out one "
+    "beat off); check one by ear or pin it with downbeat_at_s"
+)
+
+
+def detect_beats(
+    source: str,
+    *,
+    timeline: str = "",
+    window_start_s: float | None = None,
+    window_end_s: float | None = None,
+    beats_per_bar: int = beats.DEFAULT_BEATS_PER_BAR,
+    bpm_hint: float | None = None,
+    min_bpm: float = beats.DEFAULT_MIN_BPM,
+    max_bpm: float = beats.DEFAULT_MAX_BPM,
+    downbeat_at_s: float | None = None,
+    units: str = "auto",
+) -> dict:
+    if units not in _UNITS:
+        raise InvalidAddress(f"units must be one of {_UNITS}")
+    beats.require()
+    loc = _locate(source, timeline, window_start_s, window_end_s)
+    analysis = _analyse(
+        loc,
+        beats_per_bar=beats_per_bar,
+        bpm_hint=bpm_hint,
+        min_bpm=min_bpm,
+        max_bpm=max_bpm,
+        downbeat_at_s=downbeat_at_s,
+    )
+    return _report(loc, analysis, units)
+
+
+@mcp.tool
+@safe_resolve_call(gate=False)
+def cutmaster_detect_beats(
+    source: str,
+    timeline: str = "",
+    window_start_s: float | None = None,
+    window_end_s: float | None = None,
+    beats_per_bar: int = 4,
+    bpm_hint: float | None = None,
+    min_bpm: float = 70.0,
+    max_bpm: float = 160.0,
+    downbeat_at_s: float | None = None,
+    units: str = "auto",
+) -> str:
+    """Find the tempo, beats and bar starts of a music file, media pool clip or timeline item, and map them to frames.
+
+    Reads only; writes nothing and needs no Resolve for a file path. ``source`` is an absolute file
+    path, a media pool clip id or a timeline item id (a music item on an audio track). For a
+    timeline item the part of the file it shows is analysed (its in and out offsets and its
+    speed) and ``units="auto"`` returns ``beat_frames`` and ``bar_start_frames`` as
+    timeline-relative marker frames (0 = the first frame, even on a 01:00:00:00 timeline); for a
+    file or clip ``auto`` returns ``beats_s`` and ``bar_starts_s``, seconds of the source file.
+    ``units`` can also be ``seconds``, ``frames`` (a clip's frames at its rate; a bare file has
+    no rate) or ``both``. One call analyses at most 15 minutes: give a window for more.
+    ``confidence`` (0 to 1) is how regular the beats are times how much stronger the onsets are
+    on the beats than elsewhere: about 0.95 for steady music, near 0.3 for noise.
+
+    Method: librosa (ISC licence; signal processing, no model weights, nothing downloaded) on the
+    percussive part of the audio. The tempo is read from the tracked beats, folded into
+    ``min_bpm`` to ``max_bpm`` (a tracker may read double or half time; ``tempo_alternatives``
+    lists both, and ``bpm_hint`` forces one). A tempo change shows in ``tempo_segments``. The first
+    run after install compiles librosa's numba code and can take about 25 s; later runs take a few
+    seconds for a three minute track. A clear tempo change (say 100 to 130 BPM) is followed and
+    shows in ``tempo_segments``; the place of the change is only approximate, a short or gradual
+    change is not followed, and ``notes`` says when the local tempo looks unsteady: analyse each
+    part with ``bpm_hint`` and a window then. The beats of a quiet or beatless intro are not
+    reported, and ``notes`` says when the first or last beat is far from where the audio
+    starts or stops; ``confidence`` scores the beats found, not the beats missing, so read those
+    notes and check the first and last beats by ear before trusting it. For a timeline item or
+    clip an MP3 with LAME encoder delay is placed later by the amount Resolve plays it later
+    than ffmpeg decodes it (about 47 ms at 48 kHz, 51 ms at 44.1 kHz; ``resolve_offset_s`` in
+    the result): a WAV or AAC copy has none. Bar starts are a heuristic and the weakest part (librosa has
+    no downbeat tracker; one real track came out one beat off): ``beats_per_bar`` assumes the
+    metre, and ``downbeat_at_s`` (a source second you know is a bar start, such as a drop) pins
+    which beat starts a bar; later bars follow the beats, so a missed beat or a tempo change
+    moves them. Needs ``pip install 'cutmaster-ai[beats]'`` and ffmpeg.
+
+    Args:
+        source: Absolute file path, media pool clip id or timeline item id.
+        timeline: Timeline name or id for a timeline item; empty = the current timeline.
+        window_start_s: Start of the part to analyse, seconds of the source file (on an item,
+            cut to what the item shows).
+        window_end_s: End of the part to analyse, seconds of the source file.
+        beats_per_bar: Beats in a bar (4 assumed).
+        bpm_hint: Force this tempo (also its octave); omit to detect.
+        min_bpm: Lowest tempo the detected one is folded up to.
+        max_bpm: Highest tempo the detected one is folded down to.
+        downbeat_at_s: A source second that starts a bar; the nearest beat becomes bar 1.
+        units: ``auto``, ``seconds``, ``frames`` or ``both``.
+    """
+    return _dumps(
+        detect_beats(
+            source,
+            timeline=timeline,
+            window_start_s=window_start_s,
+            window_end_s=window_end_s,
+            beats_per_bar=beats_per_bar,
+            bpm_hint=bpm_hint,
+            min_bpm=min_bpm,
+            max_bpm=max_bpm,
+            downbeat_at_s=downbeat_at_s,
+            units=units,
+        )
+    )
+
+
+# ---------------------------------------------------------------------------
+# Markers
+# ---------------------------------------------------------------------------
+
+
+def _pick(rows: list[tuple], every: int, from_s, to_s, fps: float) -> list[tuple]:
+    """Rows inside the range, then every Nth of those counted from the first."""
+    if from_s is not None or to_s is not None:
+        lo = -1 if from_s is None else round(from_s * fps)
+        hi = None if to_s is None else round(to_s * fps)
+        rows = [r for r in rows if r[1] >= lo and (hi is None or r[1] < hi)]
+    return rows[::every]
+
+
+def _source_window(loc: dict, from_s, to_s) -> dict:
+    """Limit the analysis of an item over the one-call limit to a range of timeline seconds."""
+    if (from_s is None and to_s is None) or loc["out_s"] - loc["in_s"] <= MAX_SPAN_S:
+        return loc  # the whole item is analysed, so beat numbers count from its first beat
+    fps = loc["frame_rate"]
+
+    def to_source(seconds: float) -> float:
+        frames = seconds * fps - loc["item_start_frame"]
+        return loc["in_s"] + frames / fps * loc["speed"]
+
+    lo = to_source(from_s) if from_s is not None else None
+    hi = to_source(to_s) if to_s is not None else None
+    if (hi is not None and hi <= loc["in_s"]) or (lo is not None and lo >= loc["out_s"]):
+        raise InvalidAddress("no beat falls inside the range asked for: it misses the item")
+    return _cut_window(loc, lo, hi)
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_mark_beats(
+    item: str,
+    which: str = "beats",
+    every: int = 1,
+    color: str = "Blue",
+    downbeat_color: str = "",
+    from_s: float | None = None,
+    to_s: float | None = None,
+    beats_per_bar: int = 4,
+    bpm_hint: float | None = None,
+    downbeat_at_s: float | None = None,
+    dry_run: bool = False,
+    timeline: str = "",
+) -> str:
+    """Put timeline markers on the beats or bar starts of a music item, and read them back.
+
+    Runs the analysis of ``cutmaster_detect_beats`` on the timeline item ``item`` (the part of the
+    music file it shows, with its offsets and speed) and adds one marker per chosen beat at the
+    timeline frame where it plays. ``which`` is ``beats`` or ``downbeats`` (bar starts, a
+    heuristic: see ``cutmaster_detect_beats``). ``every`` keeps every Nth of the chosen beats (or
+    bars) counted from the first one in the range. ``from_s`` and ``to_s`` limit the range, in
+    seconds from the timeline start (the convention of ``cutmaster_add_timeline_markers``). An item
+    longer than 15 minutes needs a range, and only that part is analysed (numbers then count from
+    its first beat). With
+    ``downbeat_color`` set, a chosen beat that is a bar start gets that colour. Markers are named
+    ``Beat n`` or ``Bar n`` (n counts from the first beat of the music that was analysed), carry
+    the tempo in the note and ``cm-beat`` as custom data, one frame long. One call writes at most
+    500 markers (a dry run too): raise ``every`` or narrow the range.
+
+    A frame that already holds a marker is left alone and listed in ``skipped_existing``
+    (Resolve's ``AddMarker`` returns False for it without saying why); beats that fall on one
+    frame at a low frame rate, or past the item's last frame, are counted in ``beats_dropped``.
+    The markers are read back and the call raises when any did not land, saying how to remove
+    the ones that did. ``dry_run`` lists the frames without writing. Method, licence and limits
+    as ``cutmaster_detect_beats`` (librosa, ISC). Remove the markers with
+    ``cutmaster_delete_timeline_markers_by_color`` or by ``cm-beat`` custom data.
+
+    Args:
+        item: Timeline item id of the music clip.
+        which: ``beats`` or ``downbeats``.
+        every: Keep every Nth chosen beat or bar (1 = all).
+        color: Marker colour (see the colours of ``cutmaster_add_timeline_marker``).
+        downbeat_color: Colour for bar starts among the beats; empty = same as ``color``.
+        from_s: Range start, seconds from the timeline start.
+        to_s: Range end (exclusive), seconds from the timeline start.
+        beats_per_bar: Beats in a bar (4 assumed).
+        bpm_hint: Force this tempo; omit to detect.
+        downbeat_at_s: A source second that starts a bar; pins the bar phase.
+        dry_run: List what would be written, write nothing.
+        timeline: Timeline name or id; empty = the current timeline.
+    """
+    if which not in _WHICH:
+        raise InvalidAddress(f"which must be one of {_WHICH}")
+    if isinstance(every, bool) or not isinstance(every, int) or every < 1:
+        raise InvalidAddress("every must be a whole number of 1 or more")
+    _check_color(color)
+    if downbeat_color:
+        _check_color(downbeat_color)
+    if from_s is not None and to_s is not None and to_s <= from_s:
+        raise InvalidAddress("to_s must be after from_s")
+    beats.require()
+
+    loc = _locate(item, timeline, None, None)
+    if loc["kind"] != "item":
+        raise InvalidAddress(
+            "mark_beats needs a timeline item id (the music clip on the timeline); use "
+            "cutmaster_detect_beats for a file or a media pool clip"
+        )
+    loc = _source_window(loc, from_s, to_s)
+    with resolve_gate.released():  # decode and analysis do no Resolve calls and can take a while
+        analysis = _analyse(
+            loc,
+            beats_per_bar=beats_per_bar,
+            bpm_hint=bpm_hint,
+            min_bpm=beats.DEFAULT_MIN_BPM,
+            max_bpm=beats.DEFAULT_MAX_BPM,
+            downbeat_at_s=downbeat_at_s,
+        )
+    if not analysis["beats_s"]:
+        raise InvalidAddress(f"no beats found in {loc['name']!r}: {'; '.join(analysis['notes'])}")
+
+    bar_frames = {f for _, f in place(analysis["bar_starts_s"], loc)[0]}
+    chosen = analysis["bar_starts_s"] if which == "downbeats" else analysis["beats_s"]
+    if which == "downbeats" and not chosen:
+        raise InvalidAddress("no bar starts could be placed (fewer than two bars of beats)")
+    mapped, collapsed, at_edge = place(chosen, loc)
+    number = {t: n for n, t in enumerate(chosen, 1)}
+    rows = [(t, f, f in bar_frames, number[t]) for t, f in mapped]
+    rows = _pick(rows, every, from_s, to_s, loc["frame_rate"])
+    if not rows:
+        raise InvalidAddress("no beat falls inside the range asked for")
+    if len(rows) > MAX_MARKERS:
+        raise InvalidAddress(
+            f"{len(rows)} markers is over the {MAX_MARKERS} one call writes: raise every "
+            "(every=2 halves it) or narrow the range with from_s and to_s"
+        )
+
+    label = "Bar" if which == "downbeats" else "Beat"
+    plan = [
+        {
+            "frame": frame,
+            "color": downbeat_color if (is_bar and downbeat_color) else color,
+            "name": f"{label} {n}" or DEFAULT_MARKER_NAME,
+        }
+        for _, frame, is_bar, n in rows
+    ]
+    notes = list(analysis["notes"])
+    if analysis["downbeat_source"] == "heuristic" and (which == "downbeats" or downbeat_color):
+        notes.append(_BAR_WARNING)
+    base = {
+        "item": {"id": loc["id"], "name": loc["name"]},
+        "library": beats.LIBRARY,
+        "tempo_bpm": analysis["tempo_bpm"],
+        "confidence": analysis["confidence"],
+        "downbeat_source": analysis["downbeat_source"],
+        "downbeat_confidence": analysis["downbeat_confidence"],
+        "resolve_offset_s": analysis["resolve_offset_s"],
+        "which": which,
+        "every": every,
+        "beats_analysed": len(chosen),
+        "beats_dropped": {"same_frame": collapsed, "at_item_edge": at_edge},
+        "notes": notes,
+    }
+    note = f"{analysis['tempo_bpm']} BPM"
+
+    _, project, _ = _boilerplate()
+    with _timeline_scope(project, timeline) as tl:
+        if tl.GetUniqueId() != loc["timeline_id"]:
+            raise InvalidAddress("the timeline changed while the beats were analysed; run it again")
+        current = addressing.resolve_item(tl, loc["id"])
+        tl_start = addressing.timeline_start_frame(tl)
+        moved = (
+            int(current.GetStart()) - tl_start != loc["item_start_frame"]
+            or int(current.GetEnd()) - tl_start != loc["item_end_frame"]
+            or int(current.GetSourceStartFrame() or 0) != loc["source_start_frame"]
+        )
+        if moved:
+            raise InvalidAddress(
+                f"item {loc['name']!r} was moved or trimmed while the beats were analysed; "
+                "run it again"
+            )
+        existing = _markers_of(tl)
+        todo = [p for p in plan if p["frame"] not in existing]
+        skipped = [p["frame"] for p in plan if p["frame"] in existing]
+        if dry_run:
+            return _dumps(
+                {
+                    **base,
+                    "dry_run": True,
+                    "requested": len(plan),
+                    "would_add": [[p["frame"], p["color"], p["name"]] for p in todo],
+                    "skipped_existing": skipped,
+                }
+            )
+        failed: list[int] = []
+
+        def write():
+            for p in todo:
+                if not tl.AddMarker(p["frame"], p["color"], p["name"], note, 1, MARKER_TAG):
+                    failed.append(p["frame"])
+
+        def read():
+            found = _markers_of(tl)
+            return {p["frame"]: found[p["frame"]].get("color") for p in todo if p["frame"] in found}
+
+        proof = readback.verify_by_readback(
+            write, read, {p["frame"]: p["color"] for p in todo}, retries=2, interval=0.2
+        )
+    landed = proof["readback"] or {}
+    missing = [p["frame"] for p in todo if landed.get(p["frame"]) != p["color"]]
+    if missing:
+        raise WriteNotApplied(
+            f"{len(missing)} of {len(todo)} marker(s) did not read back: frames {missing} "
+            f"(AddMarker refused {failed}); {len(todo) - len(missing)} landed. To remove the ones "
+            f"that did, delete the timeline markers whose custom data is {MARKER_TAG!r} "
+            "(cutmaster_delete_timeline_marker_by_custom_data) or by their colour"
+        )
+    frames = [p["frame"] for p in todo]
+    return _dumps(
+        {
+            **base,
+            "requested": len(plan),
+            "added": len(todo),
+            "skipped_existing": skipped,
+            "verified": proof["verified"] is True or not todo,
+            "first_frames": frames[:5],
+            "last_frame": frames[-1] if frames else None,
+        }
+    )
