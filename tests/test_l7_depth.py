@@ -73,13 +73,21 @@ def fake_depth(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_only_the_apache_checkpoint_is_offered():
+def test_every_size_is_offered_and_its_licence_is_named():
     assert depth.model_id("small") == "depth-anything/Depth-Anything-V2-Small-hf"
     assert depth.model_id("") == "depth-anything/Depth-Anything-V2-Small-hf"
-    assert depth.LICENCES[depth.model_id("small")] == "Apache-2.0"
-    for refused in ("base", "large", "depth-anything/Depth-Anything-V2-Large-hf", "video-small"):
-        with pytest.raises(InvalidAddress, match="CC-BY-NC"):
-            depth.model_id(refused)
+    assert depth.licence_of(depth.model_id("small")) == "Apache-2.0"
+    assert depth.licence_note(depth.model_id("small")) is None
+    for size in ("base", "large"):
+        name = depth.model_id(size)
+        assert depth.licence_of(name) == "CC-BY-NC-4.0"
+        assert "non-commercial" in depth.licence_note(name)
+    custom = "someone/depth-model"
+    assert depth.model_id(custom) == custom
+    assert "model card" in depth.licence_of(custom)
+    assert "check its licence" in depth.licence_note(custom)
+    with pytest.raises(InvalidAddress, match="Hugging Face id"):
+        depth.model_id("video-small")
 
 
 def test_without_the_extra_the_error_names_it(seg_shot, monkeypatch):
@@ -305,7 +313,7 @@ def test_a_flat_picture_is_warned_about(seg_shot, fake_depth, monkeypatch):
     "kwargs, error, message",
     [
         ({"output": "mp4"}, InvalidAddress, "output"),
-        ({"model": "large"}, InvalidAddress, "CC-BY-NC"),
+        ({"model": "huge"}, InvalidAddress, "Hugging Face id"),
         ({"first_frame": 5, "last_frame": 3}, InvalidAddress, "outside"),
         ({"last_frame": 10}, InvalidAddress, "outside"),
         ({"first_frame": 1.5}, InvalidAddress, "whole number"),

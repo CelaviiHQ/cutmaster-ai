@@ -64,7 +64,7 @@ Skills and agents under `skills/` and `agents/` that adapt upstream wording cred
 ## Depth Anything V2 Small
 
 - `src/cutmaster_ai/utils/depth.py` and `cutmaster_estimate_depth` (L7-O-008) run one external monocular depth model through Hugging Face `transformers` (`AutoImageProcessor`, `AutoModelForDepthEstimation`). The code is written for this package; only the model is third party.
-- Model: Depth Anything V2 Small, `depth-anything/Depth-Anything-V2-Small-hf` (Lihe Yang et al., HKU and TikTok). Licence: Apache-2.0 for the Small checkpoint (model card licence field read from the Hub API 2026-12-16). The Base and Large checkpoints of the same family are CC-BY-NC-4.0 (non commercial), so the tool does not offer them. Weights are downloaded by the user's own run into the Hugging Face cache; none are in this repository or the wheel.
+- Model: Depth Anything V2 Small, `depth-anything/Depth-Anything-V2-Small-hf` (Lihe Yang et al., HKU and TikTok). Licence: Apache-2.0 for the Small checkpoint (model card licence field read from the Hub API 2026-12-16). The Base and Large checkpoints of the same family are CC-BY-NC-4.0 (non commercial); the tool offers them as `model="base"` and `"large"` and its result names the licence of the model that ran, so the choice stays with the user. Any other Hugging Face id is accepted as given. Weights are downloaded by the user's own run into the Hugging Face cache; none are in this repository or the wheel.
 - Not wired: Video Depth Anything (Video-Depth-Anything-Small is Apache-2.0, Large is non commercial). It is not on PyPI, so it would need a git clone of its source; see the L7-O-008 status.
 - Runtime: Hugging Face `transformers` (Apache-2.0) and PyTorch (BSD-3-Clause), installed only by the optional `[depth]` extra.
 

@@ -491,7 +491,8 @@ def _depth_job(spec: dict) -> dict:
         },
         "preview": sheet,
         "model": est.model,
-        "licence": depth.LICENCES.get(est.model),
+        "licence": depth.licence_of(est.model),
+        "licence_note": depth.licence_note(est.model),
         "device": est.device,
         "frames": spec["count"],
         "decoded_size": list(est.size),
@@ -564,7 +565,8 @@ def estimate_depth(
         "source": {"kind": src["kind"], "id": src["id"], "name": src["name"], "path": src["path"]},
         "range": {"first_frame": first, "last_frame": last, "frames": count, "fps": src["fps"]},
         "model": model_name,
-        "licence": depth.LICENCES[model_name],
+        "licence": depth.licence_of(model_name),
+        "licence_note": depth.licence_note(model_name),
         "output": output,
         "near": "black" if invert else "white",
         "output_dir": out_dir,
@@ -595,8 +597,9 @@ def cutmaster_estimate_depth(
     Resolve Studio's own Depth Map effect and Magic Mask are the zero-dependency route: they need
     no install and no export, so use them first. Use this when you need the depth as a clip on disk
     (for a Fusion or Color-page matte, a defocus, fog or a relight) or when the built-in effect does
-    not hold the shot. The model is Depth Anything V2 Small (Apache-2.0) run through ``transformers``;
-    Base and Large of that family are non-commercial and are not offered. It gives relative depth
+    not hold the shot. The default model is Depth Anything V2 Small (Apache-2.0) run through
+    ``transformers``; Base and Large are sharper but CC-BY-NC-4.0 (non commercial), and the result
+    names the licence of the model that ran (``licence``, ``licence_note``). It gives relative depth
     only, with no metric scale: near is white (``invert`` makes near black), and one range for the
     whole clip (the 1st to 99th percentile over every frame) keeps the brightness from pumping
     between frames. The clip has the source range's frame count, fps and start timecode and the
@@ -615,7 +618,9 @@ def cutmaster_estimate_depth(
             (offsets from the clip's first frame).
         first_frame: First frame of the range.
         last_frame: Last frame of the range, inclusive; -1 = to the end of the item or clip.
-        model: ``small`` (Depth Anything V2 Small, Apache-2.0), the only one offered.
+        model: ``small`` (Depth Anything V2 Small, Apache-2.0, the default), ``base`` or ``large``
+            (CC-BY-NC-4.0, non commercial; slower, more detail), or any Hugging Face id of a
+            depth-estimation model (its licence is yours to check).
         output: ``gray`` (a grayscale clip, the default for a picture of depth) or ``prores4444``
             (depth in the alpha channel).
         invert: False = near is white; True = near is black.

@@ -7,8 +7,9 @@ returns the raw relative depth. ``utils.matte.write_matte`` turns that into a cl
 Model decision (L7-O-008, recorded in docs/THIRD_PARTY.md):
 
 * ``depth-anything/Depth-Anything-V2-Small-hf`` through ``transformers`` (``AutoModelForDepthEstimation``),
-  Apache-2.0 for the Small checkpoint. Base and Large of the same family are CC-BY-NC-4.0 (non
-  commercial), so they are not offered. Weights come from the Hugging Face cache on first use and
+  Apache-2.0 for the Small checkpoint, the default. Base and Large of the same family are offered
+  too; they are CC-BY-NC-4.0 (non commercial), and the result names the licence of the model that
+  ran so the user can decide. Any other Hugging Face id is accepted as given. Weights come from the Hugging Face cache on first use and
   are never part of this package.
 * The model outputs *relative* inverse depth per frame: larger = nearer, with no metric scale and a
   scale and shift of its own on every frame. One frame is therefore not comparable to the next until
@@ -45,14 +46,24 @@ __all__ = [
     "estimate_video",
     "frame_change",
     "iter_depth_frames",
+    "licence_note",
+    "licence_of",
     "model_id",
     "normalise",
     "preview_sheet",
 ]
 
-#: Model name -> Hugging Face id. Only the Apache-2.0 checkpoint: Base and Large are CC-BY-NC-4.0.
-SIZES = {"small": "depth-anything/Depth-Anything-V2-Small-hf"}
-LICENCES = {"depth-anything/Depth-Anything-V2-Small-hf": "Apache-2.0"}
+#: Model name -> Hugging Face id. Small is Apache-2.0; Base and Large are CC-BY-NC-4.0 (non commercial).
+SIZES = {
+    "small": "depth-anything/Depth-Anything-V2-Small-hf",
+    "base": "depth-anything/Depth-Anything-V2-Base-hf",
+    "large": "depth-anything/Depth-Anything-V2-Large-hf",
+}
+LICENCES = {
+    "depth-anything/Depth-Anything-V2-Small-hf": "Apache-2.0",
+    "depth-anything/Depth-Anything-V2-Base-hf": "CC-BY-NC-4.0",
+    "depth-anything/Depth-Anything-V2-Large-hf": "CC-BY-NC-4.0",
+}
 DEFAULT_MODEL = "small"
 
 #: Longest side the frames are decoded at. The model itself sees about 518 px on the short side,
@@ -100,14 +111,32 @@ class Depth:
 
 
 def model_id(model: str = DEFAULT_MODEL) -> str:
-    """The Hugging Face id for ``small``. Anything else is refused: only Small is Apache-2.0."""
+    """The Hugging Face id for ``small``, ``base`` or ``large``, or a Hugging Face id as given."""
     key = (model or DEFAULT_MODEL).strip()
     if key in SIZES:
         return SIZES[key]
+    if "/" in key:
+        return key
     raise InvalidAddress(
-        f"model must be one of {sorted(SIZES)}, got {model!r} (Depth Anything V2 Base and Large "
-        "are CC-BY-NC-4.0, non commercial, so they are not offered)"
+        f"model must be one of {sorted(SIZES)} or a Hugging Face id (org/name), got {model!r}"
     )
+
+
+def licence_of(model_name: str) -> str:
+    """The licence of a model this module knows, else a pointer to its model card."""
+    return LICENCES.get(model_name, "unknown: read the model card on huggingface.co")
+
+
+def licence_note(model_name: str) -> str | None:
+    """A one-line warning when the model is not cleared for commercial use, else None."""
+    lic = LICENCES.get(model_name)
+    if lic is None:
+        return (
+            f"{model_name} is not a model CutMaster knows; check its licence before commercial use."
+        )
+    if "NC" in lic:
+        return f"{model_name} is {lic}: non-commercial use only. Use model='small' for commercial work."
+    return None
 
 
 def depth_status() -> dict:
