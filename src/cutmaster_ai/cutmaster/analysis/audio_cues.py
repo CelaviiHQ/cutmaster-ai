@@ -18,9 +18,11 @@ Derivations:
 
 - **Pauses** — pure arithmetic on STT timestamps. No ffmpeg.
 - **RMS envelope** — one ffmpeg ``astats`` pass per WAV at 100ms window.
-- **Silence regions** — calibrated from that envelope (L8-E-010, ``media/silence_gate``):
+- **Silence regions** — a voice-activity model when the optional ``[vad]`` extra is installed
+  (L8-E-010, ``utils/vad``): silence is what is not speech, whatever the level of the room.
+  Otherwise calibrated from that envelope (``media/silence_gate``):
   the gate is measured from the material's own dynamics and spans are the stretches of the
-  envelope under it. When the separation between room tone and speech is not credible the
+  envelope under it. ``AudioCueResult.method`` says which one ran. When the separation between room tone and speech is not credible the
   gate is unusable, ``is_silence_tail`` is left unset on every word and an ``unverified``
   item says why; the fixed -40 dB is never used as a guess. The legacy fixed-gate path
   (``gate="fixed"``, ffmpeg ``silencedetect``) stays for callers that ask for it.
@@ -46,6 +48,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ...utils import vad
 from ..core import cache_sig
 from ..data.tightness import tightness_settings
 from ..media import tools
@@ -71,6 +74,16 @@ RMS_WINDOW_MS = 100
 # Significance thresholds — what earns a row in the Director prompt
 # block. Kept conservative so a long transcript still yields a bounded
 # block (~30-80 rows for a typical 10-min source).
+#: Under the voice-activity model a silence may start this long before an STT word end and still
+#: be that word's tail. STT word ends run late (measured on a real 90 s recording: the model's
+#: speech ends a median 184 ms, up to 712 ms, before Deepgram's word end, which absorbs the pause),
+#: so the RMS rule's +-0.1 s found 4 of 16 real pauses and 0.4 s found 13, with no short-gap word
+#: flagged (``scripts/vad_compare.py``).
+VAD_TAIL_LEAD_S = 0.4
+#: Speech the model heard, as a share of the time the transcript's words span, under which the
+#: silences are suspect. STT word times include the pause after each word, so a healthy file reads
+#: below 1.0 (0.88-0.95 on the real recordings measured, noisy mixes included); a recording scaled down 40 dB read 0.04.
+VAD_MIN_SPEECH_RATIO = 0.5
 SIGNIFICANT_PAUSE_MS = 600
 SIGNIFICANT_RMS_DELTA_DB = 4.0
 # Hard cap on how many rows the Director prompt block can carry.
@@ -84,18 +97,42 @@ MAX_CUE_ROWS = 120
 
 
 #: Bumped when the cached payload gains fields; an entry without it is a miss.
-CACHE_SCHEMA = 2
+CACHE_SCHEMA = 3
+
+
+def resolve_gate_mode(gate: str = "auto") -> str:
+    """``"vad"``, ``"rms"`` or ``"fixed"``: what a ``gate`` request runs here and now.
+
+    ``"auto"`` is the voice-activity model when the ``[vad]`` extra is installed, else the
+    calibrated RMS gate. ``"vad"`` is the same but raises ``VadUnavailable`` when the extra is
+    missing; ``"rms"`` and ``"fixed"`` never use the model.
+    """
+    if gate not in ("auto", "vad", "rms", "fixed"):
+        raise ValueError(f"gate must be auto, vad, rms or fixed, got {gate!r}")
+    if gate in ("rms", "fixed"):
+        return gate
+    if vad.vad_status()["available"]:
+        return "vad"
+    if gate == "vad":
+        raise vad.VadUnavailable(f"pysilero-vad is not installed: {vad.VadUnavailable.remediation}")
+    return "rms"
 
 
 def gate_signature(tightness: str | None, gate_mode: str = "auto") -> str:
-    """Everything about the silence gate that changes the cached cues (L8-E-010, E-024)."""
+    """Everything about the silence gate that changes the cached cues (L8-E-010, E-024).
+
+    ``gate_mode`` is resolved first, so a cache written without the VAD extra is not served
+    once it is installed (and the other way round).
+    """
     from ..media import silence_gate as g
 
+    mode = resolve_gate_mode(gate_mode)
     t = tightness_settings(tightness)
     return (
-        f"{gate_mode}|{tightness or 'tight'}|{g.GATE_MIN_DB}|{g.GATE_MAX_DB}|{g.GATE_FRACTION}|"
+        f"{mode}|{tightness or 'tight'}|{g.GATE_MIN_DB}|{g.GATE_MAX_DB}|{g.GATE_FRACTION}|"
         f"{g.MIN_SEPARATION_DB}|{g.HYSTERESIS_DB}|{t.min_strip_s}|"
         f"{t.guard_pre_frames}|{t.guard_post_frames}"
+        + (f"|{vad.params_signature()}" if mode == "vad" else "")
     )
 
 
@@ -367,14 +404,16 @@ def _silence_tails(
     *,
     grace_s: float = 0.1,
     min_tail_s: float = 0.4,
+    lead_s: float | None = None,
 ) -> list[bool]:
     """Flag words whose end is directly followed by a silence of ≥ ``min_tail_s``.
 
     A silence region qualifies when its ``start_s`` lies in
-    ``[word_end - grace_s, word_end + grace_s]`` AND its duration is at
-    least ``min_tail_s``. Silences input must be sorted by start (true
-    for the raw ffmpeg output).
+    ``[word_end - lead_s, word_end + grace_s]`` AND its duration is at
+    least ``min_tail_s`` (``lead_s`` defaults to ``grace_s``). Silences input must be sorted by
+    start (true for the raw ffmpeg output).
     """
+    lead = grace_s if lead_s is None else lead_s
     out: list[bool] = []
     # Two-pointer walk to stay O(n+m).
     j = 0
@@ -386,13 +425,13 @@ def _silence_tails(
             continue
         tail = False
         # Advance j past silences ending before the word.
-        while j < len(silences) and silences[j][1] < end - grace_s:
+        while j < len(silences) and silences[j][1] < end - lead:
             j += 1
         # Scan silences whose start is within the grace window.
         k = j
         while k < len(silences) and silences[k][0] <= end + grace_s:
             s_start, s_end = silences[k]
-            if s_start >= end - grace_s and (s_end - s_start) >= min_tail_s:
+            if s_start >= end - lead and (s_end - s_start) >= min_tail_s:
                 tail = True
                 break
             k += 1
@@ -436,6 +475,7 @@ def derive_cues(
     envelope: list[tuple[float, float]],
     *,
     silence_known: bool = True,
+    tail_lead_s: float | None = None,
 ) -> list[dict]:
     """Pure: (words, silences, rms_envelope) → list of per-word cue dicts.
 
@@ -445,7 +485,7 @@ def derive_cues(
     tell" must not read as "no silence".
     """
     pauses = _word_pauses(words)
-    tails = _silence_tails(words, silences)
+    tails = _silence_tails(words, silences, lead_s=tail_lead_s)
     rms_means = _word_rms_means(words, envelope)
 
     cues: list[dict] = []
@@ -487,6 +527,33 @@ class AudioCueResult:
     silences: list[tuple[float, float]] = field(default_factory=list)
     envelope: list[tuple[float, float]] = field(default_factory=list)
     unverified: list[dict] = field(default_factory=list)
+    #: What found the silences: ``"vad"`` (voice-activity model), ``"rms_gate"`` (calibrated RMS
+    #: gate) or ``"fixed"`` (legacy -40 dB ``silencedetect``). Under ``"vad"`` ``gate`` is still
+    #: the RMS calibration of the envelope (other analyses read it) and may be unusable while the
+    #: silences are fine; ``is_silence_tail`` is set whenever the method produced spans.
+    method: str = "rms_gate"
+    #: Speech spans the model found (``method == "vad"`` only).
+    speech: list[tuple[float, float]] = field(default_factory=list)
+
+
+def _speech_vs_words(speech: list[tuple[float, float]], words: list[dict]) -> float | None:
+    """Seconds of ``speech`` as a share of the seconds the ``words`` span; ``None`` with no words."""
+    spans: list[list[float]] = []
+    for w in sorted(words, key=lambda w: float(w.get("start_time") or 0.0)):
+        try:
+            a, b = float(w["start_time"]), float(w["end_time"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if b <= a:
+            continue
+        if spans and a <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], b)
+        else:
+            spans.append([a, b])
+    word_s = sum(b - a for a, b in spans)
+    if word_s <= 0:
+        return None
+    return sum(b - a for a, b in speech) / word_s
 
 
 def _result_extra(r: AudioCueResult) -> dict:
@@ -495,6 +562,8 @@ def _result_extra(r: AudioCueResult) -> dict:
         "silences": [[round(a, 3), round(b, 3)] for a, b in r.silences],
         "envelope": [[round(t, 2), round(db, 1)] for t, db in r.envelope],
         "unverified": r.unverified,
+        "method": r.method,
+        "speech": [[round(a, 3), round(b, 3)] for a, b in r.speech],
     }
 
 
@@ -506,15 +575,19 @@ def analyze_audio_cues(
     gate: str = "auto",
     use_cache: bool = True,
 ) -> AudioCueResult:
-    """Main entry: RMS envelope, calibrated silence gate, spans under it, per-word cues.
+    """Main entry: RMS envelope, silence spans, per-word cues.
 
-    ``gate="auto"`` (default) calibrates the gate from the envelope (L8-E-010). When the
-    material has no credible silence level, or the envelope could not be read,
-    ``is_silence_tail`` is left unset and ``unverified`` says why. ``gate="fixed"`` is the
-    legacy path: ffmpeg ``silencedetect`` at -40 dB. ``tightness`` sets the shortest span
+    ``gate="auto"`` (default) finds silence with the voice-activity model when the ``[vad]``
+    extra is installed and otherwise with the calibrated RMS gate (L8-E-010); ``result.method``
+    says which. ``"vad"`` insists on the model (``VadUnavailable`` when it is missing),
+    ``"rms"`` insists on the calibrated gate. On the RMS path, when the material has no credible
+    silence level or the envelope could not be read, ``is_silence_tail`` is left unset and
+    ``unverified`` says why. ``gate="fixed"`` is the legacy path: ffmpeg ``silencedetect`` at
+    -40 dB. ``tightness`` sets the shortest span
     and the guard bands (default ``tight``, the numbers the pipeline always used).
     """
-    sig = gate_signature(tightness, gate)
+    mode = resolve_gate_mode(gate)
+    sig = gate_signature(tightness, mode)
     if use_cache:
         payload = _load_payload(wav_path, sig)
         if (
@@ -530,6 +603,8 @@ def analyze_audio_cues(
                 silences=[(a, b) for a, b in payload.get("silences") or []],
                 envelope=[(t, db) for t, db in payload.get("envelope") or []],
                 unverified=list(payload.get("unverified") or []),
+                method=payload.get("method") or ("fixed" if gate == "fixed" else "rms_gate"),
+                speech=[(a, b) for a, b in payload.get("speech") or []],
             )
 
     try:
@@ -541,7 +616,14 @@ def analyze_audio_cues(
     t = tightness_settings(tightness)
     unverified: list[dict] = []
     gate_result: GateResult | None = None
-    if gate == "fixed":
+    speech: list[tuple[float, float]] = []
+    method = "fixed" if mode == "fixed" else "rms_gate"
+    silences: list[tuple[float, float]] = []
+    silence_known = False
+    fell_back = (
+        False  # an auto-mode model failure: the RMS answer must not be cached as the VAD one
+    )
+    if mode == "fixed":
         try:
             silences = probe_silences(wav_path)
         except Exception as exc:
@@ -549,34 +631,76 @@ def analyze_audio_cues(
             silences = []
         silence_known = True
     else:
+        # The RMS calibration runs under the model too: the envelope analyses (cut snapping,
+        # swallowed retakes, prosody) read its gate.
         gate_result = calibrate_gate([db for _, db in envelope], tightness or "tight")
-        if gate_result.usable:
-            silences = spans_below_gate(envelope, gate_result.gate_db, min_duration_s=t.min_strip_s)
-            silence_known = True
-            if gate_result.marginal:
+        if mode == "vad":
+            try:
+                found = vad.detect_speech(wav_path)
+                speech = found.spans
+                silences = vad.silences_between(
+                    speech, found.duration_s, min_duration_s=t.min_strip_s
+                )
+                silence_known = True
+                method = "vad"
+                heard = _speech_vs_words(speech, words)
+                if heard is not None and heard < VAD_MIN_SPEECH_RATIO:
+                    unverified.append(
+                        {
+                            "what": "silence_method",
+                            "why": (
+                                f"the voice-activity model heard speech for {heard:.0%} of the "
+                                "time the transcript has words; very quiet or distant speech is "
+                                "scored as not-speech, so the silences found here may include "
+                                "speech: listen before cutting on them"
+                            ),
+                        }
+                    )
+            except (vad.VadUnavailable, OSError) as exc:
+                if gate == "vad":
+                    raise
+                fell_back = True
+                log.warning("VAD failed on %s (%s); using the RMS gate", wav_path.name, exc)
+                unverified.append(
+                    {
+                        "what": "silence_method",
+                        "why": f"the voice-activity model failed ({exc}); the RMS gate was used",
+                    }
+                )
+        if method == "rms_gate":
+            if gate_result.usable:
+                silences = spans_below_gate(
+                    envelope, gate_result.gate_db, min_duration_s=t.min_strip_s
+                )
+                silence_known = True
+                if gate_result.marginal:
+                    unverified.append(
+                        {
+                            "what": "silence_gate",
+                            "why": (
+                                f"gate {gate_result.gate_db:g} dB is marginal: room tone "
+                                f"{gate_result.trough_db:g} dB and speech {gate_result.peak_db:g} dB "
+                                "are barely apart; silences found here are low confidence"
+                            ),
+                        }
+                    )
+            else:
                 unverified.append(
                     {
                         "what": "silence_gate",
-                        "why": (
-                            f"gate {gate_result.gate_db:g} dB is marginal: room tone "
-                            f"{gate_result.trough_db:g} dB and speech {gate_result.peak_db:g} dB "
-                            "are barely apart; silences found here are low confidence"
-                        ),
+                        "why": f"{gate_result.reason}; silence tails were not computed for {wav_path.name}",
                     }
                 )
-        else:
-            silences = []
-            silence_known = False
-            unverified.append(
-                {
-                    "what": "silence_gate",
-                    "why": f"{gate_result.reason}; silence tails were not computed for {wav_path.name}",
-                }
-            )
 
-    cues = derive_cues(words, silences, envelope, silence_known=silence_known)
-    result = AudioCueResult(cues, gate_result, silences, envelope, unverified)
-    if use_cache and len(cues) == len(words):
+    cues = derive_cues(
+        words,
+        silences,
+        envelope,
+        silence_known=silence_known,
+        tail_lead_s=VAD_TAIL_LEAD_S if method == "vad" else None,
+    )
+    result = AudioCueResult(cues, gate_result, silences, envelope, unverified, method, speech)
+    if use_cache and len(cues) == len(words) and not fell_back:
         _save_cached(wav_path, cues, _result_extra(result), sig)
     return result
 

@@ -9,6 +9,20 @@ tone and speech is not credible.
 
 ``trough`` and ``peak`` are the 3rd and 97th percentile of the window levels rather than the
 literal minimum and maximum: one zeroed window or one clipped click must not move the gate.
+Padding is left out of both percentiles: runs of digital silence (``<= DIGITAL_SILENCE_DB``) that
+touch the start or the end of the envelope, or last ``PAD_RUN_S`` or longer. The panel's
+extracted WAV is padded with exact zeros wherever the timeline has a gap, and room tone is never
+exactly zero: measured on a real 90 s recording, an 8 s tail pad (9% of the windows) moved the
+trough from -82 to -100 dB and the gate from -52.8 to -59.9 dB; with it left out the gate stays
+-52.8. Shorter zero runs inside the material stay: a mic hard-gated to exact zeros between
+phrases has those zeros as its room tone, and dropping them would raise the gate into quiet
+speech (a simulated 30-phrase gated mic went from -50.2 to -26.6 dB and called 47 s of quiet
+speech silent). :func:`spans_below_gate` counts the padding as silence either way.
+
+By design, a mic that is hard-gated to exact zeros for a second or more between phrases has those
+long runs read as padding, which raises the gate: on the 90 s recording above with its pauses of
+1 s or more zeroed, the gate went from -59.9 to -52.3 dB (+7.6 dB) and the share of speech time
+called silent from 5.7% to 13.9%. Zero runs under a second keep the gate where it was.
 The gate is an RMS level, so spans must be derived from the same RMS envelope
 (:func:`spans_below_gate`); ffmpeg's ``silencedetect`` tests instantaneous amplitude, a
 different quantity, and measured on real speech it finds one span where the RMS test finds
@@ -39,6 +53,8 @@ TROUGH_PERCENTILE = 0.03
 PEAK_PERCENTILE = 0.97
 #: A level at or below this is digital silence (ffmpeg ``-inf``, mapped to -100 upstream).
 DIGITAL_SILENCE_DB = -90.0
+#: A run of digital silence this long (or touching either end) is padding, not room tone.
+PAD_RUN_S = 1.0
 #: Hysteresis: a span ends only when the level rises this far above the gate.
 HYSTERESIS_DB = 3.0
 
@@ -82,6 +98,25 @@ def _percentile(sorted_vals: list[float], q: float) -> float:
     return sorted_vals[idx]
 
 
+def _without_padding(levels: list[float], window_s: float = 0.1) -> list[float]:
+    """``levels`` minus the digital-silence runs that touch either end or last ``PAD_RUN_S``."""
+    min_run = max(1, round(PAD_RUN_S / window_s))
+    out: list[float] = []
+    i, n = 0, len(levels)
+    while i < n:
+        if levels[i] > DIGITAL_SILENCE_DB:
+            out.append(levels[i])
+            i += 1
+            continue
+        j = i
+        while j < n and levels[j] <= DIGITAL_SILENCE_DB:
+            j += 1
+        if not (i == 0 or j == n or j - i >= min_run):
+            out.extend(levels[i:j])
+        i = j
+    return out
+
+
 def calibrate_gate(envelope_db: Sequence, tightness: str = "balanced") -> GateResult:
     """Calibrate the silence gate from an RMS envelope (dB per 100 ms window)."""
     t = tightness_settings(tightness)
@@ -98,7 +133,8 @@ def calibrate_gate(envelope_db: Sequence, tightness: str = "balanced") -> GateRe
     if len(levels) < MIN_WINDOWS:
         return unusable(f"only {len(levels)} envelope windows; need {MIN_WINDOWS} to calibrate")
 
-    s = sorted(levels)
+    kept = _without_padding(levels)
+    s = sorted(kept if len(kept) >= MIN_WINDOWS else levels)
     trough = _percentile(s, TROUGH_PERCENTILE)
     peak = _percentile(s, PEAK_PERCENTILE)
     separation = peak - trough

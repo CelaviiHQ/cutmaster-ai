@@ -244,6 +244,7 @@ def snap_plan_boundaries(
     gate: Any = None,
     tightness: str | None = "tight",
     prosody: Any = None,
+    silence_method: str | None = None,
 ) -> dict:
     """Snap every boundary of a plan. Returns ``{"offsets", "cut_records", "unverified"}``.
 
@@ -253,9 +254,13 @@ def snap_plan_boundaries(
     ``resolve_segments`` time. A boundary that moved gets a ``kind="director"``,
     ``action="trim"`` record carrying the reasons. With no usable gate or no envelope, the
     result says so under ``unverified`` and boundaries are scored on word gaps alone.
+    ``silence_method="vad"`` says ``silences`` came from the voice-activity model, which needs no
+    usable RMS gate: the spans are used whatever the gate says (none found means the model heard
+    no pause, which is not a missing gate); ``gate`` then only supplies the guard bands.
     """
     out: dict = {"offsets": [], "cut_records": [], "unverified": []}
-    if gate is None or not getattr(gate, "usable", False) or not envelope:
+    by_model = silence_method == "vad"
+    if not by_model and (gate is None or not getattr(gate, "usable", False) or not envelope):
         why = getattr(gate, "reason", "") or "no audio envelope"
         out["unverified"].append(
             unverified(
@@ -269,7 +274,9 @@ def snap_plan_boundaries(
             "guard_pre_frames": getattr(gate, "guard_pre_frames", None),
             "guard_post_frames": getattr(gate, "guard_post_frames", None),
         }
-    spans = silences if (gate is not None and getattr(gate, "usable", False)) else None
+    spans = (
+        silences if (by_model or (gate is not None and getattr(gate, "usable", False))) else None
+    )
     for i, seg in enumerate(segments):
         row: dict = {"index": i}
         for side, key in (("start", "start_s"), ("end", "end_s")):
@@ -305,7 +312,7 @@ def snap_plan_boundaries(
                             "new_s": round(r.new_s, 4),
                             "offset_frames": r.offset_frames,
                             "score": round(r.score, 2),
-                            "marginal": bool(getattr(gate, "marginal", False)),
+                            "marginal": bool(getattr(gate, "marginal", False)) and not by_model,
                             "reasons": r.reasons,
                         },
                     )

@@ -300,6 +300,7 @@ def snap_run_plan(
         gate=gate,
         tightness=run.get("tightness") or "tight",
         prosody=prosody,
+        silence_method=run.get("silence_method"),
     )
     set_stage_records(run, "cut_snap", records_from_dicts(result["cut_records"]))
     add_unverified(run, [Unverified(**u, stage="cut_snap") for u in result["unverified"]])

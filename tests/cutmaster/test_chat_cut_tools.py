@@ -569,6 +569,20 @@ def test_take_fluency_evidence_comes_with_the_overview_and_the_run(world):
     assert run["unverified"] == run["chat"]["digest"]["unverified"]
 
 
+def test_the_overview_and_the_run_say_which_method_found_the_silences(world, monkeypatch):
+    """L8-E-010: the tighten skill tells the user which method ran, so the chat run must carry it."""
+    monkeypatch.setattr(
+        tools,
+        "analyze_audio_cues",
+        lambda wav, words, tightness=None: SimpleNamespace(
+            cues=[{"is_silence_tail": False}] * len(words), unverified=[], method="vad"
+        ),
+    )
+    out = tools.prepare_cut(preset="interview")
+    assert out["overview"]["silence_method"] == "vad"
+    assert state.load(out["run_id"])["silence_method"] == "vad"
+
+
 def test_prepare_wrapper_forwards_audio_tracks(monkeypatch):
     """Live 2026-12-15 (L8-E-038): the MCP wrapper dropped ``audio_tracks``, so a two-track
     prepare transcribed A1 only and said ``tracks: [1]``."""

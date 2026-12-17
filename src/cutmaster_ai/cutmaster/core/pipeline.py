@@ -984,6 +984,7 @@ async def _audio_cues_stage(
     # unusable gate leaves ``is_silence_tail`` off every cue and says why under ``unverified``.
     run["audio_gate"] = cue_result.gate.to_dict() if cue_result.gate else None
     run["silences"] = [[round(a, 3), round(b, 3)] for a, b in cue_result.silences]
+    run["silence_method"] = cue_result.method  # "vad", "rms_gate" or "fixed" (L8-E-010)
     run["envelope"] = [[round(t, 2), round(db, 1)] for t, db in cue_result.envelope]
     cuts.add_unverified(run, [cuts.Unverified(**u) for u in cue_result.unverified])
 

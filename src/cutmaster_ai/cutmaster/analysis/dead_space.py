@@ -31,6 +31,7 @@ def plan_dead_space_markers(
     *,
     fps: float = 24.0,
     source_name: str = "timeline audio",
+    silence_method: str | None = None,
 ) -> dict:
     """Marker specs for strippable silences.
 
@@ -43,8 +44,25 @@ def plan_dead_space_markers(
     Returns ``{"markers": [...], "skipped": [...], "cut_records": [...]}``; the records are
     ``kind="silence"``, ``action="flag"`` (nothing is cut), with ``evidence["marginal"]``
     set when the gate is marginal.
+
+    ``silence_method="vad"`` (``AudioCueResult.method``) says the spans are the stretches the
+    voice-activity model called not-speech: the RMS gate's usability and separation no longer
+    matter, so an unusable or marginal ``gate`` does not stop or downgrade the markers; only its
+    guard bands are read, and the tightness row's when ``gate`` is ``None``.
     """
     out: dict = {"markers": [], "skipped": [], "cut_records": []}
+    if silence_method == "vad":
+        t0 = tightness_settings(tightness)
+        gate = GateResult(
+            None,
+            None,
+            None,
+            True,
+            "",
+            False,
+            gate.guard_pre_frames if gate is not None else t0.guard_pre_frames,
+            gate.guard_post_frames if gate is not None else t0.guard_post_frames,
+        )
     if gate is None or not gate.usable:
         why = gate.reason if gate is not None else "no silence gate was calibrated"
         out["skipped"].append(skipped(source_name, f"not marked clean: {why}"))
@@ -101,7 +119,9 @@ def _emit(out, gate, fps, color, prev, nxt, s_start, s_end, start, end) -> None:
         else f"between '{prev[2]}' and '{nxt[2]}'"
     )
     reasons = [
-        f"{s_end - s_start:.2f} s under the {gate.gate_db:g} dB gate",
+        f"{s_end - s_start:.2f} s under the {gate.gate_db:g} dB gate"
+        if gate.gate_db is not None
+        else f"{s_end - s_start:.2f} s with no speech (voice-activity model)",
         f"{end - start:.2f} s left after the {gate.guard_post_frames}/"
         f"{gate.guard_pre_frames}-frame guards",
     ]

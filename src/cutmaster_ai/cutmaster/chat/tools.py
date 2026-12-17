@@ -223,13 +223,17 @@ def _vfr_problems(items: list[dict]) -> tuple[list[dict], list[str]]:
 
 
 def _compute_cues(wav: Path, words: list[dict], tightness: str):
-    """``(cues or None, unverified)`` from the calibrated silence gate; never raises."""
+    """``(cues or None, unverified, method or None)`` from the silence analysis; never raises.
+
+    ``method`` is what found the silences (``AudioCueResult.method``: ``vad``, ``rms_gate`` or
+    ``fixed``), ``None`` when the audio could not be analysed.
+    """
     try:
         result = analyze_audio_cues(wav, words, tightness=tightness)
     except Exception as exc:  # ffmpeg missing or failed: the pauses rest on word timing alone
         log.warning("chat cut: audio cues unavailable (%s)", exc)
-        return None, []
-    return result.cues, list(result.unverified)
+        return None, [], None
+    return result.cues, list(result.unverified), getattr(result, "method", None)
 
 
 def prepare_cut(
@@ -313,6 +317,7 @@ def prepare_cut(
         hits: list[bool] = []
         wav = None
         cues = None
+        silence_method = None
         if not multi:
             wav = state.audio_path_for(run["run_id"])
             audio_s = float(write_segments_wav(segments, wav, 16000, 1)["duration_s"])
@@ -356,7 +361,7 @@ def prepare_cut(
     with resolve_gate.released():
         ev = D.scrub_evidence(words, params)
         if wav is not None:
-            cues, cue_unverified = _compute_cues(wav, words, params.tightness)
+            cues, cue_unverified, silence_method = _compute_cues(wav, words, params.tightness)
             unverified += cue_unverified
         pause = float(pause_min_s) if pause_min_s else guidance.pause_min_for(preset)
         candidates, cand_unverified = D.find_candidates(
@@ -430,12 +435,13 @@ def prepare_cut(
         source_fingerprint=fingerprint,
         take_evidence=evidence,
         unverified=unverified,
+        silence_method=silence_method,
         chat={"digest": dg, "builds": []},
     )
     state.save(run)
     return {
         "run_id": run["run_id"],
-        "overview": D.overview(dg, page_words),
+        "overview": {**D.overview(dg, page_words), "silence_method": silence_method},
         "page": D.digest_page(dg, 0, page_words),
         "cost": cost,
         "plan_schema": PLAN_SCHEMA_ID,
