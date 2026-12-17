@@ -14,6 +14,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_clear_audio_classification
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_clear_clip_transcription
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_describe_tool
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_detect_beats
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_extract_timeline_audio
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_frame_info
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_frame_to_seconds
@@ -49,6 +50,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_list_loudness_standards
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_list_timeline_items
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_list_timelines
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_mark_beats
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_measure_level_under_events
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_measure_loudness
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_measure_loudness_sections

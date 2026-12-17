@@ -5285,6 +5285,85 @@
     },
     {
       "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Cut the foreground subject out of a frame range with BiRefNet and write a matte clip (background job).\n\nOne call, no prompt: BiRefNet (MIT) segments the salient foreground subject of every frame\n(a person, a product, an animal) with a soft edge that keeps hair and fur, and the mattes are\nwritten as a clip with the source range's frame count, fps and start timecode, in the same\nform as the SAM mattes, so ``cutmaster_place_matte`` places it above its source unchanged.\nUse it when you want everything in front, not one named thing: for a single object among\nseveral (the phone, not the hand holding it) use ``cutmaster_segment_object`` with ``text``,\na box or points. Magic Mask (``cutmaster_create_magic_mask``) and ``cutmaster_chroma_key``\nneed no install and are the first things to try. Returns a ``job_id`` at once: poll\n``cutmaster_job_status`` for the clip path, a preview sheet (each cutout over flat magenta,\nits matte beneath; look at it first, hair and fingers show there) and the arguments for\n``cutmaster_place_matte``. The result reports the matte's coverage, ``mean_frame_change`` (the\nflicker figure, whole frame), ``edge_change`` (flicker on the edge pixels only) and\n``soft_share`` (how much of the edge is partial coverage: near zero is a hard cut-out), and\nthe licence of the model that ran. The route is the community ONNX export of BiRefNet run\nthrough ONNX Runtime on the CPU, not the Hugging Face repository's own code: BiRefNet on the\nHub loads only with ``trust_remote_code``, which runs code from the model repository, so\nthis tool does not use it; the ONNX repository revision is pinned. Needs\n``pip install 'cutmaster-ai[cutout]'`` (onnxruntime, huggingface-hub, pillow) and ffmpeg. The\nfirst run downloads the weights from huggingface.co once (about 1 GB for ``birefnet``; the\nHugging Face cache, or ``CUTMASTER_MODEL_CACHE``). It is slow, seconds a frame on the CPU, not\nframes a second: the start response gives an estimate, a range over ``max_frames`` (240) is\nrefused with that estimate, and the job result gives the measured ``model_per_frame``. Frames\nstream through in chunks, so a long range costs time, not memory, but the model itself peaks at about\n11 GB (``lite``) to 13 GB (``birefnet``) of RAM whatever the range: the start response gives the\npeak in ``memory`` and warns on a machine with under 24 GB. One cutout runs at a time (a second\nwaits; the result reports the wait separately). The result warns when the matte looks wrong:\nlarge semi-transparent areas (the full model can do this with two people in shot) or an edge\nthat jumps between frames.",
+      "name": "cutmaster_cutout_subject",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "first_frame": {
+            "default": 0,
+            "description": "First frame of the range.",
+            "type": "integer"
+          },
+          "last_frame": {
+            "default": -1,
+            "description": "Last frame of the range, inclusive; -1 = to the end of the item or clip.",
+            "type": "integer"
+          },
+          "max_dimension": {
+            "default": 1280,
+            "description": "Longest side decoded for the model (0 = the file's own size). The model\nsees 1024 x 1024 either way; the clip is written at the file's size.",
+            "type": "integer"
+          },
+          "max_frames": {
+            "default": 240,
+            "description": "The longest range accepted (default 240 frames); 0 = no cap. A longer range is\nrefused with an estimate of its time, so raising this is a decision.",
+            "type": "integer"
+          },
+          "model": {
+            "default": "birefnet",
+            "description": "``birefnet`` (the full model, MIT, the default), ``lite`` (BiRefNet_lite, MIT,\nsmaller and faster), or a Hugging Face id of a BiRefNet ONNX export with\n``onnx/model.onnx`` (the result says when its licence is not one this package knows).",
+            "type": "string"
+          },
+          "output": {
+            "default": "prores4444",
+            "description": "``prores4444`` (alpha, the default) or ``gray`` (a grayscale matte clip).",
+            "type": "string"
+          },
+          "output_dir": {
+            "default": "",
+            "description": "Folder for the clip; empty = ``~/Documents/resolve-exports/mattes``.",
+            "type": "string"
+          },
+          "source": {
+            "description": "Unique id of a timeline item (frames are offsets from its first visible frame; it\nmust not be retimed and must run at the timeline's rate) or of a media pool clip\n(offsets from the clip's first frame).",
+            "type": "string"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline id, name or index holding the item; empty = the current timeline.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Cutout subject"
+    },
+    {
+      "annotations": {
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false,
@@ -6970,6 +7049,117 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Find the tempo, beats and bar starts of a music file, media pool clip or timeline item, and map them to frames.\n\nReads only; writes nothing and needs no Resolve for a file path. ``source`` is an absolute file\npath, a media pool clip id or a timeline item id (a music item on an audio track). For a\ntimeline item the part of the file it shows is analysed (its in and out offsets and its\nspeed) and ``units=\"auto\"`` returns ``beat_frames`` and ``bar_start_frames`` as\ntimeline-relative marker frames (0 = the first frame, even on a 01:00:00:00 timeline); for a\nfile or clip ``auto`` returns ``beats_s`` and ``bar_starts_s``, seconds of the source file.\n``units`` can also be ``seconds``, ``frames`` (a clip's frames at its rate; a bare file has\nno rate) or ``both``. One call analyses at most 15 minutes: give a window for more.\n``confidence`` (0 to 1) is how regular the beats are times how much stronger the onsets are\non the beats than elsewhere: about 0.95 for steady music, near 0.3 for noise.\n\nMethod: librosa (ISC licence; signal processing, no model weights, nothing downloaded) on the\npercussive part of the audio. The tempo is read from the tracked beats, folded into\n``min_bpm`` to ``max_bpm`` (a tracker may read double or half time; ``tempo_alternatives``\nlists both, and ``bpm_hint`` forces one). A tempo change shows in ``tempo_segments``. The first\nrun after install compiles librosa's numba code and can take about 25 s; later runs take a few\nseconds for a three minute track. A clear tempo change (say 100 to 130 BPM) is followed and\nshows in ``tempo_segments``; the place of the change is only approximate, a short or gradual\nchange is not followed, and ``notes`` says when the local tempo looks unsteady: analyse each\npart with ``bpm_hint`` and a window then. The beats of a quiet or beatless intro are not\nreported, and ``notes`` says when the first or last beat is far from where the audio\nstarts or stops; ``confidence`` scores the beats found, not the beats missing, so read those\nnotes and check the first and last beats by ear before trusting it. For a timeline item or\nclip an MP3 with LAME encoder delay is placed later by the amount Resolve plays it later\nthan ffmpeg decodes it (about 47 ms at 48 kHz, 51 ms at 44.1 kHz; ``resolve_offset_s`` in\nthe result): a WAV or AAC copy has none. Bar starts are a heuristic and the weakest part (librosa has\nno downbeat tracker; one real track came out one beat off): ``beats_per_bar`` assumes the\nmetre, and ``downbeat_at_s`` (a source second you know is a bar start, such as a drop) pins\nwhich beat starts a bar; later bars follow the beats, so a missed beat or a tempo change\nmoves them. Needs ``pip install 'cutmaster-ai[beats]'`` and ffmpeg.",
+      "name": "cutmaster_detect_beats",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "beats_per_bar": {
+            "default": 4,
+            "description": "Beats in a bar (4 assumed).",
+            "type": "integer"
+          },
+          "bpm_hint": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Force this tempo (also its octave); omit to detect."
+          },
+          "downbeat_at_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A source second that starts a bar; the nearest beat becomes bar 1."
+          },
+          "max_bpm": {
+            "default": 160.0,
+            "description": "Highest tempo the detected one is folded down to.",
+            "type": "number"
+          },
+          "min_bpm": {
+            "default": 70.0,
+            "description": "Lowest tempo the detected one is folded up to.",
+            "type": "number"
+          },
+          "source": {
+            "description": "Absolute file path, media pool clip id or timeline item id.",
+            "type": "string"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline name or id for a timeline item; empty = the current timeline.",
+            "type": "string"
+          },
+          "units": {
+            "default": "auto",
+            "description": "``auto``, ``seconds``, ``frames`` or ``both``.",
+            "type": "string"
+          },
+          "window_end_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "End of the part to analyse, seconds of the source file."
+          },
+          "window_start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Start of the part to analyse, seconds of the source file (on an item,\ncut to what the item shows)."
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Detect beats"
+    },
+    {
+      "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
@@ -8498,6 +8688,62 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "description": "Group media pool clips that are near-identical takes of one setup, with a contact sheet per group.\n\nWorks from the index ``cutmaster_index_clips`` built (run that first), fully offline. Two\nclips score by matching each sampled frame of one to its most similar frame of the other and\naveraging both ways, so retakes of one framing score high even when the action differs.\nClips chain into a group when a pair clears ``threshold`` (``min_score`` is the weakest pair in\nthe group). Each group has a JPEG contact sheet (one row per clip, frames in time order; look\nat it before acting) and its clips' unique ids. Read-only towards Resolve: nothing is tagged\nor changed. To mark a group, call ``cutmaster_set_clip_color`` per clip afterwards, as a\nseparate write.",
+      "name": "cutmaster_find_duplicate_takes",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "bin_path": {
+            "default": "",
+            "description": "Bin to compare, with its sub-bins; empty with no folder_id = the whole pool.",
+            "type": "string"
+          },
+          "folder_id": {
+            "default": "",
+            "description": "Bin unique id (preferred).",
+            "type": "string"
+          },
+          "max_groups": {
+            "default": 20,
+            "description": "Most groups to describe and draw (largest first).",
+            "type": "integer"
+          },
+          "output_dir": {
+            "default": "",
+            "description": "Folder for the sheets; empty = ``~/Documents/resolve-exports/duplicates``.",
+            "type": "string"
+          },
+          "threshold": {
+            "default": 0.95,
+            "description": "Pair score from 0 to 1 above which two clips are the same setup (default\n0.95). Lower it (0.90) to include other angles of the same place; raise it (0.98)\nfor true repeats.",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Find duplicate takes"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "List timeline items whose color nodes hold a Magic Mask (read-only; run before a render).\n\nAn untracked Magic Mask can make a render fail with \"Unable to load project\".  Walks every\nvideo clip's node graph and its color group's pre- and post-clip graphs (``GetNumNodes``,\n``GetNodeLabel``, ``GetToolsInNode``) and reports nodes whose label or tools mention Magic\nMask.  ``GetToolsInNode`` crashed Resolve 19.1.3 on some graphs, so below 21 it needs\n``allow_node_scan``.  Returns ``{items_scanned, masks: [{timeline_item_id, name, track, graph,\nnode_index, node_label, tools}], unreadable}``.",
       "name": "cutmaster_find_magic_masks",
       "output_schema": {
@@ -8532,6 +8778,72 @@
         "safety:read"
       ],
       "title": "Find magic masks"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Find where the shots change in a clip or file, with a confidence for each (read-only job).\n\nRuns TransNetV2 (MIT) on the media. It returns cut frames and changes nothing: Resolve's own\n``cutmaster_detect_scene_cuts`` splits the clip on the timeline and is the route when you want\nthe cuts made; use this one to look, to check, or to compare. Use it in a review to find cuts\ninside one long clip (a flattened export, a render of a cut), and in a conform to check that the\nedit points of a conformed timeline are where a reference render cuts (list the timeline's\nedit points with ``cutmaster_list_timeline_items`` and compare, within one frame). It sees\ndissolves, fades and cuts between similar shots that a frame-difference threshold misses or\nover-fires on, and it does not see a jump cut inside one continuous shot. It judges from the\npicture, so a flash, a strobe or a fast whip can read as a cut: look at\n``cutmaster_contact_sheet`` for the frames before acting on a low confidence. Needs\n``pip install 'cutmaster-ai[shots]'`` (torch and transnetv2-pytorch) and ffmpeg; the weights\ncome with the transnetv2-pytorch package that extra installs, so nothing downloads at run time. Runs on cpu unless you name ``mps`` or ``cuda``.\n\nIt is a background job: it returns a ``job_id`` at once and ``cutmaster_job_status`` gives the\nresult (about 250 frames a second on cpu; one call takes at most 36000 frames, so ask for a\nlong file in ranges). The result's ``cuts`` are ``{frame, confidence, kind}``. ``frame`` is the\nfirst frame of the incoming shot, counted from the first visible frame of an item or frame 0\nof a clip or file (not from the start of the range: asking for frames 100 to 200 gives numbers\nfrom 100 to 200). ``kind`` is ``cut`` or ``dissolve``; a dissolve (any fade or wipe) also has\n``start`` and ``end``, its ``frame`` is the middle, and ``partial`` is true when it touches the\nedge of the range. ``confidence`` is the model's probability (0..1). For a timeline item each\ncut also has ``timeline_frame`` (the record frame); ``timecode`` is the record timecode for an\nitem and the clip's own timecode for a clip.",
+      "name": "cutmaster_find_shot_cuts",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "default": "auto",
+            "description": "``auto`` (cuda if present, else cpu), ``cpu``, ``mps`` or ``cuda``.",
+            "type": "string"
+          },
+          "first_frame": {
+            "default": 0,
+            "description": "First frame of the range.",
+            "type": "integer"
+          },
+          "last_frame": {
+            "default": -1,
+            "description": "Last frame of the range, inclusive; -1 = to the end.",
+            "type": "integer"
+          },
+          "path": {
+            "default": "",
+            "description": "A media file on disk, for a file that is not in the project (a reference render).",
+            "type": "string"
+          },
+          "source": {
+            "default": "",
+            "description": "Unique id of a timeline item (must not be retimed and must run at the timeline's\nrate) or of a media pool clip. Give this or ``path``. An image sequence is not read.",
+            "type": "string"
+          },
+          "threshold": {
+            "default": 0.5,
+            "description": "Probability a frame needs to count as a cut, 0.05 to 0.95. Lower finds more\n(and some that are not), higher finds only the sure ones.",
+            "type": "number"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline id, name or index holding the item; empty = the current timeline.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Find shot cuts"
     },
     {
       "annotations": {
@@ -15747,6 +16059,73 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Index the pictures of media pool clips locally, for content search and duplicate takes (background job).\n\nSamples a few frames of every video clip under a bin (the whole pool by default), embeds them\nwith SigLIP 2 and keeps the result in a cache folder, so ``cutmaster_search_clips`` with\n``content=true`` can answer \"shots with a phone on a shelf\" and\n``cutmaster_find_duplicate_takes`` can group retakes. Fully offline: no API key, no frame\nleaves the machine; the first run downloads the model weights once from huggingface.co. The\nindex is keyed by file path, size and modification time, so a repeat run only does new or\nchanged clips. Returns a ``job_id`` at once: poll ``cutmaster_job_status`` for the report\n(per-clip seconds, skipped and failed files, the model and its licence). Resolve is not\ntouched and no clip is changed. Needs ``pip install 'cutmaster-ai[search]'`` and ffmpeg. Runs\non Apple ``mps`` and falls back to ``cpu``.",
+      "name": "cutmaster_index_clips",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "bin_path": {
+            "default": "",
+            "description": "Bin to index with its sub-bins; empty with no folder_id = the whole pool.",
+            "type": "string"
+          },
+          "caption": {
+            "default": false,
+            "description": "Also write a one-sentence description of each frame with Florence-2 (MIT),\nwhich search results then carry. Adds about 0.25 s per frame on Apple silicon.",
+            "type": "boolean"
+          },
+          "caption_model": {
+            "default": "base",
+            "description": "``base`` or ``large`` Florence-2 (both MIT), or a Hugging Face id.",
+            "type": "string"
+          },
+          "device": {
+            "default": "auto",
+            "description": "``auto`` (mps, then cpu), ``mps``, ``cpu`` or ``cuda``.",
+            "type": "string"
+          },
+          "folder_id": {
+            "default": "",
+            "description": "Bin unique id (preferred).",
+            "type": "string"
+          },
+          "frames_per_clip": {
+            "default": 0,
+            "description": "Frames sampled per clip; 0 = one per 4 seconds, from 3 to 24.",
+            "type": "integer"
+          },
+          "model": {
+            "default": "base",
+            "description": "``base`` (SigLIP 2 base, 224 px, Apache-2.0, the default), ``large`` (SigLIP 2\nso400m, 384 px, Apache-2.0, slower, better at small objects) or a Hugging Face id of\na SigLIP-style model (its licence is yours to check). The result names the licence.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Index clips"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false
       },
@@ -18124,6 +18503,128 @@
         "safety:read"
       ],
       "title": "LUT library status"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Put timeline markers on the beats or bar starts of a music item, and read them back.\n\nRuns the analysis of ``cutmaster_detect_beats`` on the timeline item ``item`` (the part of the\nmusic file it shows, with its offsets and speed) and adds one marker per chosen beat at the\ntimeline frame where it plays. ``which`` is ``beats`` or ``downbeats`` (bar starts, a\nheuristic: see ``cutmaster_detect_beats``). ``every`` keeps every Nth of the chosen beats (or\nbars) counted from the first one in the range. ``from_s`` and ``to_s`` limit the range, in\nseconds from the timeline start (the convention of ``cutmaster_add_timeline_markers``). An item\nlonger than 15 minutes needs a range, and only that part is analysed (numbers then count from\nits first beat). With\n``downbeat_color`` set, a chosen beat that is a bar start gets that colour. Markers are named\n``Beat n`` or ``Bar n`` (n counts from the first beat of the music that was analysed), carry\nthe tempo in the note and ``cm-beat`` as custom data, one frame long. One call writes at most\n500 markers (a dry run too): raise ``every`` or narrow the range.\n\nA frame that already holds a marker is left alone and listed in ``skipped_existing``\n(Resolve's ``AddMarker`` returns False for it without saying why); beats that fall on one\nframe at a low frame rate, or past the item's last frame, are counted in ``beats_dropped``.\nThe markers are read back and the call raises when any did not land, saying how to remove\nthe ones that did. ``dry_run`` lists the frames without writing. Method, licence and limits\nas ``cutmaster_detect_beats`` (librosa, ISC). Remove the markers with\n``cutmaster_delete_timeline_markers_by_color`` or by ``cm-beat`` custom data.",
+      "name": "cutmaster_mark_beats",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "beats_per_bar": {
+            "default": 4,
+            "description": "Beats in a bar (4 assumed).",
+            "type": "integer"
+          },
+          "bpm_hint": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Force this tempo; omit to detect."
+          },
+          "color": {
+            "default": "Blue",
+            "description": "Marker colour (see the colours of ``cutmaster_add_timeline_marker``).",
+            "type": "string"
+          },
+          "downbeat_at_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A source second that starts a bar; pins the bar phase."
+          },
+          "downbeat_color": {
+            "default": "",
+            "description": "Colour for bar starts among the beats; empty = same as ``color``.",
+            "type": "string"
+          },
+          "dry_run": {
+            "default": false,
+            "description": "List what would be written, write nothing.",
+            "type": "boolean"
+          },
+          "every": {
+            "default": 1,
+            "description": "Keep every Nth chosen beat or bar (1 = all).",
+            "type": "integer"
+          },
+          "from_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Range start, seconds from the timeline start."
+          },
+          "item": {
+            "description": "Timeline item id of the music clip.",
+            "type": "string"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline name or id; empty = the current timeline.",
+            "type": "string"
+          },
+          "to_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Range end (exclusive), seconds from the timeline start."
+          },
+          "which": {
+            "default": "beats",
+            "description": "``beats`` or ``downbeats``.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Mark beats"
     },
     {
       "annotations": {
@@ -22681,7 +23182,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Search for clips by name substring (case-insensitive), including sub-bins.\n\nOne row per clip: same-name clips in different bins are different clips.\n``limit`` caps the rows returned; when more clips match, ``truncated`` is\ntrue and ``total`` is the full match count.",
+      "description": "Search for clips by name substring (case-insensitive), or by what is in them, including sub-bins.\n\nOne row per clip: same-name clips in different bins are different clips.\n``limit`` caps the rows returned; when more clips match, ``truncated`` is\ntrue and ``total`` is the full match count.\n\n``content=True`` searches the pictures instead of the names, fully offline: the\nquery is a sentence (\"a phone on a shelf\") scored against frames already indexed\nby ``cutmaster_index_clips`` (run that first; nothing here sends a frame\nanywhere). Rows are ranked best first, and each adds ``score`` (0..1, SigLIP's\nown probability, so most good matches sit well under 0.5; the order is what\ncounts), ``frame_time`` (seconds into the file) and ``frame`` (file frame) of\nthe best-matching frame, ``frame_path`` (a JPEG you can look at) and\n``caption`` when the index was built with captions. Use a small ``limit`` (5 to\n10): every indexed clip is scored, so the tail is noise. ``unindexed`` counts\nclips in scope the index has not seen. ``licence`` names the model.",
       "name": "cutmaster_search_clips",
       "output_schema": {
         "properties": {
@@ -22703,6 +23204,11 @@
             "description": "Optionally limit the search to a bin (and its sub-bins).",
             "type": "string"
           },
+          "content": {
+            "default": false,
+            "description": "Search frame content through the local index instead of names.",
+            "type": "boolean"
+          },
           "folder_id": {
             "default": "",
             "description": "Bin unique id (preferred).",
@@ -22714,7 +23220,7 @@
             "type": "integer"
           },
           "query": {
-            "description": "Search string to match against clip names.",
+            "description": "Search string to match against clip names, or a sentence when content is true.",
             "type": "string"
           }
         },
@@ -22822,7 +23328,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Cut an object out of a clip with SAM 2.1 and write a matte clip per object (background job).\n\nPrompt each object on one frame; SAM follows it forward and backward over the range and the\nresult is one soft matte per object, same frame count, fps and start timecode as the source\nrange. Returns a ``job_id`` at once: poll ``cutmaster_job_status`` for the matte paths, a debug\nsheet and the arguments for ``cutmaster_place_matte``. Look at the debug sheet before using a\nmatte: a box often takes the whole object (a phone, case and all), and a point that misses\nthe object returns nothing. For a thumb or hand in front of a surface use two objects: the\nsurface (box plus a point on it) and the occluder (a point on it, a negative point on the\nsurface). Magic Mask (``cutmaster_create_magic_mask``) and ``cutmaster_chroma_key`` need no\ninstall; use this when they do not hold the edge. Needs ``pip install 'cutmaster-ai[sam]'``\n(torch, transformers >= 4.56) and ffmpeg. The first run downloads the weights from\nhuggingface.co once (the Hugging Face cache, or ``CUTMASTER_MODEL_CACHE``). Runs on Apple\n``mps`` and falls back to ``cpu``. About 2 minutes per object for 90 frames at 1280 px.",
+      "description": "Cut an object out of a clip with SAM 2.1 and write a matte clip per object (background job).\n\nPrompt each object on one frame, by words (``text``), a box or points; SAM follows it forward\nand backward over the range and the result is one soft matte per object, same frame count, fps\nand start timecode as the source range. Returns a ``job_id`` at once: poll\n``cutmaster_job_status`` for the matte paths, a debug sheet and the arguments for\n``cutmaster_place_matte``. Look at the debug sheet before using a matte: a box often takes the\nwhole object (a phone, case and all), and a point that misses the object returns nothing.\n\n**Masks from words.** Give ``{\"name\": \"hand\", \"text\": \"a hand\"}`` instead of a box. An\nopen-vocabulary detector (OWLv2, Apache-2.0, by default) boxes the object on the prompt frame\nand the box prompts SAM, which finds the whole object, fingers included, where one point\ndoes not. Use a plain noun phrase (\"a phone\", \"a hand\", \"a coffee cup\"). The result's\n``detections`` lists every box with its label, score and the prompt-frame overlay PNG that\nshows what was picked; nothing is guessed: a score under the detector's low line, no match\n(that object is skipped and the warning says how close the best box came) and several matches\n(``matches=\"best\"`` uses the top box and lists the rest; ``\"all\"`` makes one matte per box,\nnamed ``name-1``, ``name-2``) are all reported in ``warnings``. ``text`` may be combined with\n``points`` to refine the box (a negative point on what must not be taken). The detector\nruns on the prompt frame only; SAM does the tracking. For a thumb or hand in front of a\nsurface use two objects, the surface and the occluder, each its own prompt.\n\nMagic Mask (``cutmaster_create_magic_mask``) and ``cutmaster_chroma_key`` need no install; use\nthis when they do not hold the edge, and ``cutmaster_cutout_subject`` when you want the whole\nforeground subject with no prompt at all. Needs ``pip install 'cutmaster-ai[sam]'`` (torch,\ntransformers >= 4.56) and ffmpeg. The first run downloads the weights (SAM, and the detector\nwhen ``text`` is used) from huggingface.co once (the Hugging Face cache, or\n``CUTMASTER_MODEL_CACHE``). Runs on Apple ``mps`` and falls back to ``cpu``. About 0.5 s a\nframe per object on Apple ``mps`` (measured 0.45 to 0.65; 90 frames take about a minute per\nobject), plus a few seconds for the detector.",
       "name": "cutmaster_segment_object",
       "output_schema": {
         "properties": {
@@ -22839,6 +23345,11 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "detector": {
+            "default": "owlv2",
+            "description": "For ``text`` objects: ``owlv2`` (default, Apache-2.0), ``grounding-dino-tiny``\nor ``grounding-dino-base`` (Apache-2.0; they hallucinate objects that are absent more\nreadily), or a Hugging Face id of an OWLv2, OWL-ViT or Grounding DINO model (its\nlicence is yours to check; the result names the licence of the one that ran).",
+            "type": "string"
+          },
           "device": {
             "default": "auto",
             "description": "``auto`` (mps, then cpu), ``mps``, ``cpu`` or ``cuda``.",
@@ -22854,10 +23365,20 @@
             "description": "Last frame of the range, inclusive; -1 = to the end of the item or clip.",
             "type": "integer"
           },
+          "matches": {
+            "default": "best",
+            "description": "``best`` (default: the top box per ``text`` object) or ``all`` (every distinct\nbox becomes its own matte).",
+            "type": "string"
+          },
           "max_dimension": {
             "default": 1280,
             "description": "Longest side SAM sees (0 = the file's own size). Mattes are written at the\nfile's size either way.",
             "type": "integer"
+          },
+          "min_score": {
+            "default": 0.0,
+            "description": "The score a box needs to count as a match; 0 = the detector's own cut (0.10\nfor OWLv2, 0.40 for Grounding DINO). Scores differ between detectors.",
+            "type": "number"
           },
           "model": {
             "default": "small",
@@ -22865,7 +23386,7 @@
             "type": "string"
           },
           "objects": {
-            "description": "One entry per matte: ``{\"name\": \"phone\", \"box\": [x0, y0, x1, y1], \"points\":\n[[x, y], [x, y, 0]], \"frame\": N}``. Points are ``[x, y]`` (on the object) or\n``[x, y, label]`` with label 1 (on it) or 0 (on what it must not take). Pixels of the\nsource file. ``frame`` is the frame the prompt was read from (default ``prompt_frame``).\nNames use letters, digits, space, dot, dash and underscore and become file names.",
+            "description": "One entry per matte: ``{\"name\": \"phone\", \"text\": \"a phone\", \"frame\": N}`` or\n``{\"name\": \"phone\", \"box\": [x0, y0, x1, y1], \"points\": [[x, y], [x, y, 0]], \"frame\": N}``.\nGive ``text`` or ``box``, not both. Points are ``[x, y]`` (on the object) or\n``[x, y, label]`` with label 1 (on it) or 0 (on what it must not take). Pixels of the\nsource file. ``frame`` is the frame the prompt was read from (default ``prompt_frame``).\nNames use letters, digits, space, dot, dash and underscore and become file names.",
             "items": {
               "additionalProperties": true,
               "type": "object"

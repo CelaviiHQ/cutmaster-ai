@@ -26,6 +26,18 @@ Structure adapted from the `resolve-audio` skill of davinci-resolve-mcp (MIT).
 7. **Voice isolation.** `cutmaster_voice_isolation` (needs Resolve 20.1 or later) sets it on a track through `SetVoiceIsolationState` and reads it back; a refusal or a differing readback raises. `cutmaster_set_item_voice_isolation_state` and `cutmaster_get_voice_isolation_state` (both need Resolve 20.1 or later) work per clip and per track. Amounts outside 0 to 100 are refused here because Resolve clips them silently, and a disabled clip stores no amount (it reads 0).
 8. **Verify the deliverable.** Render, then `cutmaster_measure_loudness` on the output file, with the standard from step 2. Say which route measured the number: Resolve's analysis (step 5) or the file (step 4). They are not interchangeable.
 
+## Cut to music (beats and bars)
+
+`cutmaster_detect_beats` reads tempo, beat times, bar starts and a confidence from a music file, a pool clip or a music item on the timeline; it writes nothing and needs `pip install 'cutmaster-ai[beats]'` (librosa, ISC licence, no model weights). `cutmaster_mark_beats` puts timeline markers on the beats or the bar starts of a music item and reads them back.
+
+1. **Detect first.** Pass the music item's id: the part of the file it shows (in and out offsets, speed) is analysed and `beat_frames` are timeline-relative marker frames. Say the tempo and `confidence` (about 0.95 for steady music; under 0.5 means no clear beat). If `tempo_bpm` is half or double what the user hears, use `tempo_alternatives` or pass `bpm_hint`. **Read `notes` before trusting the score:** `confidence` rates the beats found, so it stays high when beats are missing. A note that the first beat is far from where the audio starts means a quiet or beatless intro (no beats are reported there) or missing beats; check the first and last beat by ear. If the tempo changes in the music, a clear change (100 to 130 BPM) is followed and shown in `tempo_segments` with approximate change points; a short or gradual change is not, and a note says when the tempo looks unsteady: analyse each part with `bpm_hint` and `window_start_s`/`window_end_s`.
+1b. **MP3s.** An MP3 with LAME encoder delay plays in Resolve about 47 ms (48 kHz) or 51 ms (44.1 kHz) later than ffmpeg decodes it; for an item or clip the beats include that and `resolve_offset_s` says how much (a bare file path is in ffmpeg's time and a note says so). MP3s without the header, AAC and WAV have none. If the offset matters to the cut or looks wrong, use a WAV or AAC copy.
+2. **Treat bar starts as a suggestion.** librosa has no downbeat tracker; `downbeat_source` is `heuristic` and one real track came out one beat off. Ask the user for one known bar start (a drop, a downbeat they hear) and pass it as `downbeat_at_s` (source seconds): that fixes which beat starts a bar. Later bars follow the detected beats, so a missed beat, a tempo change or an odd bar moves them; check a bar well after the anchor by ear.
+3. **Mark.** `cutmaster_mark_beats` with `which="beats"` (or `"downbeats"`), `every` for every Nth, `from_s` and `to_s` for a range (seconds from the timeline start), `downbeat_color` to tell bar starts apart. Run `dry_run` first on a long track; one call writes at most 500 markers and analyses at most 15 minutes (use `from_s` and `to_s`). A frame that already holds a marker is skipped and listed in `skipped_existing`; check `verified` and `added`.
+4. **Size an edit to the beat.** An insert of N whole beats is `round(N * 60 / tempo_bpm * fps)` frames; cut on `beat_frames`.
+
+The first analysis after an install compiles librosa's numba code and can take about 25 s.
+
 ## Which loudness route
 
 | Route | Measures | When |

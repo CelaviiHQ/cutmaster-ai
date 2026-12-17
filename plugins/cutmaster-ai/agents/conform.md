@@ -24,6 +24,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_export_metadata
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_export_otio
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_export_timeline
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_find_shot_cuts
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_frame_info
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_frame_to_seconds
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_get_clip_info

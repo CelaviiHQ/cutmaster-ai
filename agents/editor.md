@@ -40,6 +40,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_prepare
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_review
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_validate_plan
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cutout_subject
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_decompose_compound_clip
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_delete_clip_marker_at_frame
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_delete_clip_marker_by_custom_data
@@ -58,12 +59,15 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_delete_track
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_describe_shot
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_describe_tool
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_detect_beats
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_detect_scene_cuts
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_duplicate_timeline
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_estimate_depth
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_export_current_frame
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_export_timeline
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_finalize_take
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_find_duplicate_takes
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_find_shot_cuts
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_flatten_multicam
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_frame_info
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_frame_to_seconds
@@ -106,6 +110,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_import_into_timeline
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_import_timeline
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_import_timeline_checked
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_index_clips
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_insert_fusion_generator
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_insert_fusion_title
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_insert_generator
@@ -118,6 +123,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_list_takes
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_list_timeline_items
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_list_timelines
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_mark_beats
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_move_effect
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_move_timeline_items
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_ocr_frame

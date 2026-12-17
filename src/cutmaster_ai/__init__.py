@@ -126,6 +126,9 @@ from .workflows import titles  # noqa: F401, E402 — L5
 from .workflows import mix  # noqa: F401, E402 — L6
 from .workflows import look_match  # noqa: F401, E402 — L7-O-013
 from .workflows import matting  # noqa: F401, E402 — L7-O-006, O-009
+from .workflows import beats  # noqa: F401, E402 — L7-O-019
+from .workflows import shots  # noqa: F401, E402 — L7-O-018
+from .workflows import local_search  # noqa: F401, E402 — L7-O-016, O-017
 from . import prompts  # noqa: F401, E402 — L0 (Phase 7, O-013)
 from . import resources  # noqa: F401, E402
 

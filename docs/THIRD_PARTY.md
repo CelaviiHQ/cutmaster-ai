@@ -68,6 +68,75 @@ Skills and agents under `skills/` and `agents/` that adapt upstream wording cred
 - Not wired: Video Depth Anything (Video-Depth-Anything-Small is Apache-2.0, Large is non commercial). It is not on PyPI, so it would need a git clone of its source; see the L7-O-008 status.
 - Runtime: Hugging Face `transformers` (Apache-2.0) and PyTorch (BSD-3-Clause), installed only by the optional `[depth]` extra.
 
+## OWLv2 and Grounding DINO (masks from words)
+
+- `src/cutmaster_ai/utils/detect.py` and the `text` objects of `cutmaster_segment_object` (L7-O-014) run one open-vocabulary detector through Hugging Face `transformers` (`AutoProcessor`, `AutoModelForZeroShotObjectDetection`) to turn a phrase such as "a hand" into a box on the prompt frame; the box then prompts SAM 2.1 (above). The code is written for this package; only the models are third party.
+- Default: OWLv2 (Google), `google/owlv2-base-patch16-ensemble`. Licence: Apache-2.0 (model card licence field read from the Hub API 2026-12-17). Offered: Grounding DINO (IDEA Research), `IDEA-Research/grounding-dino-tiny` and `IDEA-Research/grounding-dino-base`, Apache-2.0 (same check). Any other Hugging Face id of an OWLv2, OWL-ViT or Grounding DINO model is accepted as given and the result reports its licence as unknown. The three named detectors are pinned to the Hub revisions that were measured (OWLv2 `cfd3195ba4ea9592eec887ded089f4c08eff231d`, Grounding DINO tiny `a2bb814dd30d776dcf7e30523b00659f4f141c71`, base `12bdfa3120f3e7ec7b434d90674b3396eccf88eb`); an id given as `detector` loads from its default branch. Weights are downloaded by the user's own run into the Hugging Face cache; none are in this repository or the wheel.
+- Why OWLv2: measured on five frames of one 1280x720 shot (phone in a hand) on an M4 Pro (mps): all three found the phone (OWLv2 0.77 to 0.79, Grounding DINO 0.91 to 0.93) and the hand, and SAM prompted with any of their boxes gave the same matte (right-hand fingertip skin recall 0.775 to 0.780, against 0.109 for the earlier single-point prompt). OWLv2 returned nothing above 0.03 for objects that were not in the frame ("a dog", "a bicycle"); Grounding DINO returned a box for "a dog" at 0.33 to 0.37 on every frame, over the whole picture or over the phone, which is above the usual 0.35 cut. OWLv2 also took 0.27 s a frame against 0.44 s a query for Grounding DINO tiny. So OWLv2 is the default and Grounding DINO is the opt-in for a rare noun OWLv2 misses.
+- Runtime: Hugging Face `transformers` (Apache-2.0) and PyTorch (BSD-3-Clause), installed only by the optional `[sam]` extra.
+
+## BiRefNet (subject cutout)
+
+- `src/cutmaster_ai/utils/birefnet.py` and `cutmaster_cutout_subject` (L7-O-015) run BiRefNet (Bilateral Reference for High-Resolution Dichotomous Image Segmentation) over a frame range to cut out the foreground subject with a soft edge. The code is written for this package; only the model is third party.
+- Model: BiRefNet (Peng Zheng et al., https://github.com/ZhengPeng7/BiRefNet), `ZhengPeng7/BiRefNet` and `ZhengPeng7/BiRefNet_lite`. Licence: MIT (model card licence field read from the Hub API 2026-12-17).
+- Route, and why not the Hub repository's own code: `ZhengPeng7/BiRefNet` is custom modelling code (`birefnet.py` in the model repository, about 92 KB) that `transformers` runs only with `trust_remote_code=True`, which executes Python fetched from the model repository on the user's machine, and it needs `timm`, `kornia` and `einops` as well; `transformers` 5.27 has no native BiRefNet class. This package therefore does not use remote code. It runs the community ONNX exports of the same weights, `onnx-community/BiRefNet-ONNX` and `onnx-community/BiRefNet_lite-ONNX` (MIT, model card licence field read the same day), through ONNX Runtime, which executes a graph of tensor operations and no repository code. The ONNX repositories are pinned to the revisions that were measured: `534d3c82d3bb8b2f0867db6dfbc3a525b8e42f67` (`BiRefNet-ONNX`) and `de15b22ba131738a16dff04aab8bdf8dc32e3ac1` (`BiRefNet_lite-ONNX`). A Hugging Face id given as `model` is loaded from its default branch (`onnx/model.onnx`) and its licence is reported as unknown.
+- Runtime: ONNX Runtime (Microsoft, MIT) on its CPU provider, `huggingface-hub` (Apache-2.0) and Pillow (MIT-CMU), installed only by the optional `[cutout]` extra. ONNX Runtime's CoreML provider does not run this graph on Apple silicon (measured: the default format never finished compiling it and the ML Program format refuses its deformable convolutions), so the run is on the CPU.
+
+## SigLIP 2 and Florence-2 (local visual index)
+
+- `src/cutmaster_ai/utils/visual_index.py`, `cutmaster_index_clips`, `cutmaster_search_clips` with `content=true` and `cutmaster_find_duplicate_takes` (L7-O-016, L7-O-017) run two external models through Hugging Face `transformers`. The code is written for this package; only the models are third party.
+- Embeddings: SigLIP 2 (Google), `google/siglip2-base-patch16-224` (default) and `google/siglip2-so400m-patch14-384` (`model="large"`), through `AutoModel` and `AutoProcessor`. Licence: Apache-2.0 for both (model card licence field read from the Hub API 2026-12-17).
+- Captions (optional): Florence-2 (Microsoft), as converted for `transformers` by the Hugging Face community, `florence-community/Florence-2-base-ft` and `florence-community/Florence-2-large-ft` (`caption_model="large"`), through `Florence2ForConditionalGeneration`. Licence: MIT for both (model card licence field read from the Hub API 2026-12-17).
+- Any other Hugging Face id is accepted as given and the result reports its licence as unknown, so the choice and the check stay with the user. Weights are downloaded by the user's own run into the Hugging Face cache; none are in this repository or the wheel.
+- Measured and not wired: DINOv2 base (`facebook/dinov2-base`, Apache-2.0) as an image-only embedding for duplicate takes; see the L7-O-017 status.
+- Runtime: Hugging Face `transformers` (Apache-2.0), PyTorch (BSD-3-Clause) and Pillow (MIT-CMU), installed only by the optional `[search]` extra.
+
+## Silero VAD (voice-activity detection)
+
+- `src/cutmaster_ai/utils/vad.py` (L8-E-010) asks a voice-activity model which stretches of a WAV are speech; `analysis/audio_cues.py` turns the rest into silence spans when the optional `[vad]` extra is installed. The post-processing (hysteresis, joining, padding) is written for this package; only the model is third party. Transcription is not part of it and stays with the STT provider.
+- Model: Silero VAD (Silero Team, https://github.com/snakers4/silero-vad). Licence: MIT, Copyright (c) 2020-present Silero Team.
+- Runtime: `pysilero-vad` (Michael Hansen, https://github.com/rhasspy/pysilero-vad), a wheel of a few MB that carries a GGML build of the Silero VAD model and has no other dependency. Licence: MIT, Copyright (c) 2025 Michael Hansen. Installed only by the optional `[vad]` extra, pinned `>=3.4,<4`; it ships wheels for macOS on Apple silicon, Linux and Windows but not for macOS on Intel, where pip falls back to the source distribution (it needs a compiler; not tried here) and, without the extra, the RMS gate is used. Nothing is downloaded at run time and no audio leaves the machine. The official `silero-vad` package was not used because it declares PyTorch as a hard dependency even for its ONNX path (about 600 MB installed on macOS); on one 90 s recording the two gave 98.5% the same silence time (`scripts/vad_compare.py --official` repeats the check on your own file).
+
+```
+MIT License
+
+Copyright (c) 2020-present Silero Team
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## TransNetV2 (shot-cut detection)
+
+- `src/cutmaster_ai/utils/transnet.py` and `src/cutmaster_ai/workflows/shots.py` (L7-O-018, `cutmaster_find_shot_cuts`) ask a shot-boundary network where the shots change in a clip or file. The frame decoding, the numbering (a cut is the first frame of the incoming shot), the windowing, the cut and dissolve finding and the timeline arithmetic are written for this package.
+- Network code: `src/cutmaster_ai/utils/transnetv2_model.py` is the authors' own PyTorch inference code (`inference-pytorch/transnetv2_pytorch.py` of https://github.com/soCzech/TransNetV2) vendored, with the options its authors mark "not supported" removed. Layer names and shapes are unchanged. Licence: MIT, Copyright (c) 2020 Tomas Soucek; the notice is in the file's header and the licence was read from the repository's LICENSE file and the GitHub API on 2026-12-17.
+- Model: TransNetV2 (Tomas Soucek and Jakub Lokoc, "TransNet V2: An effective deep network architecture for fast shot transition detection", 2020). The weights published with the repository are covered by its MIT licence.
+- Weights: the `transnetv2-pytorch` 1.0.5 wheel (https://github.com/allenday/transnetv2_pytorch, PyPI; MIT, the original copyright line kept in its `LICENSE`; one maintainer, last released 2025-06-01) carries the authors' weights converted from the TensorFlow checkpoint (30 MB). The extra pins it (`==1.0.5`) as the carrier of the weights file only: the file is found from the package spec without importing the package and read with `torch.load(path, map_location="cpu", weights_only=True)` into the vendored class, so none of the port's code runs. Its constructor and import reseed torch, numpy and `random`, set cudnn flags and torch's deterministic mode, set `PYTORCH_ENABLE_MPS_FALLBACK` and a warnings filter, and print; that is why its class is not used. The same install still brings the port's own dependencies (pandas, ffmpeg-python, tqdm, pillow); they are never imported by this package. Installed only by the optional `[shots]` extra (`torch>=2.6`); nothing is downloaded at run time and no frame leaves the machine.
+- Why this route: the official inference code is TensorFlow (its README pins 2.1). The authors also publish PyTorch inference code, but its weights have to be converted with a script that itself needs TensorFlow; the PyPI port ships the converted weights, so no TensorFlow is installed. The conversion was not re-run here. Checked instead: the vendored class loaded with the port's weights gives bit-identical per-frame outputs to the port's own class on a 2,250-frame file (maximum difference 0.0 for both outputs), and the accuracy against ground truth is in the L7-O-018 status (20 of 20 hard cuts at the right frame, 36 of 36 reported events correct). If the port goes stale, the weights file is the only thing to carry: it can be copied into this package's data under the same MIT notice.
+
+## librosa (beat detection)
+
+- `src/cutmaster_ai/utils/beats.py` and `src/cutmaster_ai/workflows/beats.py` (`cutmaster_detect_beats`, `cutmaster_mark_beats`, L7-O-019) find tempo, beats and bar starts with librosa. The code is written for this package; librosa is a dependency and nothing of it is copied.
+- Library: librosa (https://librosa.org), licence ISC. It is signal processing: no model weights exist and nothing downloads at run time. Installed only by the optional `[beats]` extra (librosa brings numpy, scipy, numba, scikit-learn and soundfile); ffmpeg decodes the audio. Every result names the library and its licence (`library` in the tool output).
+- Downbeats (bar starts) are a heuristic of ours over librosa features, because librosa has no downbeat tracker. They are marked `heuristic` in the output and are one beat off on the one real track we could check.
+- Not wired: madmom (https://github.com/CPJKU/madmom). The code is BSD-3-Clause but its bundled models are CC BY-NC-SA 4.0 (non commercial), and release 0.16.1 does not import on Python 3.12 (`from collections import MutableSequence`; it also needs Cython at build time and a build without isolation). If it is ever offered it will be a user-chosen option and the result will name the non-commercial licence of the models that ran.
+- Test audio is synthetic (impulse clicks written by the tests). Real music used for the accuracy check was not copied into the repository; the Mixkit tracks used are licensed for the owner's own use and the generated beds are internal drafts.
+
 ## Blackmagic Design
 
 DaVinci Resolve, its scripting README, `DaVinciResolveScript.pyi` stub, changelog and manual are Blackmagic Design's. None of them is copied into this repository. `src/cutmaster_ai/ledger/surfaces/` holds a list of `Class.method` names derived from the stub, and `docs/RESOLVE_COMPAT.md` and `docs/api-limitations.md` state facts from the documentation in our own words. "DaVinci Resolve", "Fusion" and "Fairlight" are trademarks of Blackmagic Design Pty Ltd; this project is not affiliated with or endorsed by Blackmagic Design.

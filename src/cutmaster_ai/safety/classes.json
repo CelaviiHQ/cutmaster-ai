@@ -671,6 +671,14 @@
     "open_world": false,
     "snapshot": "none"
   },
+  "cutmaster_cutout_subject": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
   "cutmaster_decompose_compound_clip": {
     "class": "destructive",
     "code_exec": false,
@@ -935,6 +943,14 @@
     "open_world": false,
     "snapshot": "none"
   },
+  "cutmaster_detect_beats": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
   "cutmaster_detect_scene_cuts": {
     "class": "write",
     "code_exec": false,
@@ -1151,7 +1167,23 @@
     "open_world": false,
     "snapshot": "timeline"
   },
+  "cutmaster_find_duplicate_takes": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
   "cutmaster_find_magic_masks": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_find_shot_cuts": {
     "class": "read",
     "code_exec": false,
     "confirm": false,
@@ -2215,6 +2247,14 @@
     "open_world": false,
     "snapshot": "none"
   },
+  "cutmaster_index_clips": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
   "cutmaster_ingest_media": {
     "class": "write",
     "code_exec": false,
@@ -2673,6 +2713,14 @@
   },
   "cutmaster_lut_library_status": {
     "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_mark_beats": {
+    "class": "write",
     "code_exec": false,
     "confirm": false,
     "destructive": false,

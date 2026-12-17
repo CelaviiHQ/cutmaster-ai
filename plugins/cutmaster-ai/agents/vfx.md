@@ -14,6 +14,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_contact_sheet
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_create_fusion_clip
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_create_magic_mask
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cutout_subject
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_delete_fusion_comp
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_describe_tool
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_estimate_depth

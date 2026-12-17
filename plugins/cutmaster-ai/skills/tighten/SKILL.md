@@ -69,6 +69,14 @@ Three coordinate systems look alike and all look like plausible frame pairs: tra
 | V2 and A2 and up | Not carried into a chat cut. Say so in the hand-over. | by design of the chat cut (see `cut`); not separately probed |
 | Multicam compound clips | Reported by upstream as not reaching transcription; keep plain tracks. Not yet verified here. | reported by upstream |
 
+## How silence is found
+
+`cutmaster_cut_prepare` reports which method found the silences (`overview.silence_method`: `vad` or `rms_gate`; the panel run stores it as `silence_method`). Say which one ran in the hand-over.
+
+- `vad`: a voice-activity model (Silero) decides what is speech, so a fan, a crowd or a room tone under the voice does not hide the pauses. It runs when the optional extra is installed (`pip install 'cutmaster-ai[vad]'`: a few MB, no download; on macOS with an Intel chip pip has to build it from source, which needs a compiler). If the model fails mid-run the RMS gate is used and `unverified` lists `silence_method` with the reason. Very quiet or distant speech reads as not-speech: when the model hears under half the time the transcript has words, `unverified` lists `silence_method` too, and the silences are not to be trusted without a listen. Transcription is still Deepgram; the model only separates speech from not-speech.
+- `rms_gate`: with no extra, the level of the quietest windows of this recording sets the gate. A noisy room can leave no credible gate; the overview then lists "silence gate" under what could not be verified, and no silence tail is flagged. Do not substitute a guess.
+- Measured on a real recording with room noise mixed in 17 dB under the voice, the RMS gate sat inside the noise and cut 56% of the spoken word time; the model cut 8%. At 9 dB under the voice the RMS gate refused and the model's silences still matched the clean-room ones to 95%. Caveats: the reference is Deepgram's word times, a model can call whispered or very quiet speech not-speech so the largest-lifts check above still applies, and a person has not yet listened to the results.
+
 ## What silence-driven tightening cannot hear
 
 It measures the microphone, not the meaning. Report all of these as known limits when you hand over the variant:

@@ -30,6 +30,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_export_layout_preset
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_export_metadata
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_export_project
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_find_duplicate_takes
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_frame_info
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_frame_to_seconds
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_get_clip_color
@@ -53,6 +54,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_import_layout_preset
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_import_media
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_import_project
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_index_clips
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_ingest_media
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_ingest_with_bins
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_install_extras_package

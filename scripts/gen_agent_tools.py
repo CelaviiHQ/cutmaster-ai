@@ -304,10 +304,13 @@ ASSIGN: dict[str, list[str]] = {
         # mattes
         "segment_object",
         "estimate_depth",
+        "cutout_subject",
         "place_matte",
         # markers
         "add_timeline_marker",
         "add_timeline_markers",
+        "detect_beats",  # L7-O-019: tempo and beats of the music item
+        "mark_beats",  # L7-O-019: markers on the beats
         "get_timeline_markers",
         "delete_timeline_marker_at_frame",
         "delete_timeline_marker_by_custom_data",
@@ -344,6 +347,8 @@ ASSIGN: dict[str, list[str]] = {
         "set_current_bin",
         "list_clips",
         "search_clips",
+        "index_clips",
+        "find_duplicate_takes",
         "get_clip_info",
         "transcribe_clip",
         "transcribe_folder",
@@ -357,6 +362,7 @@ ASSIGN: dict[str, list[str]] = {
         "analyze_slate",
         # looking at the cut (read only)
         "review_cuts",
+        "find_shot_cuts",
         "contact_sheet",
         "capture_frame",
         "export_current_frame",
@@ -411,6 +417,7 @@ ASSIGN: dict[str, list[str]] = {
         "reveal_in_storage",
         "list_volumes",
         "detect_scene_cuts",
+        "find_shot_cuts",
         "detect_vfr",
         "auto_sync_audio",
         "auto_align_clips",
@@ -555,6 +562,8 @@ ASSIGN: dict[str, list[str]] = {
         "export_bin",
         "list_clips",
         "search_clips",
+        "index_clips",
+        "find_duplicate_takes",
         "get_clip_info",
         "rename_clip",
         "move_clips",
@@ -633,6 +642,8 @@ ASSIGN: dict[str, list[str]] = {
         "measure_loudness",
         "measure_loudness_sections",
         "measure_level_under_events",
+        "detect_beats",  # L7-O-019: tempo, beats and bars of music; ducking and cuts to the beat
+        "mark_beats",  # L7-O-019
         "list_loudness_standards",
         "plan_mix",
         "render_mix",
@@ -705,6 +716,7 @@ ASSIGN: dict[str, list[str]] = {
         "chroma_key",
         "segment_object",
         "estimate_depth",
+        "cutout_subject",
         "place_matte",
         "place_title_on_track",
         "set_title_text",
@@ -764,6 +776,8 @@ ASSIGN: dict[str, list[str]] = {
     "cut-reviewer": COMMON_READ_ONLY
     + [
         "review_cuts",
+        "find_shot_cuts",
+        "job_status",  # find_shot_cuts is a background job; its result is read here
         "contact_sheet",
         "capture_frame",
         "timeline_critique",

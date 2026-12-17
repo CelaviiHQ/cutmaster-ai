@@ -92,6 +92,7 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_cut_prepare` | write | editor |
 | `cutmaster_cut_review` | read | editor, cut-reviewer |
 | `cutmaster_cut_validate_plan` | read | editor, cut-reviewer |
+| `cutmaster_cutout_subject` | write | editor, vfx |
 | `cutmaster_decompose_compound_clip` | destructive | editor |
 | `cutmaster_delete_all_render_jobs` | destructive | delivery |
 | `cutmaster_delete_bins` | destructive | producer |
@@ -125,6 +126,7 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_describe_api` | read | producer |
 | `cutmaster_describe_shot` | read | colorist, editor |
 | `cutmaster_describe_tool` | read | colorist, editor, conform, delivery, producer, sound, vfx, grade-match-verifier, cut-reviewer |
+| `cutmaster_detect_beats` | read | editor, sound |
 | `cutmaster_detect_scene_cuts` | write | editor, conform |
 | `cutmaster_detect_vfr` | read | conform, producer |
 | `cutmaster_duplicate_timeline` | write | editor, conform |
@@ -151,7 +153,9 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_export_timeline` | write | editor, conform |
 | `cutmaster_extract_timeline_audio` | write | sound |
 | `cutmaster_finalize_take` | destructive | editor |
+| `cutmaster_find_duplicate_takes` | read | editor, producer |
 | `cutmaster_find_magic_masks` | read | vfx |
+| `cutmaster_find_shot_cuts` | read | editor, conform, cut-reviewer |
 | `cutmaster_flatten_multicam` | destructive | editor |
 | `cutmaster_frame_info` | read | colorist, editor, conform, delivery, producer, sound, vfx, grade-match-verifier, cut-reviewer |
 | `cutmaster_frame_to_seconds` | read | colorist, editor, conform, delivery, producer, sound, vfx, grade-match-verifier, cut-reviewer |
@@ -284,6 +288,7 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_import_timeline` | write | editor, conform |
 | `cutmaster_import_timeline_checked` | write | editor, conform |
 | `cutmaster_import_timeline_file` | write | conform |
+| `cutmaster_index_clips` | write | editor, producer |
 | `cutmaster_ingest_media` | write | producer |
 | `cutmaster_ingest_with_bins` | write | producer |
 | `cutmaster_insert_audio_at_playhead` | write | sound |
@@ -300,7 +305,7 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_install_lut_file` | write | colorist |
 | `cutmaster_install_script` | write | vfx |
 | `cutmaster_is_rendering` | read | delivery, producer |
-| `cutmaster_job_status` | read | colorist, editor, conform, delivery, producer, sound, vfx |
+| `cutmaster_job_status` | read | colorist, editor, conform, delivery, producer, sound, vfx, cut-reviewer |
 | `cutmaster_link_full_resolution_media` | destructive | conform, producer |
 | `cutmaster_link_proxy_media` | write | conform, producer |
 | `cutmaster_list_available_effects` | read | editor, vfx |
@@ -342,6 +347,7 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_load_render_preset` | write | delivery |
 | `cutmaster_load_version` | destructive | colorist |
 | `cutmaster_lut_library_status` | read | colorist |
+| `cutmaster_mark_beats` | write | editor, sound |
 | `cutmaster_match_look` | write | colorist |
 | `cutmaster_match_to_reference` | write | colorist |
 | `cutmaster_measure_frame` | read | colorist, grade-match-verifier |

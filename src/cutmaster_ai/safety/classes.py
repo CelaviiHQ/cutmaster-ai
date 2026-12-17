@@ -131,7 +131,10 @@ READ_EXACT = frozenset(
         "transcription_capabilities",  # L2 Phase 3
         "capture_frame",  # L7-P-002: returns an image; nothing persists
         "contact_sheet",  # L7-P-004: Resolve unchanged; saves the sheet under resolve-exports
+        "find_duplicate_takes",  # L7-O-017: Resolve unchanged; saves one contact sheet per group under resolve-exports
         "review_cuts",  # L7-P-005: as contact_sheet
+        "find_shot_cuts",  # L7-O-018: reads a media file; Resolve unchanged, nothing written
+        "detect_beats",  # L7-O-019: ffmpeg decode and librosa on a media file; Resolve unchanged, nothing written
         "cut_digest",  # L8-E-033: pages of the stored digest
         "cut_validate_plan",  # L8-E-034: pure check of a plan against the digest
         "cut_review",  # L8-E-036: writes one HTML file under the run folder, no Resolve
@@ -177,6 +180,9 @@ WRITE_EXACT = frozenset(
         "place_matte",  # L7-O-009: imports a matte clip and appends it on the track above its source
         "segment_object",  # L7-O-006: background job; writes matte clips and a debug sheet to disk
         "estimate_depth",  # L7-O-008: background job; writes a depth clip and a preview sheet to disk
+        "cutout_subject",  # L7-O-015: background job; writes a matte clip and a preview sheet to disk
+        "index_clips",  # L7-O-016: background job; writes the local frame index and thumbnails to the cache folder
+        "mark_beats",  # L7-O-019: adds timeline markers on the beats of a music item, read back
         "create_subtitles_from_audio",
         "attenuate_lut",  # L4-P-019: writes a new file under <master>/MCP/
         "detect_scene_cuts",
@@ -299,6 +305,8 @@ OPEN_WORLD = frozenset(
         "run_write",
         "segment_object",  # L7-O-006: the first run downloads the SAM 2.1 weights from huggingface.co
         "estimate_depth",  # L7-O-008: the first run downloads Depth Anything V2 Small from huggingface.co
+        "cutout_subject",  # L7-O-015: the first run downloads the BiRefNet ONNX weights (about 1 GB) from huggingface.co
+        "index_clips",  # L7-O-016: the first run downloads SigLIP 2 (and Florence-2 for captions) from huggingface.co; no frame is sent
         "suggest_markers",
         "timeline_critique",
         "transcribe_timeline",

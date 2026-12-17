@@ -13,6 +13,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_review
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_validate_plan
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_describe_tool
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_find_shot_cuts
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_frame_info
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_frame_to_seconds
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_get_clip_info
@@ -30,6 +31,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_get_track_info
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_get_track_name
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_get_version
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_job_status
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_list_clips
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_list_timeline_items
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_list_timelines
