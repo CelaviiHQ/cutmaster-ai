@@ -331,13 +331,10 @@ class Predictor:
             sess = proc_.init_video_session(
                 video=pil, inference_device=self.device, dtype=torch.float32
             )
-            kw = {
-                "inference_session": sess,
-                "frame_idx": ref,
-                "obj_ids": 1,
-                "input_points": [[points]],
-                "input_labels": [[labels]],
-            }
+            kw = {"inference_session": sess, "frame_idx": ref, "obj_ids": 1}
+            if points:  # a box-only prompt (a detector's box, L7-O-014) carries no points
+                kw["input_points"] = [[points]]
+                kw["input_labels"] = [[labels]]
             if box is not None:
                 kw["input_boxes"] = [[list(box)]]
             proc_.add_inputs_to_inference_session(**kw)
@@ -393,7 +390,7 @@ def _check_objects(objects: Sequence[ObjectPrompt], count: int, size: tuple[int,
                 )
         if o.box is not None:
             x0, y0, x1, y1 = o.box
-            if not (0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h):
+            if not (0 <= x0 < x1 <= w + 1e-6 and 0 <= y0 < y1 <= h + 1e-6):
                 raise InvalidAddress(
                     f"object {o.name!r}: box {list(o.box)} must be x0<x1, y0<y1 inside {w}x{h}"
                 )

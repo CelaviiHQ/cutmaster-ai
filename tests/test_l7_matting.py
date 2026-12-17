@@ -410,6 +410,13 @@ class SrcItem(Item):
         self.src_start = src_start
         self.src_end = src_start + (self._end - self._start) if src_end is None else src_end
 
+    left_offset = None  # set it to make GetLeftOffset differ from GetSourceStartFrame
+
+    def GetLeftOffset(self):
+        if self.left_offset is not None:
+            return self.left_offset
+        return self.src_start - (86400 if self.src_start >= 86400 else 0)  # frames into the clip
+
     def GetSourceStartFrame(self):
         return self.src_start
 
@@ -560,6 +567,31 @@ def test_matte_timecode_follows_the_clips_start_timecode(seg_shot):
     assert snap["state"] == "done", snap.get("error")
     assert snap["result"]["mattes"][0]["start_timecode"] == "01:00:00:05"
     assert sam_calls()[0]["n"] == 4  # file frames 5..8, so the decode started in the right place
+
+
+def test_the_source_start_comes_from_the_left_offset_not_get_source_start_frame(seg_shot):
+    # GetSourceStartFrame reads one frame off (and here is timecode-based); GetLeftOffset is exact
+    seg_shot.clip.props["Start TC"] = "01:00:00:00"
+    seg_shot.item.src_start, seg_shot.item.src_end = 86400 + 4, 86400 + 14
+    seg_shot.item.left_offset = 3
+    started = run_segment(seg_shot, first_frame=2, last_frame=5)
+    assert started["start_timecode"] == "01:00:00:05"  # clip TC + 3 into the clip + 2
+    wait_for(started["job_id"])
+    assert sam_calls()[0]["n"] == 4
+    # a clip that starts at 00:00:00:00 and reports a 0-based GetSourceStartFrame is not shifted
+    seg_shot.clip.props["Start TC"] = "00:00:00:00"
+    seg_shot.item.src_start, seg_shot.item.src_end, seg_shot.item.left_offset = 5, 15, 5
+    assert run_segment(seg_shot)["start_timecode"] == "00:00:00:05"
+
+
+def test_an_item_with_no_left_offset_is_refused_not_read_as_frame_zero(seg_shot):
+    seg_shot.item.GetLeftOffset = lambda: None
+    before = len(jobs.list_jobs())
+    with pytest.raises(InvalidAddress, match="no left offset"):
+        run_segment(seg_shot)
+    assert len(jobs.list_jobs()) == before
+    seg_shot.item.GetLeftOffset = lambda: 2.0000001  # a float from Resolve is rounded, not floored
+    assert run_segment(seg_shot)["start_timecode"] == "00:00:00:02"
 
 
 def test_a_media_pool_clip_is_addressed_by_its_own_frames(seg_shot):
