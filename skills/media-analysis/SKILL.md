@@ -1,6 +1,6 @@
 ---
 name: media-analysis
-description: Read and understand source footage without changing it. Use when asked what is in a clip or timeline, to look at frames, transcribe, describe shots, read on-screen text, check for variable frame rate, find slates, classify audio, or run Resolve's own AI analysis (IntelliSearch, slate, audio classification). Routes to frame capture and contact sheets first (nothing leaves the machine), then transcript, then Gemini-backed description, then Resolve's AI operations. Analysis only.
+description: Read and understand source footage without changing it. Use when asked what is in a clip or timeline, to look at frames, find clips by what is in them, find retakes or duplicate takes, transcribe, describe shots, read on-screen text, check for variable frame rate, find slates, classify audio, or run Resolve's own AI analysis (IntelliSearch, slate, audio classification). Routes to frame capture and contact sheets first (nothing leaves the machine), then transcript, then Gemini-backed description, then Resolve's AI operations. Analysis only.
 ---
 
 # /media-analysis: analyze, never modify
@@ -22,6 +22,8 @@ Pick the cheapest route that answers the question, and name what leaves the mach
 | What does this frame look like? | `cutmaster_capture_frame` (one frame, native size) | No. You look at the image yourself. |
 | What happens across this range? | `cutmaster_contact_sheet` (up to 48 cells, one image) | No |
 | What is in this clip file? | `cutmaster_contact_sheet` with `path`, or `cutmaster_export_clip_thumbnails` | No |
+| Which clips show a phone on a shelf, a door, a dashboard? | `cutmaster_index_clips` once, then `cutmaster_search_clips` with `content=true` (see Search by content) | No. Models run locally; the first run downloads weights from Hugging Face |
+| Which clips are retakes of the same setup? | `cutmaster_find_duplicate_takes` after the index | No |
 | Are the cuts clean? | `cutmaster_review_cuts` (see `review`) | No |
 | Is the media variable frame rate? | `cutmaster_detect_vfr` on the file | No |
 | What was said, with word times? | Resolve's transcript (below), or `cutmaster_cut_prepare` (Deepgram) | Audio goes to Deepgram on the second route only |
@@ -31,6 +33,16 @@ Pick the cheapest route that answers the question, and name what leaves the mach
 **Host vision first.** `cutmaster_capture_frame` and `cutmaster_contact_sheet` return an image you look at with your own model. They need no Gemini key. With no `GEMINI_API_KEY` set, the route still completes: look at the frames and describe them yourself. The Gemini-backed tools are for when the user wants a stored written description; they refuse without the key and say so.
 
 Frame tools read the viewer's processed output, so grade, Fusion and titles are in the picture. `cutmaster_capture_frame` needs Resolve 21.1.2 or later to leave the playhead and page alone. `cutmaster_contact_sheet` uses Resolve's own labelled grid when it needs Resolve 21.2 or later and tiles frames with ffmpeg below that (the legend says which frame is in which cell). `cutmaster_export_clip_thumbnails` needs Resolve 21.2 or later and has no fallback.
+
+## Search by content and duplicate takes
+
+Fully offline, no API key, nothing leaves the machine apart from the one-time model download (SigLIP 2 Apache-2.0; Florence-2 captions MIT; the results name the licence of the model that ran). Needs `pip install 'cutmaster-ai[search]'` and ffmpeg.
+
+1. `cutmaster_index_clips` for a bin (or the whole pool). It is a background job: it returns a `job_id`, so say "started", then poll `cutmaster_job_status` until it is done. It reads each clip's file, never changes it or Resolve. It skips what is already indexed (same path, size and modification time), so run it again after an import. `caption=true` also writes a sentence per frame. Measured on Apple silicon: about 0.4 s per short clip without captions and about 1.7 s with them (including loading Florence-2), plus one model load per run.
+2. `cutmaster_search_clips` with `content=true` and a sentence ("a man pouring coffee at a counter"). Use `limit` 5 to 10. Each row has the best-matching frame's `frame_time`, `frame` and `frame_path` (a JPEG: look at it before you trust the match) and the caption when there is one. The `score` is SigLIP's own probability and runs low for short prompts (correct top hits have scored 0.006 and 0.034), so read the order and look at the returned `frame_path` to judge a match: it is the evidence, not the number. A concept that is absent from the footage scores about 0.000. A longer, caption-like sentence ("a man holding a smartphone at a cash register") scores much higher than a short noun phrase. `unindexed` says how many clips in scope the index has not seen.
+3. `cutmaster_find_duplicate_takes` groups clips that are near-identical (retakes of one setup) and writes one contact sheet per group. Look at each sheet before acting. The default threshold 0.95 catches retakes of one framing; 0.90 also brings in other angles of the same place. It changes nothing in Resolve. To mark a group, ask first, then call `cutmaster_set_clip_color` once per clip id in the group: that is a separate write.
+
+If the tool says no clip has been indexed (code `INDEX_NOT_BUILT`; the message itself tells you to run `cutmaster_index_clips`), run step 1. If it says the scope has no video clips, the bin holds only audio, timelines or compound clips: pick another bin. If it says `VISUAL_INDEX_UNAVAILABLE`, quote its install line. Offline media is skipped with a reason in the job result.
 
 ## Transcripts
 

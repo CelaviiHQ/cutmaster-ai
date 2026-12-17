@@ -40,7 +40,7 @@ from ..errors import (
 )
 from ..resolve import _boilerplate, _ser, known_build_string, resolve_safe_dir_ex
 from ..safety.destructive import register_destructive
-from ..utils import jobs, jobwait, proc
+from ..utils import jobs, jobwait, proc, visual_index
 from ..utils import paths as _paths
 
 REEL_NAME_HINT = (
@@ -790,19 +790,35 @@ def cutmaster_list_clips(bin_path: str = "", folder_id: str = "") -> str:
 @mcp.tool
 @safe_resolve_call
 def cutmaster_search_clips(
-    query: str, bin_path: str = "", folder_id: str = "", limit: int = 50
+    query: str,
+    bin_path: str = "",
+    folder_id: str = "",
+    limit: int = 50,
+    content: bool = False,
 ) -> str:
-    """Search for clips by name substring (case-insensitive), including sub-bins.
+    """Search for clips by name substring (case-insensitive), or by what is in them, including sub-bins.
 
     One row per clip: same-name clips in different bins are different clips.
     ``limit`` caps the rows returned; when more clips match, ``truncated`` is
     true and ``total`` is the full match count.
 
+    ``content=True`` searches the pictures instead of the names, fully offline: the
+    query is a sentence ("a phone on a shelf") scored against frames already indexed
+    by ``cutmaster_index_clips`` (run that first; nothing here sends a frame
+    anywhere). Rows are ranked best first, and each adds ``score`` (0..1, SigLIP's
+    own probability, so most good matches sit well under 0.5; the order is what
+    counts), ``frame_time`` (seconds into the file) and ``frame`` (file frame) of
+    the best-matching frame, ``frame_path`` (a JPEG you can look at) and
+    ``caption`` when the index was built with captions. Use a small ``limit`` (5 to
+    10): every indexed clip is scored, so the tail is noise. ``unindexed`` counts
+    clips in scope the index has not seen. ``licence`` names the model.
+
     Args:
-        query: Search string to match against clip names.
+        query: Search string to match against clip names, or a sentence when content is true.
         bin_path: Optionally limit the search to a bin (and its sub-bins).
         folder_id: Bin unique id (preferred).
         limit: Maximum rows to return (default 50).
+        content: Search frame content through the local index instead of names.
     """
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise InvalidAddress("limit must be a positive integer")
@@ -812,6 +828,10 @@ def cutmaster_search_clips(
         prefix = _bin_path(mp, folder).rpartition("/")[0]
     else:
         folder, prefix = mp.GetRootFolder(), ""
+    if content:
+        return json.dumps(
+            _search_by_content(query, list(_walk_with_prefix(folder, prefix)), limit), indent=2
+        )
     needle = query.lower()
     matches, total = [], 0
     for path, clip in _walk_with_prefix(folder, prefix):
@@ -823,6 +843,59 @@ def cutmaster_search_clips(
         {"query": query, "total": total, "truncated": total > len(matches), "matches": matches},
         indent=2,
     )
+
+
+def _search_by_content(query: str, clips: list, limit: int) -> dict:
+    """Rank the indexed clips among ``clips`` (``(bin_path, clip)``) against a sentence."""
+    vi = visual_index
+    video = []
+    for path, clip in clips:
+        props = compat.get_clip_property(clip)
+        if "Video" in (props.get("Type") or "") or props.get("Type") == "Still":
+            video.append((path, clip, props))
+    if not video:
+        raise AddressNotFound(
+            "the scope has no video clips (audio, timelines and compound clips have no frames to search)"
+        )
+    model = vi.active_model()
+    if model is None:
+        raise vi.IndexNotBuilt("no clip has been indexed on this machine yet")
+    status = vi.status()
+    if not status["available"]:
+        raise vi.VisualIndexUnavailable(f"missing: {', '.join(status['missing'])}")
+    entries, rows_by_path, unindexed = [], {}, 0
+    for path, clip, props in video:
+        file_path = props.get("File Path") or ""
+        entry = vi.lookup(file_path, model) if file_path else None
+        if entry is None:
+            unindexed += 1
+            continue
+        entries.append(entry)
+        rows_by_path.setdefault(entry.path, []).append(clip_row(path, clip, props))
+    if not entries:
+        raise vi.IndexNotBuilt(
+            f"none of the {unindexed} video clip(s) in scope is indexed under {model}, the model "
+            "of the last index run"
+        )
+    # The Resolve reads are done: let go of the call gate while the model loads and embeds.
+    with resolve_gate.released(strict=False):
+        ranked = vi.search_entries(query, entries, vi.get_embedder(model))
+    matches = []
+    for hit in ranked[:limit]:
+        row = dict(rows_by_path[hit["path"]].pop(0))
+        row.update({k: v for k, v in hit.items() if k != "path"})
+        matches.append(row)
+    return {
+        "query": query,
+        "mode": "content",
+        "model": model,
+        "licence": vi.licence_of(model),
+        "total": len(ranked),
+        "truncated": len(ranked) > len(matches),
+        "indexed": len(entries),
+        "unindexed": unindexed,
+        "matches": matches,
+    }
 
 
 def _walk_with_prefix(folder, prefix: str):

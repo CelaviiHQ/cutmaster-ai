@@ -16,12 +16,13 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-__all__ = ["MAX_JOBS", "clear_jobs", "job_status", "list_jobs", "start_job"]
+__all__ = ["MAX_JOBS", "clear_jobs", "job_status", "list_jobs", "report_progress", "start_job"]
 
 MAX_JOBS = 100
 
 _lock = threading.Lock()
 _jobs: dict[str, dict] = {}
+_current = threading.local()  # the job a job thread is running, for report_progress
 
 
 def _prune() -> None:
@@ -62,6 +63,7 @@ def start_job(name: str, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> s
     }
 
     def _run() -> None:
+        _current.job = job
         try:
             result = fn(*args, **kwargs)
             with _lock:
@@ -82,6 +84,18 @@ def start_job(name: str, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> s
         _prune()
     thread.start()
     return job_id
+
+
+def report_progress(done: int, total: int) -> None:
+    """From inside a job function: record ``progress: {done, total}`` on the job's status.
+
+    A no-op when called from any other thread, so a plain function that takes it as a callback
+    still works outside a job.
+    """
+    job = getattr(_current, "job", None)
+    if job is not None:
+        with _lock:
+            job["progress"] = {"done": done, "total": total}
 
 
 def job_status(job_id: str) -> dict | None:
