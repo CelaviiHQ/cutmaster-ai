@@ -1,6 +1,6 @@
 ---
 name: masking
-description: Choose how to cut an object out of a shot and carry the matte into Resolve. Use when asked to mask, rotoscope, key, isolate, cut out or separate a person, product, phone screen, hand or background, or to put something behind or in front of a moving subject. Compares Magic Mask, the built-in keyer, SAM 2.1 mattes (cutmaster_segment_object, cutmaster_place_matte) and CorridorKey, and carries the lessons from the validated phone-screen compositing work: one matte per object, check the overlay, keep an occluder on top.
+description: Choose how to cut an object out of a shot and carry the matte into Resolve. Use when asked to mask, rotoscope, key, isolate, cut out or separate a person, product, phone screen, hand or background, or to put something behind or in front of a moving subject. Compares Magic Mask, the built-in keyer, SAM 2.1 mattes (cutmaster_segment_object, cutmaster_place_matte), depth clips (cutmaster_estimate_depth) and CorridorKey, and carries the lessons from the validated phone-screen compositing work: one matte per object, check the overlay, keep an occluder on top.
 ---
 
 # /masking: pick the matte, make it, place it
@@ -17,7 +17,7 @@ If a tool refuses, quote the remediation line its error carries. Do not invent m
 | A subject Resolve can track from a click, and you are at the Color page with the operator | Magic Mask (`cutmaster_create_magic_mask`) | Zero install. It only tracks a mask the operator already seeded in the Magic Mask palette: on an item with no seeded mask it returns `needs_operator` with the steps. Run `cutmaster_find_magic_masks` before a render, because an untracked mask can fail the render. |
 | An object that must come out as a matte file (a phone, a product, a hand, a person on a plain-ish background) and Magic Mask did not hold the edge or cannot be seeded from here | SAM 2.1: `cutmaster_segment_object`, then `cutmaster_place_matte` | Prompts by point and box from the API, no operator. Soft mattes, forward and backward over a range. Optional install: `pip install 'cutmaster-ai[sam]'`. Weights download once on first use. |
 | Hair, glass or motion blur against a green screen, where the keyer leaves a halo | CorridorKey | **Planned, not built.** It will be an adapter over a user-installed CorridorKey that needs a supported GPU. Until it exists use `cutmaster_chroma_key` and SAM. |
-| A depth map | Resolve Studio's own Depth Map effect | A depth tool is not built yet. |
+| A depth map | Resolve Studio's own Depth Map effect first; `cutmaster_estimate_depth` when you need the depth as a clip on disk | The effect and Magic Mask are the zero-dependency route. The tool runs Depth Anything V2 Small outside Resolve and writes a depth clip. Optional install: `pip install 'cutmaster-ai[depth]'`. |
 
 Magic Mask and the chroma keyer live in Resolve and need Resolve Studio. SAM runs outside Resolve, on this machine (Apple `mps`, falling back to `cpu`), and sends no frames anywhere. Its first run downloads the model from huggingface.co (`docs/PRIVACY.md`).
 
@@ -48,9 +48,18 @@ Frame numbers are offsets from the first visible frame of the item (0 is its fir
 - **Re-rendered files play stale in Resolve.** A matte is written under a new name (`-r2`, `-r3`) when the name is taken, so Resolve never plays its cached decode of the old file. Place the new clip.
 - **A model cannot rotoscope for you.** A vision model's corner marks were about 12 px off; use one to grade a result, not to draw it.
 
+## The depth route
+
+Use Resolve Studio's own Depth Map effect (and Magic Mask) when it does the job: no install, no export. Reach for `cutmaster_estimate_depth` when the depth has to exist as a clip on disk, for a Fusion or Color-page matte, a defocus, fog or a relight, or when the built-in effect does not hold the shot.
+
+1. **Start the job.** `cutmaster_estimate_depth` with the timeline item id (or media pool clip id) and the range. It returns a `job_id` at once; poll `cutmaster_job_status`. Same frame-offset rules and refusals as `cutmaster_segment_object` (no retimed item, same rate as the timeline). The model is Depth Anything V2 Small (Apache-2.0); Base and Large are non-commercial and are not offered. About 0.1 to 0.2 seconds per frame on an M-series Mac once the model is loaded; the first run downloads the weights from huggingface.co.
+2. **Open the preview sheet first.** Each cell is the plate over its depth map. The depth should rise smoothly toward the camera, hold its shape from cell to cell and not step in brightness. `mean_frame_change` is the average frame-to-frame change on a 0 to 1 scale; a few thousandths is steady, a few hundredths means flicker.
+3. **Read it as relative depth.** There is no metric scale: near is white (set `invert` for near black), and one range for the whole clip (the 1st to 99th percentile over every frame) keeps it from pumping. Far detail is compressed when a near subject fills the frame; thin edges and glass are soft.
+4. **Place it.** `cutmaster_place_matte` takes the depth clip unchanged: the `place_with` values the job returned, the same track-above, same-frames placement and readback (`delta_frames` 0). The default `gray` output is a picture of depth with 16-bit samples into ProRes luma; `prores4444` puts the depth in the alpha channel, in 8-bit steps.
+
 ## Traps
 
 - Do not render a video-only timeline to check a matte; it can stall Resolve's background renderer. Check frames with `cutmaster_capture_frame`.
 - Matte clips are written at the source's own frame rate. A timeline at another rate is refused rather than conformed silently.
-- SAM is an optional extra. Without it `cutmaster_segment_object` refuses with a remediation naming `cutmaster-ai[sam]`; quote it.
+- SAM is an optional extra. Without it `cutmaster_segment_object` refuses with a remediation naming `cutmaster-ai[sam]`; quote it. Depth is another: `cutmaster_estimate_depth` names `cutmaster-ai[depth]`.
 - Source media is never modified. Mattes are new files under `~/Documents/resolve-exports/mattes`, and `cutmaster_place_matte` adds a track item, nothing else.

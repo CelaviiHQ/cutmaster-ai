@@ -176,6 +176,7 @@ WRITE_EXACT = frozenset(
         "place_title_on_track",  # L5-W-001: makes a nested timeline and appends it on the chosen track
         "place_matte",  # L7-O-009: imports a matte clip and appends it on the track above its source
         "segment_object",  # L7-O-006: background job; writes matte clips and a debug sheet to disk
+        "estimate_depth",  # L7-O-008: background job; writes a depth clip and a preview sheet to disk
         "create_subtitles_from_audio",
         "attenuate_lut",  # L4-P-019: writes a new file under <master>/MCP/
         "detect_scene_cuts",
@@ -297,6 +298,7 @@ OPEN_WORLD = frozenset(
         "run_read",
         "run_write",
         "segment_object",  # L7-O-006: the first run downloads the SAM 2.1 weights from huggingface.co
+        "estimate_depth",  # L7-O-008: the first run downloads Depth Anything V2 Small from huggingface.co
         "suggest_markers",
         "timeline_critique",
         "transcribe_timeline",

@@ -61,6 +61,13 @@ Skills and agents under `skills/` and `agents/` that adapt upstream wording cred
 - Model: SAM 2.1 (Segment Anything Model 2.1) from Meta AI, `facebook/sam2.1-hiera-{tiny,small,base-plus,large}`. Licence: Apache-2.0, for the model weights and the code. Weights are downloaded by the user's own run into the Hugging Face cache; none are in this repository or the wheel.
 - Runtime: Hugging Face `transformers` (Apache-2.0), `Sam2VideoModel` and `Sam2VideoProcessor`, and PyTorch (BSD-3-Clause), installed only by the optional `[sam]` extra.
 
+## Depth Anything V2 Small
+
+- `src/cutmaster_ai/utils/depth.py` and `cutmaster_estimate_depth` (L7-O-008) run one external monocular depth model through Hugging Face `transformers` (`AutoImageProcessor`, `AutoModelForDepthEstimation`). The code is written for this package; only the model is third party.
+- Model: Depth Anything V2 Small, `depth-anything/Depth-Anything-V2-Small-hf` (Lihe Yang et al., HKU and TikTok). Licence: Apache-2.0 for the Small checkpoint (model card licence field read from the Hub API 2026-12-16). The Base and Large checkpoints of the same family are CC-BY-NC-4.0 (non commercial), so the tool does not offer them. Weights are downloaded by the user's own run into the Hugging Face cache; none are in this repository or the wheel.
+- Not wired: Video Depth Anything (Video-Depth-Anything-Small is Apache-2.0, Large is non commercial). It is not on PyPI, so it would need a git clone of its source; see the L7-O-008 status.
+- Runtime: Hugging Face `transformers` (Apache-2.0) and PyTorch (BSD-3-Clause), installed only by the optional `[depth]` extra.
+
 ## Blackmagic Design
 
 DaVinci Resolve, its scripting README, `DaVinciResolveScript.pyi` stub, changelog and manual are Blackmagic Design's. None of them is copied into this repository. `src/cutmaster_ai/ledger/surfaces/` holds a list of `Class.method` names derived from the stub, and `docs/RESOLVE_COMPAT.md` and `docs/api-limitations.md` state facts from the documentation in our own words. "DaVinci Resolve", "Fusion" and "Fairlight" are trademarks of Blackmagic Design Pty Ltd; this project is not affiliated with or endorsed by Blackmagic Design.

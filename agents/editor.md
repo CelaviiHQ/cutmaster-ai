@@ -60,6 +60,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_describe_tool
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_detect_scene_cuts
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_duplicate_timeline
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_estimate_depth
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_export_current_frame
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_export_timeline
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_finalize_take

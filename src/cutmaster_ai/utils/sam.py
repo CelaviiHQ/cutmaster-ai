@@ -50,6 +50,7 @@ __all__ = [
     "sam_status",
     "segment_video",
     "upscale_mask",
+    "write_png",
 ]
 
 #: Size name -> Hugging Face model id. ``small`` is what the validated workflow used.
@@ -494,6 +495,41 @@ def iter_matte_frames(seg: Segmentation, name: str, width: int, height: int) -> 
 # ---------------------------------------------------------------------------
 
 
+def write_png(rgb, out_path: str) -> None:
+    """Write an ``(h, w, 3)`` uint8 array as a PNG through ffmpeg (no imaging library needed)."""
+    sheet = np.ascontiguousarray(rgb, dtype=np.uint8)
+    ffmpeg = proc.which_tool("ffmpeg")
+    if not ffmpeg:
+        raise ResolveError("ffmpeg was not found; install it (brew install ffmpeg)")
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    work = tempfile.mkdtemp(prefix="cm-sheet-")
+    try:
+        raw = os.path.join(work, "sheet.rgb")
+        sheet.tofile(raw)
+        res = proc.safe_run(
+            proc.ffmpeg_cmd(
+                "-y",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-s",
+                f"{sheet.shape[1]}x{sheet.shape[0]}",
+                "-i",
+                raw,
+                "-frames:v",
+                "1",
+                out_path,
+                ffmpeg=ffmpeg,
+            ),
+            timeout=60,
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if not res.ok:
+        raise ResolveError(f"ffmpeg could not write the PNG: {(res.stderr or '')[-300:]}")
+
+
 def debug_sheet(
     seg: Segmentation, out_path: str, *, tiles: int = 8, cols: int = 4, tile_width: int = 427
 ) -> dict:
@@ -525,36 +561,7 @@ def debug_sheet(
     for idx, cell in enumerate(cells):
         r, c = divmod(idx, cols)
         sheet[r * th : (r + 1) * th, c * tw : (c + 1) * tw] = cell
-    ffmpeg = proc.which_tool("ffmpeg")
-    if not ffmpeg:
-        raise ResolveError("ffmpeg was not found; install it (brew install ffmpeg)")
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    work = tempfile.mkdtemp(prefix="cm-sheet-")
-    try:
-        raw = os.path.join(work, "sheet.rgb")
-        sheet.tofile(raw)
-        res = proc.safe_run(
-            proc.ffmpeg_cmd(
-                "-y",
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgb24",
-                "-s",
-                f"{sheet.shape[1]}x{sheet.shape[0]}",
-                "-i",
-                raw,
-                "-frames:v",
-                "1",
-                out_path,
-                ffmpeg=ffmpeg,
-            ),
-            timeout=60,
-        )
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    if not res.ok:
-        raise ResolveError(f"ffmpeg could not write the debug sheet: {(res.stderr or '')[-300:]}")
+    write_png(sheet, out_path)
     return {
         "path": out_path,
         "cols": cols,

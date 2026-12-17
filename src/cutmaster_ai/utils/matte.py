@@ -16,6 +16,10 @@ timecode differ from what was asked for. ffmpeg is the user's own install (``pro
 Mask frames are 2-D arrays of one shape: ``uint8`` 0..255, or ``float`` 0..1 (what a model's
 sigmoid gives). The writer never resizes: size the masks to the source before writing.
 
+``bits=16`` keeps 16 bits per sample into the encoder (``uint16`` 0..65535 is accepted too). The
+``gray`` form then holds the full 10 bits of ProRes luma, which a smooth depth ramp needs to avoid
+banding; the alpha of ``prores4444`` still quantises to 8 bits of steps through ffmpeg's alphamerge.
+
 A file is never overwritten: when the name is taken the clip is written as ``name-r2.mov``,
 ``name-r3.mov`` and so on, because Resolve plays its cached decode of a re-rendered file.
 """
@@ -64,6 +68,21 @@ def _as_uint8(frame) -> np.ndarray:
     if arr.dtype == np.bool_:
         return arr.astype(np.uint8) * 255
     raise InvalidAddress(f"a matte frame must be uint8 0..255 or float 0..1; got {arr.dtype}")
+
+
+def _as_uint16(frame) -> np.ndarray:
+    arr = np.asarray(frame)
+    if arr.ndim != 2:
+        raise InvalidAddress(f"a matte frame must be 2-D (height, width); got shape {arr.shape}")
+    if arr.dtype == np.uint16:
+        return arr
+    if arr.dtype == np.uint8:
+        return arr.astype(np.uint16) * 257
+    if arr.dtype.kind == "f":
+        return (np.clip(arr, 0.0, 1.0) * 65535.0 + 0.5).astype(np.uint16)
+    if arr.dtype == np.bool_:
+        return arr.astype(np.uint16) * 65535
+    raise InvalidAddress(f"a matte frame must be uint8, uint16 or float 0..1; got {arr.dtype}")
 
 
 def _fps_fraction(fps) -> Fraction:
@@ -124,6 +143,7 @@ def write_matte(
     start_timecode: str | None = None,
     drop_frame: bool = False,
     expected_frames: int | None = None,
+    bits: int = 8,
 ) -> dict:
     """Write soft mask ``frames`` as a ProRes matte clip and read it back.
 
@@ -136,6 +156,7 @@ def write_matte(
             ``None`` writes ``00:00:00:00``.
         drop_frame: Only used when ``start_timecode`` is ``None`` (the colon is then a semicolon).
         expected_frames: When given, the writer refuses unless it was handed exactly this many.
+        bits: 8 (the default) or 16, the sample depth handed to ffmpeg; see the module notes.
 
     Returns ``{path, format, frames, fps, width, height, start_timecode, duration_s, codec,
     pix_fmt, alpha, readback}``. ``readback`` holds what ffprobe read from the file and
@@ -144,6 +165,8 @@ def write_matte(
     """
     if fmt not in FORMATS:
         raise InvalidAddress(f"fmt must be one of {FORMATS}, got {fmt!r}")
+    if bits not in (8, 16):
+        raise InvalidAddress(f"bits must be 8 or 16, got {bits!r}")
     rate = _fps_fraction(fps)
     rate_text = f"{rate.numerator}/{rate.denominator}"
     option_err = proc.option_like_path_error(out_path)
@@ -164,7 +187,7 @@ def write_matte(
     try:
         with open(raw, "wb") as fh:
             for frame in frames:
-                arr = _as_uint8(frame)
+                arr = _as_uint16(frame) if bits == 16 else _as_uint8(frame)
                 if shape is None:
                     shape = arr.shape
                 elif arr.shape != shape:
@@ -172,7 +195,7 @@ def write_matte(
                         f"frame {count} is {arr.shape[1]}x{arr.shape[0]}; the first was "
                         f"{shape[1]}x{shape[0]}: every matte frame must be one size"
                     )
-                fh.write(np.ascontiguousarray(arr).tobytes())
+                fh.write(np.ascontiguousarray(arr.astype("<u2" if bits == 16 else "u1")).tobytes())
                 count += 1
         if shape is None or count == 0:
             raise InvalidAddress("no frames to write")
@@ -184,7 +207,8 @@ def write_matte(
         tc = start_timecode or frames_to_timecode(0, float(rate), drop_frame)
         size = f"{width}x{height}"
         out_tmp = os.path.join(work, "matte.mov")
-        common = ["-f", "rawvideo", "-pix_fmt", "gray", "-s", size, "-framerate", rate_text]
+        gray_in = "gray16le" if bits == 16 else "gray"
+        common = ["-f", "rawvideo", "-pix_fmt", gray_in, "-s", size, "-framerate", rate_text]
         if fmt == "prores4444":
             args = [
                 "-y",
@@ -196,7 +220,7 @@ def write_matte(
                 "-i",
                 raw,
                 "-filter_complex",
-                "[1:v]format=gray[a];[0:v][a]alphamerge,format=yuva444p10le",
+                f"[1:v]format={gray_in}[a];[0:v][a]alphamerge,format=yuva444p10le",
                 "-frames:v",
                 str(count),
                 "-c:v",
@@ -266,6 +290,7 @@ def write_matte(
         "codec": "prores",
         "pix_fmt": info.get("pix_fmt"),
         "alpha": fmt == "prores4444",
+        "bits": bits,
         "readback": {
             "frames": got_frames,
             "r_frame_rate": got_rate,

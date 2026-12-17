@@ -129,6 +129,7 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_detect_vfr` | read | conform, producer |
 | `cutmaster_duplicate_timeline` | write | editor, conform |
 | `cutmaster_encrypt_dctl` | write | colorist |
+| `cutmaster_estimate_depth` | write | editor, vfx |
 | `cutmaster_execute_lua` | destructive | vfx |
 | `cutmaster_export_aaf` | write | conform |
 | `cutmaster_export_bin` | write | producer |

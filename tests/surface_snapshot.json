@@ -7171,6 +7171,90 @@
     },
     {
       "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Estimate relative depth for a frame range and write it as a depth clip (background job).\n\nResolve Studio's own Depth Map effect and Magic Mask are the zero-dependency route: they need\nno install and no export, so use them first. Use this when you need the depth as a clip on disk\n(for a Fusion or Color-page matte, a defocus, fog or a relight) or when the built-in effect does\nnot hold the shot. The model is Depth Anything V2 Small (Apache-2.0) run through ``transformers``;\nBase and Large of that family are non-commercial and are not offered. It gives relative depth\nonly, with no metric scale: near is white (``invert`` makes near black), and one range for the\nwhole clip (the 1st to 99th percentile over every frame) keeps the brightness from pumping\nbetween frames. The clip has the source range's frame count, fps and start timecode and the\nfile's own size. Returns a ``job_id`` at once: poll ``cutmaster_job_status`` for the clip path,\na preview sheet (each plate over its depth map; look at it first) and the arguments for\n``cutmaster_place_matte``, which places the depth clip above its source unchanged. Needs\n``pip install 'cutmaster-ai[depth]'`` (torch, transformers) and ffmpeg. The first run downloads\nthe weights from huggingface.co once (the Hugging Face cache, or ``CUTMASTER_MODEL_CACHE``).\nRuns on Apple ``mps`` and falls back to ``cpu``. The ``gray`` output keeps 16-bit samples into\nProRes 422 HQ luma (10 bits), which holds a smooth depth ramp; the ``prores4444`` alpha steps\nin 8 bits.",
+      "name": "cutmaster_estimate_depth",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "default": "auto",
+            "description": "``auto`` (mps, then cpu), ``mps``, ``cpu`` or ``cuda``.",
+            "type": "string"
+          },
+          "first_frame": {
+            "default": 0,
+            "description": "First frame of the range.",
+            "type": "integer"
+          },
+          "invert": {
+            "default": false,
+            "description": "False = near is white; True = near is black.",
+            "type": "boolean"
+          },
+          "last_frame": {
+            "default": -1,
+            "description": "Last frame of the range, inclusive; -1 = to the end of the item or clip.",
+            "type": "integer"
+          },
+          "max_dimension": {
+            "default": 1024,
+            "description": "Longest side decoded for the model (0 = the file's own size). The clip is\nwritten at the file's size either way.",
+            "type": "integer"
+          },
+          "model": {
+            "default": "small",
+            "description": "``small`` (Depth Anything V2 Small, Apache-2.0), the only one offered.",
+            "type": "string"
+          },
+          "output": {
+            "default": "gray",
+            "description": "``gray`` (a grayscale clip, the default for a picture of depth) or ``prores4444``\n(depth in the alpha channel).",
+            "type": "string"
+          },
+          "output_dir": {
+            "default": "",
+            "description": "Folder for the clip; empty = ``~/Documents/resolve-exports/mattes``.",
+            "type": "string"
+          },
+          "source": {
+            "description": "Unique id of a timeline item (frames are offsets from its first visible frame; it\nmust not be retimed and must run at the timeline's rate) or of a media pool clip\n(offsets from the clip's first frame).",
+            "type": "string"
+          },
+          "timeline": {
+            "default": "",
+            "description": "Timeline id, name or index holding the item; empty = the current timeline.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:write"
+      ],
+      "title": "Estimate depth"
+    },
+    {
+      "annotations": {
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true,
@@ -19239,7 +19323,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Put a matte clip on the track above its source item, on the same frames, and read it back.\n\nImports the matte (a file path from ``cutmaster_segment_object``, or the id of a clip already in\nthe pool) and appends it as a video-only item so that its first frame sits on the source item's\nframe ``first_frame``. The result reads back track, start, end and duration from the timeline\nand states the offset from the source (``delta_frames`` is 0 when aligned). A ProRes 4444 matte\ncarries its alpha, so on the track above the source it paints white where the object is; use a\n``gray`` matte, or wire the alpha into Fusion MatteControl, to key with it. Adds the track when\nnone exists above; refuses an occupied span, a matte that runs past the item, and a matte whose\nframe rate differs from the timeline's. Uses only AppendToTimeline, AddTrack and import, so it has no build floor of its own.",
+      "description": "Put a matte or depth clip on the track above its source item, on the same frames, and read it back.\n\nImports the matte (a file path from ``cutmaster_segment_object`` or ``cutmaster_estimate_depth``,\nor the id of a clip already in the pool) and appends it as a video-only item so that its first frame sits on the source item's\nframe ``first_frame``. The result reads back track, start, end and duration from the timeline\nand states the offset from the source (``delta_frames`` is 0 when aligned). A ProRes 4444 matte\ncarries its alpha, so on the track above the source it paints white where the object is; use a\n``gray`` matte, or wire the alpha into Fusion MatteControl, to key with it. Adds the track when\nnone exists above; refuses an occupied span, a matte that runs past the item, and a matte whose\nframe rate differs from the timeline's. Uses only AppendToTimeline, AddTrack and import, so it has no build floor of its own.",
       "name": "cutmaster_place_matte",
       "output_schema": {
         "properties": {

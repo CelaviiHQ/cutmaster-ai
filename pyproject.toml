@@ -53,6 +53,13 @@ sam = [
     "accelerate>=1.0",
     "pillow>=10.0",
 ]
+depth = [
+    "numpy>=1.26",
+    "torch>=2.4",
+    "torchvision>=0.19",
+    "transformers>=4.46",
+    "pillow>=10.0",
+]
 all = [
     "cutmaster-ai[ai,interchange,panel,qc]",
 ]

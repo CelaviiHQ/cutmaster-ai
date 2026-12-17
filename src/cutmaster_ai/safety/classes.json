@@ -967,6 +967,14 @@
     "open_world": false,
     "snapshot": "none"
   },
+  "cutmaster_estimate_depth": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": true,
+    "snapshot": "none"
+  },
   "cutmaster_execute_lua": {
     "class": "destructive",
     "code_exec": true,

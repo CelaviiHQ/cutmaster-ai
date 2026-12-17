@@ -16,6 +16,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_create_magic_mask
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_delete_fusion_comp
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_describe_tool
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_estimate_depth
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_execute_lua
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_export_current_frame
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_export_fusion_comp

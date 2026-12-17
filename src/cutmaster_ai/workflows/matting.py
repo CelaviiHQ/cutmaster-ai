@@ -1,12 +1,15 @@
-"""Matting workflows (L7-O-006, L7-O-009): SAM 2.1 mattes from prompts, and placing them.
+"""Matting workflows (L7-O-006, L7-O-008, L7-O-009): SAM 2.1 mattes, depth clips, and placing them.
 
 ``cutmaster_segment_object`` finds the source file and frame range of a timeline item or a media
 pool clip, then runs SAM 2.1 on it in a background job (``utils/jobs.py``) and writes one matte clip
 per object through ``utils/matte.py``. Resolve is read once, before the job starts; the job itself
 never touches Resolve, so the bridge stays free while the model runs.
 
-``cutmaster_place_matte`` imports a matte clip and puts it on the track above its source item, on
-the same frames, and reads back where it landed.
+``cutmaster_estimate_depth`` does the same for a depth clip: Depth Anything V2 Small over a frame
+range in a background job, one range for the whole clip, written through the same writer.
+
+``cutmaster_place_matte`` imports a matte or depth clip and puts it on the track above its source
+item, on the same frames, and reads back where it landed.
 
 Frame numbers in both tools are offsets from the first visible frame of a timeline item (0 = the
 item's first frame on the timeline) or from the first frame of a media pool clip, the same offset
@@ -38,7 +41,7 @@ from ..errors import (
 from ..resolve import _boilerplate, _ser
 from ..tools.media_pool import checked_import
 from ..tools.timeline_mgmt import _append_and_verify, _build_of
-from ..utils import jobs, matte, paths, sam
+from ..utils import depth, jobs, matte, paths, sam
 from .titles import MEDIA_VIDEO, _check_target, _video_snapshot
 
 DEFAULT_MATTE_DIR = os.path.join(os.path.expanduser("~"), "Documents", "resolve-exports", "mattes")
@@ -138,6 +141,26 @@ def _find_source(project, mp, source: str, timeline: str) -> dict:
         "timeline": None,
         "item": None,
     }
+
+
+def _source_range(source: str, timeline: str, first_frame: int, last_frame: int):
+    """``(src, first, last, count, start_tc)``: the file behind ``source`` and the range asked for."""
+    _, project, mp = _boilerplate()
+    src = _find_source(project, mp, source, timeline)
+    if not src["path"] or not os.path.isfile(src["path"]):
+        raise InvalidAddress(
+            f"the media file for {src['name']!r} is not on disk ({src['path'] or 'no path'}); "
+            "relink it first"
+        )
+    first = first_frame
+    last = src["frames"] - 1 if last_frame < 0 else last_frame
+    if first < 0 or last < first or last >= src["frames"]:
+        raise InvalidAddress(
+            f"frames {first}..{last} are outside the source's 0..{src['frames'] - 1}"
+        )
+    first_tc = src["tc_frames"] + src["file_first"] + first
+    start_tc = addressing.frames_to_timecode(first_tc, src["fps"], src["drop"])
+    return src, first, last, last - first + 1, start_tc
 
 
 def _parse_object(raw, default_frame: int, index: int) -> sam.ObjectPrompt:
@@ -291,20 +314,7 @@ def segment_object(
     if not status["available"]:
         raise sam.SamUnavailable(f"missing: {', '.join(status['missing'])}")
 
-    _, project, mp = _boilerplate()
-    src = _find_source(project, mp, source, timeline)
-    if not src["path"] or not os.path.isfile(src["path"]):
-        raise InvalidAddress(
-            f"the media file for {src['name']!r} is not on disk ({src['path'] or 'no path'}); "
-            "relink it first"
-        )
-    first = first_frame
-    last = src["frames"] - 1 if last_frame < 0 else last_frame
-    if first < 0 or last < first or last >= src["frames"]:
-        raise InvalidAddress(
-            f"frames {first}..{last} are outside the source's 0..{src['frames'] - 1}"
-        )
-    count = last - first + 1
+    src, first, last, count, start_tc = _source_range(source, timeline, first_frame, last_frame)
     default_prompt = first if prompt_frame < 0 else prompt_frame
     prompts = []
     for i, raw in enumerate(objects):
@@ -316,8 +326,6 @@ def segment_object(
         obj.frame -= first  # an index into the decoded range from here on
         prompts.append(obj)
 
-    first_tc = src["tc_frames"] + src["file_first"] + first
-    start_tc = addressing.frames_to_timecode(first_tc, src["fps"], src["drop"])
     stem_src = Path(src["path"]).stem
     stem = f"{stem_src}_{first}-{last}"
     base = paths.confine_output_path(output_dir or DEFAULT_MATTE_DIR)
@@ -418,6 +426,214 @@ def cutmaster_segment_object(
                 prompt_frame=prompt_frame,
                 model=model,
                 output=output,
+                output_dir=output_dir,
+                max_dimension=max_dimension,
+                device=device,
+                timeline=timeline,
+            )
+        ),
+        indent=2,
+    )
+
+
+# ---------------------------------------------------------------------------
+# cutmaster_estimate_depth
+# ---------------------------------------------------------------------------
+
+
+def _depth_job(spec: dict) -> dict:
+    """Runs on the job thread: the depth model, one range for the clip, the preview, the clip."""
+    started = time.monotonic()
+    est = depth.estimate_video(
+        spec["path"],
+        spec["file_first"] + spec["first"],
+        spec["count"],
+        model=spec["model"],
+        device=spec["device"],
+        max_dimension=spec["max_dimension"],
+    )
+    low, high = depth.clip_range(est.raw)
+    warnings = list(est.notes)
+    if high - low <= 1e-6:
+        warnings.append(
+            "the model found no depth range in this clip (a flat or empty picture); the clip is black"
+        )
+    width, height = est.source_size
+    out_dir = spec["out_dir"]
+    sheet = depth.preview_sheet(
+        est, low, high, spec["invert"], os.path.join(out_dir, f"{spec['stem']}-depth-preview.png")
+    )
+    written = matte.write_matte(
+        depth.iter_depth_frames(est, low, high, spec["invert"], width, height),
+        os.path.join(out_dir, f"{spec['stem']}-depth.mov"),
+        fps=spec["fps"],
+        fmt=spec["fmt"],
+        start_timecode=spec["start_tc"],
+        expected_frames=spec["count"],
+        bits=16,
+    )
+    total = time.monotonic() - started
+    return {
+        "depth": {
+            "path": written["path"],
+            "format": written["format"],
+            "frames": written["frames"],
+            "start_timecode": written["start_timecode"],
+            "near": "black" if spec["invert"] else "white",
+            "bits": written["bits"],
+            "range": {
+                "low": round(low, 4),
+                "high": round(high, 4),
+                "percentiles": [1, 99],
+                "scope": "one range for every frame of the clip",
+            },
+            "mean_frame_change": depth.frame_change(est.raw, low, high),
+        },
+        "preview": sheet,
+        "model": est.model,
+        "licence": depth.LICENCES.get(est.model),
+        "device": est.device,
+        "frames": spec["count"],
+        "decoded_size": list(est.size),
+        "depth_size": list(est.depth_size),
+        "matte_size": [width, height],
+        "seconds": {
+            "model": round(est.seconds, 2),
+            "total": round(total, 2),
+            "model_per_frame": round(est.seconds / spec["count"], 3),
+        },
+        "place_with": {
+            "tool": "cutmaster_place_matte",
+            "matte_clip": written["path"],
+            "source": spec["source_id"],
+            "first_frame": spec["first"],
+        },
+        "warnings": warnings,
+    }
+
+
+def estimate_depth(
+    *,
+    source: str,
+    first_frame: int = 0,
+    last_frame: int = -1,
+    model: str = depth.DEFAULT_MODEL,
+    output: str = "gray",
+    invert: bool = False,
+    output_dir: str = "",
+    max_dimension: int = depth.DEFAULT_MAX_DIMENSION,
+    device: str = "auto",
+    timeline: str = "",
+) -> dict:
+    """The plain function behind ``cutmaster_estimate_depth``; starts the job, returns its id."""
+    if output not in matte.FORMATS:
+        raise InvalidAddress(f"output must be one of {matte.FORMATS}, got {output!r}")
+    for label, value in (("first_frame", first_frame), ("last_frame", last_frame)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise InvalidAddress(f"{label} must be a whole number, got {value!r}")
+    model_name = depth.model_id(model)  # refuse an unknown model before Resolve is read
+    status = depth.depth_status()
+    if not status["available"]:
+        raise depth.DepthUnavailable(f"missing: {', '.join(status['missing'])}")
+
+    src, first, last, count, start_tc = _source_range(source, timeline, first_frame, last_frame)
+    stem_src = Path(src["path"]).stem
+    base = paths.confine_output_path(output_dir or DEFAULT_MATTE_DIR)
+    out_dir = os.path.join(base, f"{stem_src}-{int(time.time())}")
+    spec = {
+        "path": src["path"],
+        "file_first": src["file_first"],
+        "first": first,
+        "count": count,
+        "model": model,
+        "device": device,
+        "max_dimension": max_dimension,
+        "invert": bool(invert),
+        "out_dir": out_dir,
+        "stem": f"{stem_src}_{first}-{last}",
+        "fps": src["fps"],
+        "fmt": output,
+        "start_tc": start_tc,
+        "source_id": src["id"],
+    }
+    job_id = jobs.start_job("estimate_depth", _depth_job, spec)
+    return {
+        "job_id": job_id,
+        "state": "running",
+        "poll": "cutmaster_job_status",
+        "source": {"kind": src["kind"], "id": src["id"], "name": src["name"], "path": src["path"]},
+        "range": {"first_frame": first, "last_frame": last, "frames": count, "fps": src["fps"]},
+        "model": model_name,
+        "licence": depth.LICENCES[model_name],
+        "output": output,
+        "near": "black" if invert else "white",
+        "output_dir": out_dir,
+        "start_timecode": start_tc,
+        "note": (
+            "The depth model runs in the background and never touches Resolve. The job result "
+            "gives the depth clip, a preview sheet (look at it first) and the place_with arguments."
+        ),
+    }
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_estimate_depth(
+    source: str,
+    first_frame: int = 0,
+    last_frame: int = -1,
+    model: str = "small",
+    output: str = "gray",
+    invert: bool = False,
+    output_dir: str = "",
+    max_dimension: int = 1024,
+    device: str = "auto",
+    timeline: str = "",
+) -> str:
+    """Estimate relative depth for a frame range and write it as a depth clip (background job).
+
+    Resolve Studio's own Depth Map effect and Magic Mask are the zero-dependency route: they need
+    no install and no export, so use them first. Use this when you need the depth as a clip on disk
+    (for a Fusion or Color-page matte, a defocus, fog or a relight) or when the built-in effect does
+    not hold the shot. The model is Depth Anything V2 Small (Apache-2.0) run through ``transformers``;
+    Base and Large of that family are non-commercial and are not offered. It gives relative depth
+    only, with no metric scale: near is white (``invert`` makes near black), and one range for the
+    whole clip (the 1st to 99th percentile over every frame) keeps the brightness from pumping
+    between frames. The clip has the source range's frame count, fps and start timecode and the
+    file's own size. Returns a ``job_id`` at once: poll ``cutmaster_job_status`` for the clip path,
+    a preview sheet (each plate over its depth map; look at it first) and the arguments for
+    ``cutmaster_place_matte``, which places the depth clip above its source unchanged. Needs
+    ``pip install 'cutmaster-ai[depth]'`` (torch, transformers) and ffmpeg. The first run downloads
+    the weights from huggingface.co once (the Hugging Face cache, or ``CUTMASTER_MODEL_CACHE``).
+    Runs on Apple ``mps`` and falls back to ``cpu``. The ``gray`` output keeps 16-bit samples into
+    ProRes 422 HQ luma (10 bits), which holds a smooth depth ramp; the ``prores4444`` alpha steps
+    in 8 bits.
+
+    Args:
+        source: Unique id of a timeline item (frames are offsets from its first visible frame; it
+            must not be retimed and must run at the timeline's rate) or of a media pool clip
+            (offsets from the clip's first frame).
+        first_frame: First frame of the range.
+        last_frame: Last frame of the range, inclusive; -1 = to the end of the item or clip.
+        model: ``small`` (Depth Anything V2 Small, Apache-2.0), the only one offered.
+        output: ``gray`` (a grayscale clip, the default for a picture of depth) or ``prores4444``
+            (depth in the alpha channel).
+        invert: False = near is white; True = near is black.
+        output_dir: Folder for the clip; empty = ``~/Documents/resolve-exports/mattes``.
+        max_dimension: Longest side decoded for the model (0 = the file's own size). The clip is
+            written at the file's size either way.
+        device: ``auto`` (mps, then cpu), ``mps``, ``cpu`` or ``cuda``.
+        timeline: Timeline id, name or index holding the item; empty = the current timeline.
+    """
+    return json.dumps(
+        _ser(
+            estimate_depth(
+                source=source,
+                first_frame=first_frame,
+                last_frame=last_frame,
+                model=model,
+                output=output,
+                invert=invert,
                 output_dir=output_dir,
                 max_dimension=max_dimension,
                 device=device,
@@ -592,10 +808,10 @@ def cutmaster_place_matte(
     track_index: int = 0,
     timeline: str = "",
 ) -> str:
-    """Put a matte clip on the track above its source item, on the same frames, and read it back.
+    """Put a matte or depth clip on the track above its source item, on the same frames, and read it back.
 
-    Imports the matte (a file path from ``cutmaster_segment_object``, or the id of a clip already in
-    the pool) and appends it as a video-only item so that its first frame sits on the source item's
+    Imports the matte (a file path from ``cutmaster_segment_object`` or ``cutmaster_estimate_depth``,
+    or the id of a clip already in the pool) and appends it as a video-only item so that its first frame sits on the source item's
     frame ``first_frame``. The result reads back track, start, end and duration from the timeline
     and states the offset from the source (``delta_frames`` is 0 when aligned). A ProRes 4444 matte
     carries its alpha, so on the track above the source it paints white where the object is; use a
