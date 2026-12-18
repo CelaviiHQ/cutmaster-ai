@@ -151,6 +151,40 @@ def test_skim_is_shorter_and_keeps_the_addresses():
     assert " … " in skim["utterances"][0][5]
 
 
+def test_story_detail_is_text_only_and_about_half_the_tokens():
+    """A story pass reads the whole transcript cheaply; the addresses are the same as in full."""
+    long_words = make_words([("S1", " ".join(f"word{i}" for i in range(40)) + ".", 0.0)] * 4)
+    dg, _ = make_digest(words=long_words)
+    full, story = D.digest_page(dg, 0, detail="full"), D.digest_page(dg, 0, detail="story")
+    assert story["utterance_columns"] == ["first_word", "last_word", "speaker", "text"]
+    assert [r[:2] for r in story["utterances"]] == [r[:2] for r in full["utterances"]]
+    assert [r[3] for r in story["utterances"]] == [r[5] for r in full["utterances"]]
+    assert story["range"] == full["range"] and story["next_start_word"] == full["next_start_word"]
+    assert set(story) == {"range", "next_start_word", "utterance_columns", "utterances"}
+    assert len(D.compact(story)) < len(D.compact(full))  # the real ratio is measured in research/18
+
+
+def test_story_pages_tile_the_transcript_like_full_pages():
+    dg, words = make_digest()
+    pages, start = [], 0
+    while start is not None:
+        pg = D.digest_page(dg, start, 50, detail="story")
+        pages.append(pg)
+        start = pg["next_start_word"]
+    assert pages[0]["range"][0] == 0 and pages[-1]["range"][1] == len(words) - 1
+    for a, b in zip(pages, pages[1:], strict=False):
+        assert b["range"][0] == a["range"][1] + 1
+
+
+def test_take_rows_carry_the_local_caption_when_there_is_one():
+    dg, _ = make_digest()
+    dg["items"][0]["caption"] = "a man at a shop counter"
+    pg = D.digest_page(dg, 0, 1500)
+    assert pg["take_columns"][-1] == "caption" and pg["takes"][0][-1] == "a man at a shop counter"
+    dg["items"][0].pop("caption")
+    assert D.digest_page(dg, 0, 1500)["takes"][0][-1] == ""
+
+
 def test_unknown_detail_is_refused():
     dg, _ = make_digest()
     with pytest.raises(ValueError, match="detail"):
@@ -430,6 +464,59 @@ def test_format_cap_and_short_pieces_warn():
         plan(segments=[{"words": [0, 399]}], format="vertical_short"), dg2, long_words
     )
     assert "OVER_MAX_DURATION" in codes(capped, "warning")
+
+
+def test_words_with_disagreeing_times_warn_and_the_words_win():
+    dg, words = make_digest()
+    res = validate_plan(
+        plan(segments=[{"words": [9, 20], "start_s": 0.0, "end_s": 99.0, "reason": "r"}]), dg, words
+    )
+    assert "TIME_MISMATCH" in codes(res, "warning") and res["ok"]
+    seg = res["plan"]["segments"][0]
+    assert abs(seg["start_s"] - words[9]["start_time"]) < 0.2 and seg["end_s"] < 99
+    agree = validate_plan(
+        plan(
+            segments=[
+                {
+                    "words": [9, 20],
+                    "start_s": words[9]["start_time"],
+                    "end_s": words[20]["end_time"],
+                    "reason": "r",
+                }
+            ]
+        ),
+        dg,
+        words,
+    )
+    assert "TIME_MISMATCH" not in codes(agree)
+
+
+def test_a_drop_outside_the_segment_warns_instead_of_silently_doing_nothing():
+    dg, words = make_digest()
+    cand = next(c for c in dg["candidates"] if c["kind"] != "pause")
+    after = cand["words"][1] + 3
+    res = validate_plan(
+        plan(segments=[{"words": [after, len(words) - 1], "drop": [cand["id"]], "reason": "r"}]),
+        dg,
+        words,
+    )
+    assert "DROP_OUTSIDE" in codes(res, "warning")
+    inside = validate_plan(
+        plan(segments=[{"words": [0, len(words) - 1], "drop": [cand["id"]], "reason": "r"}]),
+        dg,
+        words,
+    )
+    assert "DROP_OUTSIDE" not in codes(inside)
+
+
+def test_a_segment_without_a_reason_warns():
+    dg, words = make_digest()
+    res = validate_plan(plan(segments=[{"words": [0, 20]}]), dg, words)
+    assert "NO_REASON" in codes(res, "warning") and res["ok"]
+    with_reason = validate_plan(
+        plan(segments=[{"words": [0, 20], "reason": "the hook"}]), dg, words
+    )
+    assert "NO_REASON" not in codes(with_reason)
 
 
 def test_every_issue_code_is_documented():

@@ -35,6 +35,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_create_subtitles_from_audio
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_create_timeline
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_create_timeline_from_clips
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_broll
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_build
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_digest
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_prepare

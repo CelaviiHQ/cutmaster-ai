@@ -229,6 +229,7 @@ ASSIGN: dict[str, list[str]] = {
         "cut_validate_plan",
         "cut_review",
         "cut_build",
+        "cut_broll",
         "plan_report",
         # tracks and items
         "get_track_count",
@@ -797,6 +798,7 @@ ASSIGN: dict[str, list[str]] = {
         "cut_digest",
         "cut_validate_plan",
         "cut_review",
+        "cut_broll",
         "plan_report",
         "conform_lint",
         "list_clips",

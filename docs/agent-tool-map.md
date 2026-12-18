@@ -87,6 +87,7 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_create_subtitles_from_audio` | write | editor, delivery |
 | `cutmaster_create_timeline` | write | editor |
 | `cutmaster_create_timeline_from_clips` | write | editor |
+| `cutmaster_cut_broll` | read | editor, cut-reviewer |
 | `cutmaster_cut_build` | write | editor |
 | `cutmaster_cut_digest` | read | editor, cut-reviewer |
 | `cutmaster_cut_prepare` | write | editor |

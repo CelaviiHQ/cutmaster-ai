@@ -138,6 +138,7 @@ READ_EXACT = frozenset(
         "cut_digest",  # L8-E-033: pages of the stored digest
         "cut_validate_plan",  # L8-E-034: pure check of a plan against the digest
         "cut_review",  # L8-E-036: writes one HTML file under the run folder, no Resolve
+        "cut_broll",  # L8 cut skill: reads the pool and the local index; proposes, places nothing
         "plan_report",  # L8-E-017: renders a run record to Markdown or JSON, no Resolve
         "check_version_support",  # L1-P-007
         "check_render_progress",  # L1-P-017

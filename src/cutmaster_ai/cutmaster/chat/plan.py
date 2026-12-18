@@ -95,22 +95,33 @@ def _expand_drops(ctx: _Ctx, sid: str, a: int, b: int, drops: Any) -> tuple[set[
         ctx.add("error", "SCHEMA", "drop must be a list", sid)
         return dropped, split_after
 
-    def apply(c: dict) -> None:
+    def apply(c: dict) -> bool:
+        """Apply a candidate inside ``a..b``; False when it lies wholly outside."""
         x, y = c["words"]
         if c["kind"] == "pause":
             if a <= x < b:
                 split_after.add(x)
-        else:
-            lo, hi = max(x, a), min(y, b)
-            dropped.update(range(lo, hi + 1))
+                return True
+            return False
+        lo, hi = max(x, a), min(y, b)
+        if lo > hi:
+            return False
+        dropped.update(range(lo, hi + 1))
+        return True
 
     for d in drops:
         if isinstance(d, str):
             c = ctx.cands.get(d)
             if c is None:
                 ctx.add("error", "UNKNOWN_CANDIDATE", f"no candidate {d!r} in the digest", sid)
-            else:
-                apply(c)
+            elif not apply(c):
+                ctx.add(
+                    "warning",
+                    "DROP_OUTSIDE",
+                    f"candidate {d} (words {c['words']}) lies outside this segment's words "
+                    f"[{a}, {b}] and changes nothing",
+                    sid,
+                )
         elif _pair(d):
             x, y = int(d[0]), int(d[1])
             if not (0 <= x <= y < ctx.n):
@@ -484,6 +495,13 @@ def validate_plan(plan: Any, digest: dict, words: list[dict]) -> dict:
             ctx.add("error", "BAD_SEGMENT", "a segment must be an object", sid)
             continue
         reason = str(seg.get("reason") or "")[:300]
+        if not reason.strip():
+            ctx.add(
+                "warning",
+                "NO_REASON",
+                "the segment gives no reason; a piece kept for no reason is a piece to drop",
+                sid,
+            )
         role = seg.get("role")
         runs: list[tuple[float, float, int | None, int | None]] = []
         if "words" in seg:
@@ -500,6 +518,24 @@ def validate_plan(plan: Any, digest: dict, words: list[dict]) -> dict:
                     sid,
                 )
                 continue
+            if _is_num(seg.get("start_s")) or _is_num(seg.get("end_s")):
+                want_s = float(ctx.words[a]["start_time"])
+                want_e = float(ctx.words[b]["end_time"])
+                got_s = seg.get("start_s", want_s)
+                got_e = seg.get("end_s", want_e)
+                if (
+                    not _is_num(got_s)
+                    or not _is_num(got_e)
+                    or abs(float(got_s) - want_s) > ctx.frame
+                    or abs(float(got_e) - want_e) > ctx.frame
+                ):
+                    ctx.add(
+                        "warning",
+                        "TIME_MISMATCH",
+                        f"start_s/end_s {got_s}-{got_e} do not match words {w} "
+                        f"({want_s:.2f}-{want_e:.2f}s); the words win",
+                        sid,
+                    )
             dropped, split_after = _expand_drops(ctx, sid, a, b, seg.get("drop"))
             for x, y in _runs(a, b, dropped, split_after):
                 s, e = _run_times(ctx, x, y, float(handle))

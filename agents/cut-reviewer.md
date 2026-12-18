@@ -9,6 +9,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_compare_timeline_to_plan
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_conform_lint
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_contact_sheet
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_broll
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_digest
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_review
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_cut_validate_plan

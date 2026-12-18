@@ -160,8 +160,8 @@ def pick_audio_tracks(tl) -> list[int]:
 
     if not non_empty:
         raise NoDialogueTrackError(
-            "No audio items found on this timeline — rename a track to "
-            "'Dialogue' or drop your mic audio in before analyzing."
+            "No audio items found on this timeline: put the dialogue on an audio track "
+            "(A1, or pass audio_track), or name that track 'Dialogue' so it is picked first."
         )
 
     # Rule 1 — explicit dialogue hints win.

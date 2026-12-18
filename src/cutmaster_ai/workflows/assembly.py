@@ -321,6 +321,23 @@ def _track_rows(
         }
         s = start_frames[i] if start_frames else None
         e = end_frames[i] if end_frames else None
+        total = _clip_frames(c)
+        if s is not None and s < 0:
+            raise InvalidAddress(f"clip {i + 1}: start_frames {s} is before the clip's first frame")
+        if s is not None and e is not None and e <= s:
+            raise InvalidAddress(f"clip {i + 1}: end_frames {e} must be after start_frames {s}")
+        if total is not None:
+            # Resolve accepts a range past the end and places the item that long (measured on
+            # 21.2.1.7: end_frames=1920000 placed a 1.92M-frame item), so refuse it here.
+            if e is not None and e > total:
+                raise InvalidAddress(
+                    f"clip {i + 1}: end_frames {e} is past the clip's last frame ({total} frames, "
+                    f"end is exclusive); give at most {total}"
+                )
+            if s is not None and s >= total:
+                raise InvalidAddress(
+                    f"clip {i + 1}: start_frames {s} is past the clip's last frame ({total} frames)"
+                )
         if s is not None:
             row["startFrame"] = s
         if e is not None:

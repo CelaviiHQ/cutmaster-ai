@@ -69,6 +69,9 @@ ISSUE_CODES = {
     "TAKE_DUPLICATE": "segments come from more than one take of the same line",
     "MARKER_CUT_OUT": "a marker falls where the cut removes the picture; it will be skipped",
     "MARKER_BAD": "a marker is malformed",
+    "TIME_MISMATCH": "a segment gives words and start_s/end_s that disagree; the words win",
+    "DROP_OUTSIDE": "a drop names a candidate that lies outside the segment's words; it changes nothing",
+    "NO_REASON": "a segment gives no reason",
     "STALE_PLAN": "the plan's fingerprint is not the digest's: the timeline or the digest changed",
     "FINGERPRINT_MISSING": "the plan carries no fingerprint, so staleness was not checked",
 }

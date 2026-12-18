@@ -338,6 +338,48 @@ class TestCreateFromClips:
         assert any("different bins" in w for w in r["warnings"])
         assert pool_world[2].created[0][2].GetName() == "Master"  # the first clip's bin
 
+    def test_a_clip_given_twice_is_counted_from_the_video_track(self, pool_world, monkeypatch):
+        """Measured on 21.2.1.7: Resolve places a clip id given twice once; the video + audio
+        item count hid it (one video and one audio item read as 2)."""
+        mp = pool_world[2]
+        original = mp.CreateTimelineFromClips
+
+        def dedupe(name, rows):
+            seen, kept = set(), []
+            for r in rows:
+                uid = r["mediaPoolItem"].GetUniqueId()
+                if uid not in seen:
+                    seen.add(uid)
+                    kept.append(r)
+            tl = original(name, kept)
+            tl.tracks["audio"][0].items.extend(list(tl.tracks["video"][0].items))  # linked audio
+            return tl
+
+        monkeypatch.setattr(mp, "CreateTimelineFromClips", dedupe)
+        r = call(tm.cutmaster_create_timeline_from_clips, "New", ["a.mov", "a.mov"])
+        assert r["clips_requested"] == 2 and r["items"] == 2 and r["video_items"] == 1
+        assert any("placed" in w and "once" in w for w in r["warnings"])
+
+    def test_an_audio_only_clip_does_not_trigger_the_duplicate_warning(self, pool_world):
+        w = pool_world
+        w[2].root.clips.append(Clip("c4", "music.wav", "/m/music.wav", {"Type": "Audio"}))
+        original = w[2].CreateTimelineFromClips
+
+        def audio_lands_on_a1(name, rows):
+            video = [r for r in rows if r["mediaPoolItem"].GetClipProperty("Type") != "Audio"]
+            tl = original(name, video)
+            tl.tracks["audio"][0].items.extend(list(tl.tracks["video"][0].items))
+            tl.tracks["audio"][0].items.extend(
+                Item("a9", r["mediaPoolItem"].GetName(), 0, 24, r["mediaPoolItem"])
+                for r in rows
+                if r not in video
+            )
+            return tl
+
+        w[2].CreateTimelineFromClips = audio_lands_on_a1
+        r = call(tm.cutmaster_create_timeline_from_clips, "New", ["a.mov", "music.wav"])
+        assert r["video_items"] == 1 and not any("placed" in x for x in r["warnings"])
+
     def test_make_current(self, pool_world):
         call(tm.cutmaster_create_timeline_from_clips, "New", ["a.mov"], make_current=True)
         assert pool_world[1].current.GetName() == "New"

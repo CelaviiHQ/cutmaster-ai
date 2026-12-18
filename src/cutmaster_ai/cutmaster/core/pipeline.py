@@ -1131,8 +1131,8 @@ async def run_analyze(
                 stage="vfr_check",
                 status="failed",
                 message=(
-                    f"No dialogue track: {exc} — rename a track to "
-                    "'Dialogue' or pick one on the Preset screen."
+                    f"No dialogue track: {exc} Put the dialogue on an audio track, "
+                    "or pick one on the Preset screen."
                 ),
             )
             run["status"] = "failed"

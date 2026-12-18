@@ -166,12 +166,13 @@ CutMaster AI has no telemetry. It writes structured logs locally ([docs/TELEMETR
 
 ## Cutting from chat
 
-`/cut` (the `cut` skill) lets the assistant do the editorial work the panel's Director does. It needs only `DEEPGRAM_API_KEY`:
+`/cut` (the `cut` skill) is the way to cut with CutMaster: from a folder of raw clips or an existing timeline to a reviewed rough cut, with the assistant you already run making the editorial calls the panel's Director made with API keys. It needs only `DEEPGRAM_API_KEY`:
 
-1. `cutmaster_cut_prepare` transcribes the timeline (cached, priced before it runs) and returns a paged digest with cut-point evidence.
-2. The assistant picks the story and writes a cut plan; `cutmaster_cut_validate_plan` names every problem (a cut inside a word, overlaps, short handles, a stale fingerprint).
-3. `cutmaster_cut_review` renders the plan as a review page (HTML, which a client can show as an artifact, or Markdown) so you approve before anything changes.
-4. `cutmaster_cut_build` builds the approved plan into a **new** timeline and returns a report with a cut sheet.
+1. The skill gets raw clips onto one source timeline and, optionally, indexes their pictures locally (`cutmaster_index_clips`) so the digest can say what each take shows.
+2. `cutmaster_cut_prepare` transcribes the timeline (cached, priced before it runs) and returns a paged digest with cut-point evidence; `cutmaster_cut_digest(detail="story")` reads the whole transcript at about half the tokens before the kept stretches are read in full.
+3. The assistant picks the story and writes a cut plan; `cutmaster_cut_validate_plan` names every problem (a cut inside a word, overlaps, short handles, a stale fingerprint).
+4. `cutmaster_cut_review` renders the plan as a review page (HTML, which a client can publish as an artifact you can comment on, or Markdown) and lists the run's earlier builds, so you approve before anything changes.
+5. `cutmaster_cut_build` builds the approved plan into a **new** timeline and returns a report with a cut sheet; cutaways and a music bed are second passes on that timeline, and a revision is a new plan and a new timeline.
 
 The panel's Review screen shows the same evidence per cut: confidence, "Needs a human", "Not verified", and why a take was chosen.
 

@@ -16,6 +16,7 @@ The plain functions (``prepare_cut``, ``build_cut`` ...) are what tests and the 
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -52,8 +53,8 @@ from ..resolve_ops.track_picker import (
     pick_video_track,
 )
 from ..stt.multitrack import transcribe_timeline_tracks
+from . import broll, guidance, source
 from . import digest as D
-from . import guidance, source
 from .cost import estimate_transcription
 from .plan import validate_plan
 from .report import build_cut_report, compact_report, lifts
@@ -222,6 +223,46 @@ def _vfr_problems(items: list[dict]) -> tuple[list[dict], list[str]]:
     return bad, unprobed
 
 
+def _attach_captions(items: list[dict]) -> int:
+    """Put the local index's caption on each take that has one; returns how many did. Never raises.
+
+    The caption comes from ``cutmaster_index_clips(caption=true)`` (Florence-2, local), read from
+    the index's ``meta.json`` only. A clip with no entry keeps no caption; the digest row is
+    then empty and the skill says to look at a contact sheet instead.
+    """
+    try:
+        from ...utils import visual_index as vi
+
+        model = vi.active_model()
+    except Exception as exc:  # the index package or its cache is not there
+        log.info("chat cut: visual index unavailable (%s)", exc)
+        return 0
+    if not model:
+        return 0
+    n = 0
+    for it in items:
+        path = it.get("path")
+        if not path:
+            continue
+        caps = vi.captions_for(path, model)
+        if caps:
+            # The sampled frames' sentences, distinct, in time order, cut at a word boundary.
+            it["caption"] = _trim_words(" | ".join(dict.fromkeys(caps)), CAPTION_CHARS)
+            n += 1
+    return n
+
+
+CAPTION_CHARS = 300
+
+
+def _trim_words(text: str, limit: int) -> str:
+    """``text`` cut to at most ``limit`` characters at a word boundary, with an ellipsis."""
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1].rsplit(" ", 1)[0].rstrip(" |")
+    return (cut or text[: limit - 1]) + "…"
+
+
 def _compute_cues(wav: Path, words: list[dict], tightness: str):
     """``(cues or None, unverified, method or None)`` from the silence analysis; never raises.
 
@@ -284,6 +325,7 @@ def prepare_cut(
     unverified: list[dict] = []
     # --- no Resolve handle below (the multi-track call takes the gate itself) ------------
     with resolve_gate.released():
+        captioned = _attach_captions(items)
         vfr, unprobed = _vfr_problems(items)
         if vfr:
             raise CutRefused(
@@ -408,6 +450,14 @@ def prepare_cut(
         "audio_s": round(audio_s, 1),
         "tracks": wanted if multi else [a_track],
     }
+    if len(items) > 1 and captioned < len(items):
+        unverified.append(
+            {
+                "what": "what each take shows",
+                "why": f"{len(items) - captioned} of {len(items)} takes have no caption in the local index "
+                "(cutmaster_index_clips caption=true); look at a contact sheet before choosing between takes",
+            }
+        )
     dg = D.build_digest(
         run_id=run["run_id"],
         words=words,
@@ -520,6 +570,11 @@ def review_cut(run_id: str, plan, fmt: str = "html", inline: bool = False) -> di
         "counts": result["counts"],
         "summary": report["summary"],
         "built": bool(build),
+        # Every build of this run so far (a revision is a new plan id and a new timeline).
+        "history": [
+            {k: b.get(k) for k in ("plan_id", "at", "timeline", "timeline_id")}
+            for b in (run.get("chat") or {}).get("builds") or []
+        ],
     }
     if fmt == "markdown":
         head["markdown"] = render_review_markdown(result, report, dg, run_id)
@@ -562,6 +617,57 @@ def _cut_records(plan: dict, dg: dict, words: list[dict]) -> list[dict]:
             }
         )
     return out
+
+
+CUTS_BIN = "Cuts"
+
+
+def _cuts_folder(media_pool):
+    """The root's ``Cuts`` bin (made when missing), or None when the pool cannot be read."""
+    try:
+        root = media_pool.GetRootFolder()
+        for sub in root.GetSubFolderList() or []:
+            if sub.GetName() == CUTS_BIN:
+                return sub
+        return media_pool.AddSubFolder(root, CUTS_BIN) or None
+    except Exception as exc:  # a fake pool in tests, or a pool call Resolve refused
+        log.warning("chat cut: no Cuts bin (%s); the timeline lands in the current bin", exc)
+        return None
+
+
+@contextlib.contextmanager
+def _in_cuts_bin(media_pool):
+    """Make the ``Cuts`` bin current for the block and put the user's bin back; yields the bin or None.
+
+    The user's bin is noted before the bin is looked up: ``AddSubFolder`` makes a new bin
+    current (measured on 21.2.1.7), so a ``Cuts`` bin made on this call would otherwise be
+    "restored" to itself and the user left in it.
+    """
+    from ... import context
+
+    try:
+        restoring = context.restoring_folder(media_pool)
+        restoring.__enter__()
+    except Exception as exc:  # a pool that cannot be read (a fake in tests)
+        log.warning("chat cut: no Cuts bin (%s); the timeline lands in the current bin", exc)
+        yield None
+        return
+    try:
+        folder = _cuts_folder(media_pool)
+        if folder is not None:
+            media_pool.SetCurrentFolder(folder)
+        yield folder
+    finally:
+        restoring.__exit__(None, None, None)
+
+
+def _placed_video_items(tl) -> list[list[int]]:
+    """``[[start, end], ...]`` of the V1 items relative to the timeline start, in track order."""
+    start = int(tl.GetStartFrame() or 0)
+    return [
+        [int(it.GetStart()) - start, int(it.GetEnd()) - start]
+        for it in (tl.GetItemListInTrack("video", 1) or [])
+    ]
 
 
 def build_cut(
@@ -661,9 +767,12 @@ def build_cut(
             },
         }
         try:
-            summary = execute_plan(
-                exec_run, custom_name=normalised.get("name") or None, strict_source=True
-            )
+            # Resolve files a new timeline's pool item in the current bin: use the Cuts bin
+            # for the build and put the user's bin back after.
+            with _in_cuts_bin(_pool) as cuts_bin:
+                summary = execute_plan(
+                    exec_run, custom_name=normalised.get("name") or None, strict_source=True
+                )
         except SourceTimelineChanged as exc:
             raise CutRefused(
                 str(exc),
@@ -678,12 +787,19 @@ def build_cut(
         if unchanged is None:  # an executor without the readback
             unchanged = source.timeline_fingerprint(src_tl) == dg["source_fingerprint"]
         new_id = None
+        placed: list[list[int]] = []
         try:
-            new_id = addressing.resolve_timeline(
-                project, summary["new_timeline_name"]
-            ).GetUniqueId()
+            new_tl = addressing.resolve_timeline(project, summary["new_timeline_name"])
+            new_id = new_tl.GetUniqueId()
+            placed = _placed_video_items(new_tl)
         except Exception as exc:
             log.warning("chat cut: could not address the new timeline (%s)", exc)
+        bin_name = None
+        if cuts_bin is not None:
+            try:
+                bin_name = f"Master/{cuts_bin.GetName()}"
+            except Exception:  # pragma: no cover - a fake folder
+                bin_name = None
 
         images: list = []
         review: dict = {"requested": bool(review_cuts)}
@@ -718,6 +834,8 @@ def build_cut(
             "at": datetime.now().isoformat(timespec="seconds"),
             "timeline": summary["new_timeline_name"],
             "timeline_id": new_id,
+            "bin": bin_name,
+            "placed": placed,  # V1 items as the build left them: cutaways check against this
             "execution": {
                 k: v for k, v in summary.items() if k not in ("accounting_full", "report")
             },
@@ -727,7 +845,7 @@ def build_cut(
     state.save(run)
     reply = {
         "built": True,
-        "timeline": {"name": summary["new_timeline_name"], "id": new_id},
+        "timeline": {"name": summary["new_timeline_name"], "id": new_id, "bin": bin_name},
         "plan_id": result["plan_id"],
         "pieces_planned": len(resolved),
         "pieces_placed": summary["appended"],
@@ -740,6 +858,136 @@ def build_cut(
         "next": "look at the cut sheet; call cutmaster_review_cuts(timeline=<id>, first_cut=next_first_cut) for the rest",
     }
     return {"result": reply, "images": images}
+
+
+# ---------------------------------------------------------------------------
+# cutaways (b-roll) for a built cut
+# ---------------------------------------------------------------------------
+
+
+def broll_proposals(
+    run_id: str, requests, bin_path: str = "", folder_id: str = "", limit: int = 3
+) -> dict:
+    """Where each requested stretch of speech plays on the last built timeline, with ranked clips for it.
+
+    The pool is read once (clip rows, frame rate and length, index entry) under the gate; the
+    ranking per query then runs with the gate released.  The record frames come from the V1
+    items of the built timeline, read live, so a mixed-rate or retimed piece maps right.
+    """
+    from ... import compat
+    from ...tools.media_pool import _bin_path, _resolve_bin, _walk_with_prefix, clip_row
+    from ...utils import visual_index as vi
+
+    run, dg, words = _load(run_id)
+    if isinstance(requests, str):
+        try:
+            requests = json.loads(requests)
+        except ValueError as exc:
+            raise InvalidAddress(f"requests is not valid JSON: {exc}") from exc
+    if not isinstance(requests, list) or not requests:
+        raise InvalidAddress(
+            "requests must be a non-empty list of {words: [first, last], query: sentence}"
+        )
+    limit = max(1, min(int(limit), 10))
+    builds = (run.get("chat") or {}).get("builds") or []
+    resolved = (run.get("plan") or {}).get("resolved_segments") or []
+    if not builds or not resolved:
+        raise CutRefused(
+            "this run has no built timeline yet: cutaways are placed on the cut, not the source",
+            code="NOT_BUILT",
+            remediation="build the approved plan with cutmaster_cut_build, then ask again",
+        )
+    last = builds[-1]
+    timeline = {
+        "name": last.get("timeline"),
+        "id": last.get("timeline_id"),
+        "fps": dg["timeline"]["fps"],
+        "plan_id": last.get("plan_id"),
+    }
+    model = vi.active_model()
+    if model is None:
+        raise vi.IndexNotBuilt("no clip has been indexed on this machine yet")
+    with resolve_gate.hold("cut_broll"):
+        _, project, mp = _boilerplate()
+        try:
+            tl = find_timeline(project, timeline["id"], timeline["name"])
+        except AmbiguousAddress as exc:
+            raise CutRefused(
+                str(exc), code="AMBIGUOUS_SOURCE", remediation="rename one of the timelines"
+            ) from exc
+        if tl is None:
+            raise CutRefused(
+                f"the built timeline {timeline['name']!r} is gone",
+                code="TIMELINE_CHANGED",
+                remediation="build the plan again, then ask for cutaways on the new timeline",
+            )
+        placed = [tuple(p) for p in _placed_video_items(tl)]
+        recorded = [tuple(int(x) for x in p) for p in (last.get("placed") or [])]
+        if recorded and placed != recorded:
+            moved = [
+                (i + 1, list(r), list(p))
+                for i, (r, p) in enumerate(zip(recorded, placed, strict=False))
+                if r != p
+            ]
+            raise CutRefused(
+                f"V1 of {timeline['name']!r} is not as the build left it "
+                f"({len(recorded)} item(s) recorded, {len(placed)} now; changed: {moved[:3]})",
+                code="TIMELINE_CHANGED",
+                remediation="ask for cutaways on a timeline as the build left it, or build again",
+            )
+        try:
+            pieces = broll.pieces_from(resolved, placed)
+        except ValueError as exc:  # a run built before placements were recorded
+            raise CutRefused(
+                f"{exc}: V1 of {timeline['name']!r} was edited since the build",
+                code="TIMELINE_CHANGED",
+                remediation="ask for cutaways on a timeline as the build left it, or build again",
+            ) from exc
+        if bin_path or folder_id:
+            folder = _resolve_bin(mp, bin_path, folder_id, allow_root=True)
+            prefix = _bin_path(mp, folder).rpartition("/")[0]
+        else:
+            folder, prefix = mp.GetRootFolder(), ""
+        entries, rows_by_path, facts, unindexed = [], {}, {}, 0
+        for path, clip in _walk_with_prefix(folder, prefix):
+            props = compat.get_clip_property(clip)
+            if "Video" not in (props.get("Type") or "") and props.get("Type") != "Still":
+                continue
+            row = clip_row(path, clip, props)
+            try:
+                facts[row["unique_id"]] = {
+                    "fps": float(props.get("FPS") or 0),
+                    "frames": int(float(props.get("Frames") or 0)),
+                }
+            except (TypeError, ValueError):
+                facts[row["unique_id"]] = {}
+            entry = vi.lookup(row.get("file_path") or "", model) if row.get("file_path") else None
+            if entry is None:
+                unindexed += 1
+                continue
+            entries.append(entry)
+            rows_by_path.setdefault(entry.path, []).append(row)
+    if not entries:
+        raise vi.IndexNotBuilt(
+            f"none of the {unindexed} video clip(s) in scope is indexed under {model}: "
+            "run cutmaster_index_clips on the bin first"
+        )
+    rows = broll.request_rows(requests, words, pieces, float(timeline["fps"]))
+    embedder = vi.get_embedder(model)
+
+    def search(query: str, n: int) -> dict:
+        ranked = vi.search_entries(query, entries, embedder)
+        matches = []
+        for hit in ranked[:n]:
+            # The same file can sit in two bins: both rows share the hit.
+            for row in rows_by_path[hit["path"]][:1]:
+                matches.append({**row, **{k: v for k, v in hit.items() if k != "path"}})
+        return {"matches": matches, "unindexed": unindexed}
+
+    out = broll.proposal(rows, search, limit, timeline, facts)
+    out["model"] = model
+    out["indexed"] = len(entries)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -812,16 +1060,18 @@ def cutmaster_cut_digest(
     """Read the next page of a cut digest, a skim of it, or the words of a range. No key; local.
 
     Pages are by word cursor: ``start_word`` = ``next_start_word`` of the previous page.
-    ``detail``: ``full`` (whole utterances), ``skim`` (each long utterance cut to its first and
-    last words, about a third smaller), ``words`` (``[index, word, start_s, end_s, speaker]`` for
-    ``max_words`` words from ``start_word``, at most 400: use it to pick an exact cut inside a
-    sentence).
+    ``detail``: ``story`` (``[first_word, last_word, speaker, text]`` only, about half the tokens
+    of ``full``: read the whole transcript this way first, then the stretches you keep in
+    full), ``full`` (whole utterances with times, plus the candidates, takes and markers in the
+    range), ``skim`` (each long utterance cut to its first and last words, about a third
+    smaller), ``words`` (``[index, word, start_s, end_s, speaker]`` for ``max_words`` words from
+    ``start_word``, at most 400: use it to pick an exact cut inside a sentence).
 
     Args:
         run_id: From ``cutmaster_cut_prepare``.
         start_word: First word index of the page.
         max_words: Words per page.
-        detail: full, skim or words.
+        detail: story, full, skim or words.
     """
     _, dg, words = _load(run_id)
     if detail == "words":
@@ -869,6 +1119,37 @@ def cutmaster_cut_review(
         inline: With html, also return the page text.
     """
     return _json(review_cut(run_id, plan, format, inline))
+
+
+@mcp.tool
+@safe_resolve_call
+def cutmaster_cut_broll(
+    run_id: str, requests: list[dict] | str, bin_path: str = "", folder_id: str = "", limit: int = 3
+) -> str:
+    """Propose cutaway (b-roll) clips for stretches of speech on a built chat cut. No key; local.
+
+    After ``cutmaster_cut_build``: you write a search sentence per stretch of speech that wants
+    picture over it (``requests``: ``[{words: [first, last], query: "a customer paying at the
+    till"}]``, word indexes from the digest); this reads the V1 items of the timeline the run
+    last built, maps each stretch to the record frame where it plays there and its length (a
+    passage that plays twice lists its other places under ``also_plays_at``), and ranks the
+    indexed clips in the bin against the sentence through the local picture index
+    (``cutmaster_index_clips`` first; SigLIP, nothing leaves the machine; the first call loads
+    the model that index run downloaded). Each candidate carries the best frame's
+    ``frame_path`` (look at it), its ``frame_time``, and ``start_frame`` / ``end_frame`` in the
+    clip's own frames, scaled to its rate and shifted to fit (``too_short`` in ``note`` when it
+    cannot), so one ``cutmaster_add_clips_to_track`` call per pick places it on V2. A stretch
+    the cut does not keep is reported, not placed; a built timeline whose V1 was edited since
+    is refused (``TIMELINE_CHANGED``). Proposes only; places nothing.
+
+    Args:
+        run_id: From ``cutmaster_cut_prepare``, after a build.
+        requests: ``[{words: [first, last], query: sentence}]``, or its JSON text.
+        bin_path: Bin (with its sub-bins) to search for cutaways; empty = the whole pool.
+        folder_id: Bin unique id (preferred).
+        limit: Candidates per stretch, 1 to 10 (3 by default; the tail is noise).
+    """
+    return _json(broll_proposals(run_id, requests, bin_path, folder_id, limit))
 
 
 @mcp.tool(output_schema=None)

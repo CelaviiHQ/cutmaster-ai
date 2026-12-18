@@ -59,6 +59,12 @@ def _current_id(project) -> str | None:
     return cur.GetUniqueId() if cur else None
 
 
+def _has_picture(clip) -> bool:
+    """True for a pool clip that places a video item (video, still or timeline), not audio-only."""
+    kind = compat.get_clip_property(clip, "Type")
+    return not (isinstance(kind, str) and kind.strip().lower() in ("audio", "audio only"))
+
+
 def _count_items(tl, types=("video", "audio")) -> int:
     """Items on the video and audio tracks, counted from ``GetItemListInTrack``."""
     total = 0
@@ -380,11 +386,26 @@ def cutmaster_create_timeline_from_clips(
         }
         missing = [c.GetName() for c in clips if c.GetUniqueId() not in placed]
         items = _count_items(tl)
+        video_items = _count_items(tl, types=("video",))
         if items == 0:
             raise WriteNotApplied(f"timeline {final!r} was created but holds no items")
         if missing:
             warnings.append(
                 f"{len(missing)} clip(s) not found by pool id on the new timeline: {missing}"
+            )
+        video_clips = [c for c in clips if _has_picture(c)]
+        if video_items and video_items < len(video_clips):
+            # Measured on 21.2.1.7: a clip id given twice is placed once, and the
+            # video + audio item count hides it (one video and one audio item read as 2).
+            distinct = len({c.GetUniqueId() for c in video_clips})
+            cause = (
+                "Resolve places a clip given more than once only once"
+                if distinct < len(video_clips)
+                else "check the new timeline's V1"
+            )
+            warnings.append(
+                f"{len(video_clips)} video clip(s) requested but {video_items} video item(s) "
+                f"placed: {cause}"
             )
         if make_current:
             readback.set_current_timeline_checked(project, tl)
@@ -394,6 +415,7 @@ def cutmaster_create_timeline_from_clips(
             "unique_id": new_id,
             "clips_requested": len(clips),
             "items": items,
+            "video_items": video_items,
             "warnings": warnings,
         },
         indent=2,

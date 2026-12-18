@@ -614,6 +614,20 @@ class TestAddClipsToTrack:
         assert (rows[0]["startFrame"], rows[0]["endFrame"]) == (10, 30)
         assert rows[1]["recordFrame"] == 86400 + 20
 
+    def test_a_range_past_the_clip_is_refused(self, tworld):
+        # Measured on 21.2.1.7: end_frames=1920000 placed a 1.92M-frame item.
+        with pytest.raises(InvalidAddress, match="past the clip's last frame"):
+            raw(asm.cutmaster_add_clips_to_track)(["a.mov"], start_frames=[0], end_frames=[1920000])
+        with pytest.raises(InvalidAddress, match="past the clip's last frame"):
+            raw(asm.cutmaster_add_clips_to_track)(["a.mov"], start_frames=[100], end_frames=[101])
+        with pytest.raises(InvalidAddress, match="after start_frames"):
+            raw(asm.cutmaster_add_clips_to_track)(["a.mov"], start_frames=[30], end_frames=[30])
+        with pytest.raises(InvalidAddress, match="before the clip"):
+            raw(asm.cutmaster_add_clips_to_track)(["a.mov"], start_frames=[-1], end_frames=[10])
+        assert tworld[2].append_calls == []
+        call(asm.cutmaster_add_clips_to_track, ["a.mov"], start_frames=[0], end_frames=[100])
+        assert tworld[2].append_calls[0][0]["endFrame"] == 100
+
     def test_range_lists_must_match(self, tworld):
         with pytest.raises(InvalidAddress, match="one entry per clip"):
             raw(asm.cutmaster_add_clips_to_track)(["a.mov"], start_frames=[1, 2])

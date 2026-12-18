@@ -4977,6 +4977,75 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Propose cutaway (b-roll) clips for stretches of speech on a built chat cut. No key; local.\n\nAfter ``cutmaster_cut_build``: you write a search sentence per stretch of speech that wants\npicture over it (``requests``: ``[{words: [first, last], query: \"a customer paying at the\ntill\"}]``, word indexes from the digest); this reads the V1 items of the timeline the run\nlast built, maps each stretch to the record frame where it plays there and its length (a\npassage that plays twice lists its other places under ``also_plays_at``), and ranks the\nindexed clips in the bin against the sentence through the local picture index\n(``cutmaster_index_clips`` first; SigLIP, nothing leaves the machine; the first call loads\nthe model that index run downloaded). Each candidate carries the best frame's\n``frame_path`` (look at it), its ``frame_time``, and ``start_frame`` / ``end_frame`` in the\nclip's own frames, scaled to its rate and shifted to fit (``too_short`` in ``note`` when it\ncannot), so one ``cutmaster_add_clips_to_track`` call per pick places it on V2. A stretch\nthe cut does not keep is reported, not placed; a built timeline whose V1 was edited since\nis refused (``TIMELINE_CHANGED``). Proposes only; places nothing.",
+      "name": "cutmaster_cut_broll",
+      "output_schema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "bin_path": {
+            "default": "",
+            "description": "Bin (with its sub-bins) to search for cutaways; empty = the whole pool.",
+            "type": "string"
+          },
+          "folder_id": {
+            "default": "",
+            "description": "Bin unique id (preferred).",
+            "type": "string"
+          },
+          "limit": {
+            "default": 3,
+            "description": "Candidates per stretch, 1 to 10 (3 by default; the tail is noise).",
+            "type": "integer"
+          },
+          "requests": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "``[{words: [first, last], query: sentence}]``, or its JSON text."
+          },
+          "run_id": {
+            "description": "From ``cutmaster_cut_prepare``, after a build.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "requests"
+        ],
+        "type": "object"
+      },
+      "tags": [
+        "safety:read"
+      ],
+      "title": "Cut broll"
+    },
+    {
+      "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
@@ -5037,7 +5106,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Read the next page of a cut digest, a skim of it, or the words of a range. No key; local.\n\nPages are by word cursor: ``start_word`` = ``next_start_word`` of the previous page.\n``detail``: ``full`` (whole utterances), ``skim`` (each long utterance cut to its first and\nlast words, about a third smaller), ``words`` (``[index, word, start_s, end_s, speaker]`` for\n``max_words`` words from ``start_word``, at most 400: use it to pick an exact cut inside a\nsentence).",
+      "description": "Read the next page of a cut digest, a skim of it, or the words of a range. No key; local.\n\nPages are by word cursor: ``start_word`` = ``next_start_word`` of the previous page.\n``detail``: ``story`` (``[first_word, last_word, speaker, text]`` only, about half the tokens\nof ``full``: read the whole transcript this way first, then the stretches you keep in\nfull), ``full`` (whole utterances with times, plus the candidates, takes and markers in the\nrange), ``skim`` (each long utterance cut to its first and last words, about a third\nsmaller), ``words`` (``[index, word, start_s, end_s, speaker]`` for ``max_words`` words from\n``start_word``, at most 400: use it to pick an exact cut inside a sentence).",
       "name": "cutmaster_cut_digest",
       "output_schema": {
         "properties": {
@@ -5056,7 +5125,7 @@
         "properties": {
           "detail": {
             "default": "full",
-            "description": "full, skim or words.",
+            "description": "story, full, skim or words.",
             "type": "string"
           },
           "max_words": {

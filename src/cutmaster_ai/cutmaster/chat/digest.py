@@ -413,6 +413,7 @@ def take_row(it: dict) -> list:
         it.get("words", 0),
         it.get("fillers", 0),
         it.get("restarts", 0),
+        it.get("caption") or "",
     ]
 
 
@@ -432,7 +433,9 @@ TAKE_COLUMNS = [
     "words",
     "fillers",
     "restarts",
+    "caption",
 ]
+STORY_COLUMNS = ["first_word", "last_word", "speaker", "text"]
 
 
 def build_digest(
@@ -529,8 +532,11 @@ def overview(digest: dict, page_words: int = PAGE_WORDS) -> dict:
             "addresses words by those indexes. candidates are cut points with evidence "
             "[id,kind,word_a,word_b,start_s,end_s,confidence,note]: filler/restart name words to "
             "remove, pause names the two words either side of a gap. Call cutmaster_cut_digest "
-            "with start_word=next_start_word for the next page; detail='skim' shortens each "
-            "utterance, detail='words' gives per-word times for a range."
+            "with start_word=next_start_word for the next page; detail='story' gives the text "
+            "alone (half the tokens: read the whole story that way first, then the stretches you "
+            "keep in full), detail='skim' shortens each utterance, detail='words' gives per-word "
+            "times for a range. takes carry a caption when the local index "
+            "(cutmaster_index_clips caption=true) has described the clip."
         ),
     }
 
@@ -541,10 +547,16 @@ def digest_page(
     max_words: int = PAGE_WORDS,
     detail: str = "full",
 ) -> dict:
-    """One page of utterances (whole utterances, at least ``max_words`` words unless the end) from the cursor."""
-    if detail not in ("full", "skim"):
+    """One page of utterances (whole utterances, at least ``max_words`` words unless the end) from the cursor.
+
+    ``detail``: ``full`` (utterances, candidates, takes, markers), ``skim`` (long utterances
+    shortened), ``story`` (utterance rows ``[first_word, last_word, speaker, text]`` only: no
+    times, candidates, takes or markers; about half the tokens of ``full``, for reading the
+    whole transcript once before choosing which stretches to read in full).
+    """
+    if detail not in ("full", "skim", "story"):
         raise ValueError(
-            "detail must be 'full' or 'skim' (use cutmaster_cut_digest detail='words' for words)"
+            "detail must be 'full', 'skim' or 'story' (use cutmaster_cut_digest detail='words' for words)"
         )
     uts = digest["utterances"]
     n = int(digest["word_count"])
@@ -564,6 +576,13 @@ def digest_page(
     t_lo = 0.0 if first == 0 else float(taken[0][2])
     t_hi = float(uts[k][2]) if k < len(uts) else float("inf")
     rows = [list(u) for u in taken]
+    if detail == "story":
+        return {
+            "range": [lo, hi],
+            "next_start_word": hi + 1 if hi + 1 < n else None,
+            "utterance_columns": STORY_COLUMNS,
+            "utterances": [[r[0], r[1], r[4], r[5]] for r in rows],
+        }
     if detail == "skim":
         for r in rows:
             r[5] = skim_text(r[5])

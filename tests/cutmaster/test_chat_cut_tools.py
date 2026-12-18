@@ -319,7 +319,7 @@ def test_build_runs_execute_plan_with_the_run_shape_it_reads(builder):
     res = out["result"]
     assert (
         res["built"]
-        and res["timeline"] == {"name": "Tight cut", "id": "tl-new"}
+        and res["timeline"] == {"name": "Tight cut", "id": "tl-new", "bin": None}
         and res["pieces_placed"] == 1
     )
     assert res["source_unchanged"] is True and res["snapshot_path"] == "/snap/x.drp"
@@ -365,6 +365,90 @@ def test_build_records_itself_on_the_run_for_the_panel_and_the_review(builder):
     assert run["chat"]["builds"][0]["plan_id"] == pid and run["cut_records"] is not None
     after = json.loads(tools.cutmaster_cut_review(rid, plan, format="markdown"))
     assert after["built"] is True
+
+
+def test_review_lists_every_build_of_the_run_as_history(builder):
+    rid, plan, pid = approve(builder.world)
+    before = json.loads(tools.cutmaster_cut_review(rid, plan, format="markdown"))
+    assert before["history"] == []
+    tools.build_cut(rid, plan, pid)
+    after = json.loads(tools.cutmaster_cut_review(rid, plan, format="markdown"))
+    assert [h["plan_id"] for h in after["history"]] == [pid]
+    assert set(after["history"][0]) == {"plan_id", "at", "timeline", "timeline_id"}
+
+
+def test_build_records_the_placed_items_and_files_the_timeline_in_the_cuts_bin(
+    builder, monkeypatch
+):
+    class Folder:
+        def __init__(self, name, subs=()):
+            self._name, self.subs = name, list(subs)
+
+        def GetName(self):
+            return self._name
+
+        def GetSubFolderList(self):
+            return list(self.subs)
+
+        def GetUniqueId(self):
+            return "f-" + self._name
+
+    class Pool:
+        def __init__(self):
+            self.root = Folder("Master", [Folder("Footage")])
+            self.current = self.root
+            self.set = []
+
+        def GetRootFolder(self):
+            return self.root
+
+        def GetCurrentFolder(self):
+            return self.current
+
+        def SetCurrentFolder(self, f):
+            self.set.append(f.GetName())
+            self.current = f
+            return True
+
+        def AddSubFolder(self, parent, name):
+            f = Folder(name)
+            parent.subs.append(f)
+            self.current = f  # measured on 21.2.1.7: a new bin becomes current
+            return f
+
+    class Item:
+        def __init__(self, s, e):
+            self.s, self.e = s, e
+
+        def GetStart(self):
+            return self.s
+
+        def GetEnd(self):
+            return self.e
+
+    pool = Pool()
+    monkeypatch.setattr(tools, "_boilerplate", lambda: (object(), builder.world.project, pool))
+    inner = tools.execute_plan
+
+    def fake_execute(run, custom_name=None, **kw):
+        out = inner(run, custom_name=custom_name, **kw)
+        builder.world.project.timelines[-1].tracks["video"] = [
+            [Item(86400, 86500), Item(86500, 86620)]
+        ]
+        return out
+
+    monkeypatch.setattr(tools, "execute_plan", fake_execute)
+    rid, plan, pid = approve(builder.world)
+    out = tools.build_cut(rid, plan, pid)["result"]
+    assert out["timeline"]["bin"] == "Master/Cuts"
+    assert pool.set == ["Cuts", "Master"]  # current for the build, the user's bin put back
+    assert pool.current is pool.root  # even though making the Cuts bin moved the current bin
+    assert [s.GetName() for s in pool.root.subs] == ["Footage", "Cuts"]
+    rec = state.load(rid)["chat"]["builds"][-1]
+    assert rec["placed"] == [[0, 100], [100, 220]] and rec["bin"] == "Master/Cuts"
+    rid2, plan2, pid2 = approve(builder.world, name="Second")
+    tools.build_cut(rid2, plan2, pid2)
+    assert [s.GetName() for s in pool.root.subs] == ["Footage", "Cuts"]  # reused, not added
 
 
 def test_build_needs_the_plan_the_user_approved(builder):
@@ -567,6 +651,53 @@ def test_take_fluency_evidence_comes_with_the_overview_and_the_run(world):
     run = state.load(out["run_id"])
     assert run["take_evidence"] == run["chat"]["digest"]["take_evidence"] and first
     assert run["unverified"] == run["chat"]["digest"]["unverified"]
+
+
+def test_takes_get_captions_from_the_local_index_and_the_gap_is_reported(world, monkeypatch):
+    """The take rows say what each clip shows when cutmaster_index_clips captioned it; otherwise
+    the overview says to look at a contact sheet instead of guessing."""
+    from cutmaster_ai.utils import visual_index as vi
+
+    world.items = [item(1, 0.0, 12.0), item(2, 12.0, 40.0)]
+    monkeypatch.setattr(vi, "active_model", lambda: "google/siglip2-base-patch16-224")
+    monkeypatch.setattr(
+        vi,
+        "captions_for",
+        lambda path, model=None: (
+            ["a red door", "a red door", "people on a street"] if path.endswith("clip1.mov") else []
+        ),
+    )
+    out = tools.prepare_cut(preset="interview")
+    takes = {t[0]: t for t in out["page"]["takes"]}
+    assert takes[1][-1] == "a red door | people on a street" and takes[2][-1] == ""
+    gap = [u for u in out["overview"]["unverified"] if u["what"] == "what each take shows"]
+    assert gap and "1 of 2" in gap[0]["why"]
+
+
+def test_long_captions_are_cut_at_a_word_boundary_with_an_ellipsis(world, monkeypatch):
+    from cutmaster_ai.utils import visual_index as vi
+
+    monkeypatch.setattr(vi, "active_model", lambda: "m")
+    monkeypatch.setattr(
+        vi,
+        "captions_for",
+        lambda path, model=None: [f"sentence number {i} about a shop" for i in range(40)],
+    )
+    out = tools.prepare_cut(preset="interview")
+    cap = out["page"]["takes"][0][-1]
+    assert len(cap) <= tools.CAPTION_CHARS and cap.endswith("…")
+    body = cap[:-1]
+    assert not body.endswith((" ", "|")) and body.split(" ")[-1].strip("|")  # a whole word
+    assert tools._trim_words("short", 300) == "short"
+
+
+def test_without_an_index_prepare_still_works_and_rows_have_no_caption(world, monkeypatch):
+    from cutmaster_ai.utils import visual_index as vi
+
+    monkeypatch.setattr(vi, "active_model", lambda: None)
+    out = tools.prepare_cut(preset="interview")
+    assert out["page"]["takes"][0][-1] == ""
+    assert not [u for u in out["overview"]["unverified"] if u["what"] == "what each take shows"]
 
 
 def test_the_overview_and_the_run_say_which_method_found_the_silences(world, monkeypatch):

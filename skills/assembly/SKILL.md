@@ -5,7 +5,7 @@ description: Assemble a timeline from media pool clips. Use when asked for a rou
 
 # /assembly: build a timeline from clips
 
-Creates a timeline from media pool clips and proves what landed on it. **The timeline is the deliverable, not a finished video.** Do not add titles, captions, effects, transitions, music or grading unless asked: styling is the editor's work and is usually thrown away.
+Creates a timeline from media pool clips and proves what landed on it. **The timeline is the deliverable, not a finished video.** When the user wants a story cut from the footage (the editorial calls made for them), this is only Stage 0 of the `cut` skill: build the source timeline here, then continue there. Do not add titles, captions, effects, transitions, music or grading unless asked: styling is the editor's work and is usually thrown away.
 
 If a tool refuses, quote the remediation line its error carries. Do not invent menu paths or UI steps.
 

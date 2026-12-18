@@ -631,6 +631,14 @@
     "open_world": false,
     "snapshot": "none"
   },
+  "cutmaster_cut_broll": {
+    "class": "read",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
   "cutmaster_cut_build": {
     "class": "write",
     "code_exec": false,

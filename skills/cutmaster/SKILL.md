@@ -16,7 +16,7 @@ If a tool refuses, quote the remediation line its error carries (the second line
 | Start a session, report the build and the project | `session` | `producer` |
 | Import media, bins, metadata | `ingest` | `producer` |
 | Build a timeline from clips | `assembly` | `editor` |
-| Cut a timeline from chat (transcript, plan, review, build) | `cut` | `editor` |
+| Cut a story from raw footage or a timeline (source timeline, transcript, plan, review, build, revise) | `cut` | `editor` |
 | Take silence and fillers out of one long recording | `tighten` | `editor` |
 | Look at footage, transcribe, describe shots, Resolve's AI operations | `media-analysis` | `editor` |
 | Review a cut (frames first) | `review` | `editor` |

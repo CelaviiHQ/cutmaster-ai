@@ -289,6 +289,28 @@ def lookup(path: str, model_name: str) -> Entry | None:
     return _read_entry(_entry_dir(model_name, key), os.path.abspath(path))
 
 
+def captions_for(path: str, model_name: str | None = None) -> list[str]:
+    """The captions the active index holds for an unchanged file, in time order; ``[]`` when none.
+
+    Reads ``meta.json`` only (never the embeddings), so it is cheap enough for a digest to call
+    per clip; a file that was never indexed, changed since, or was indexed without captions
+    gives ``[]``.
+    """
+    model_name = model_name or active_model()
+    if not model_name:
+        return []
+    try:
+        key, _, _ = file_key(path)
+        with open(os.path.join(_entry_dir(model_name, key), "meta.json"), encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(meta, dict) or meta.get("format") != _FORMAT:
+        return []
+    caps = meta.get("captions")
+    return [str(c) for c in caps if c] if isinstance(caps, list) else []
+
+
 def _read_entry(directory: str, path: str) -> Entry | None:
     try:
         with open(os.path.join(directory, "meta.json"), encoding="utf-8") as fh:
