@@ -23034,7 +23034,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "One diagnostic read: connection, edition, version, project library, project, page, render.\n\nEvery field is read on its own, so one failing call does not hide the others (a failure\nis listed under ``errors``). ``library`` None means Resolve is attached to no project\nlibrary: calls then hang or return False forever, and ``wedged`` is true with the remedy.",
+      "description": "One diagnostic read: connection, edition, version, project library, project, page, render.\n\nEvery field is read on its own, so one failing call does not hide the others (a failure\nis listed under ``errors``). ``library`` None means Resolve is attached to no project\nlibrary: calls then hang or return False forever, and ``wedged`` is true with the remedy.\n``machine`` is this computer's tier for the local models (``cutmaster-ai doctor`` lists which\nones it runs comfortably).",
       "name": "cutmaster_runtime_status",
       "output_schema": {
         "properties": {

@@ -170,7 +170,7 @@ A revision is a new plan, a new plan id and a new timeline; the earlier ones sta
 | `BUILD_FAILED` | the half-built timeline was removed and the current timeline restored; read the reason |
 | `NOT_BUILT` | `cutmaster_cut_broll` wants a built timeline: build the approved plan first |
 | `TIMELINE_CHANGED` | the built timeline is gone or its V1 is not as the build left it (an item trimmed or moved): ask for cutaways on an untouched build, or build again |
-| `INDEX_NOT_BUILT`, `VISUAL_INDEX_UNAVAILABLE` | run `cutmaster_index_clips`, or quote the install line (`pip install 'cutmaster-ai[search]'`) |
+| `INDEX_NOT_BUILT`, `VISUAL_INDEX_UNAVAILABLE` | run `cutmaster_index_clips`, or quote the install line (`pip install 'cutmaster-ai[search]'`; `cutmaster-ai doctor` or the `resolve://doctor` resource lists what this machine runs comfortably) |
 
 ## Limits, stated plainly
 

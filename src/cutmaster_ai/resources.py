@@ -204,13 +204,15 @@ def resource_render_queue() -> str:
 @mcp.resource("resolve://doctor")
 @resource_call
 def resource_doctor() -> str:
-    """The read-only setup diagnosis that ``cutmaster-ai doctor`` prints."""
-    from dataclasses import asdict
-
-    from .doctor import FAIL, run_checks
+    """The read-only setup diagnosis that ``cutmaster-ai doctor`` prints, with this machine's tier and models."""
+    from .doctor import FAIL, machine_report, public_checks, run_checks
 
     checks = run_checks()
     return json.dumps(
-        {"ok": not any(c.status == FAIL for c in checks), "checks": [asdict(c) for c in checks]},
+        {
+            "ok": not any(c.status == FAIL for c in checks),
+            "checks": public_checks(checks),
+            **machine_report(),
+        },
         indent=2,
     )

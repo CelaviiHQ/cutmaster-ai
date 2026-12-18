@@ -82,5 +82,5 @@ Use Resolve Studio's own Depth Map effect (and Magic Mask) when it does the job:
 
 - Do not render a video-only timeline to check a matte; it can stall Resolve's background renderer. Check frames with `cutmaster_capture_frame`.
 - Matte clips are written at the source's own frame rate. A timeline at another rate is refused rather than conformed silently.
-- SAM is an optional extra. Without it `cutmaster_segment_object` refuses with a remediation naming `cutmaster-ai[sam]`; quote it. Depth is another: `cutmaster_estimate_depth` names `cutmaster-ai[depth]`. The subject cutout is a third: `cutmaster_cutout_subject` names `cutmaster-ai[cutout]`.
+- SAM is an optional extra. Without it `cutmaster_segment_object` refuses with a remediation naming `cutmaster-ai[sam]`; quote it. Depth is another: `cutmaster_estimate_depth` names `cutmaster-ai[depth]`. The subject cutout is a third: `cutmaster_cutout_subject` names `cutmaster-ai[cutout]`. Before suggesting an install, run `cutmaster-ai doctor` (or read `resolve://doctor`): its Models section says which of these this machine runs comfortably, which only with a warning (the cutout peaks at 11 to 13 GB of memory), and gives the install line.
 - Source media is never modified. Mattes are new files under `~/Documents/resolve-exports/mattes`, and `cutmaster_place_matte` adds a track item, nothing else.

@@ -20,6 +20,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 from datetime import datetime
 from pathlib import Path
 
@@ -36,6 +37,7 @@ from ...errors import (
     safe_resolve_call,
 )
 from ...resolve import _boilerplate
+from ...utils.model_backend import usd_text
 from ..analysis.audio_cues import analyze_audio_cues
 from ..analysis.take_dedup import detect_take_groups
 from ..analysis.take_ranking import take_evidence_for_groups
@@ -349,12 +351,21 @@ def prepare_cut(
 
         def refuse_if_dear(audio_s: float) -> None:
             ceiling = cost["est_cost_usd"]
-            if ceiling is not None and ceiling > float(max_cost_usd):
-                raise ConfirmationRequired(
-                    f"transcribing {audio_s / 60:.1f} min of audio ({n_tracks} track(s)) is estimated at "
-                    f"${ceiling:.2f}, over max_cost_usd={max_cost_usd}",
-                    remediation=f"call again with max_cost_usd={max(ceiling, 0.01):.2f} to go ahead",
-                )
+            cap = float(max_cost_usd)
+            # An unknown or NaN estimate, or a NaN cap, must not slip under the ceiling.
+            priced = ceiling is not None and math.isfinite(ceiling)
+            if priced and math.isfinite(cap) and ceiling <= cap:
+                return
+            what = (
+                f"is estimated at {usd_text(ceiling)}, over the max_cost_usd={max_cost_usd} the user set"
+                if priced and math.isfinite(cap)
+                else f"has no usable price or cap (estimate {ceiling}, max_cost_usd={max_cost_usd})"
+            )
+            raise ConfirmationRequired(
+                f"transcribing {audio_s / 60:.1f} min of audio ({n_tracks} track(s)) {what}. Do not "
+                "change max_cost_usd yourself; ask the user to approve the cost.",
+                remediation="ask the user to approve the cost",
+            )
 
         hits: list[bool] = []
         wav = None

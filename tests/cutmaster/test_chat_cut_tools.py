@@ -137,6 +137,23 @@ def test_cost_over_the_ceiling_is_refused_before_any_money_is_spent(world):
     assert tools.prepare_cut(max_cost_usd=5.0)["run_id"]
 
 
+@pytest.mark.parametrize("estimate", [None, float("nan"), float("inf")])
+def test_an_unusable_estimate_does_not_slip_under_the_ceiling(world, monkeypatch, estimate):
+    real = tools.estimate_transcription
+    monkeypatch.setattr(
+        tools, "estimate_transcription", lambda *a, **k: {**real(*a, **k), "est_cost_usd": estimate}
+    )
+    with pytest.raises(ConfirmationRequired, match="Do not change max_cost_usd yourself"):
+        tools.prepare_cut(max_cost_usd=1.0)
+    assert world.calls["transcribe"] == 0
+
+
+def test_a_nan_ceiling_is_refused(world):
+    with pytest.raises(ConfirmationRequired, match="no usable price or cap"):
+        tools.prepare_cut(max_cost_usd=float("nan"))
+    assert world.calls["transcribe"] == 0
+
+
 def test_estimate_only_prices_and_stops_without_a_run_or_ffmpeg(world):
     out = tools.prepare_cut(estimate_only=True)
     assert out["estimate_only"] and out["cost"]["audio_s"] == 70.0 and "run_id" not in out

@@ -23,7 +23,16 @@ from pathlib import Path
 
 from .utils import proc
 
-__all__ = ["Check", "Probes", "main", "run_checks", "format_report"]
+__all__ = [
+    "Check",
+    "Probes",
+    "main",
+    "run_checks",
+    "format_report",
+    "machine_report",
+    "format_machine",
+    "public_checks",
+]
 
 OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
 
@@ -654,15 +663,117 @@ def run_checks(probes: Probes | None = None) -> list[Check]:
 _MARK = {OK: "ok  ", WARN: "WARN", FAIL: "FAIL", INFO: "info"}
 
 
+def _tilde(text: str) -> str:
+    """``text`` with the home folder written as ``~``: a report that gets pasted carries no user name."""
+    from .utils.machine import display_text
+
+    return display_text(text)
+
+
+def public_checks(checks: list[Check]) -> list[dict]:
+    """The checks as JSON rows, with the home folder written as ``~``."""
+    return [{**asdict(c), "detail": _tilde(c.detail), "fix": _tilde(c.fix)} for c in checks]
+
+
 def format_report(checks: list[Check]) -> str:
     lines = []
     for c in checks:
-        lines.append(f"[{_MARK[c.status]}] {c.name}: {c.detail}")
+        lines.append(f"[{_MARK[c.status]}] {c.name}: {_tilde(c.detail)}")
         if c.fix and c.status in (WARN, FAIL):
-            lines.append(f"       Fix: {c.fix}")
+            lines.append(f"       Fix: {_tilde(c.fix)}")
     n_fail = sum(c.status == FAIL for c in checks)
     n_warn = sum(c.status == WARN for c in checks)
     lines.append(f"\n{n_fail} failed, {n_warn} warnings, {len(checks)} checks")
+    return "\n".join(lines)
+
+
+def machine_report(profile=None) -> dict:
+    """``{machine, models}``: this machine's profile and what it can run; ``{error}`` if it cannot be read.
+
+    ``machine`` is ``utils.machine.MachineProfile.to_dict()``, ``models`` is
+    ``utils.model_advice.models_report``. Local and offline; nothing is imported from torch.
+    """
+    try:
+        from .utils import machine, model_advice
+
+        profile = profile or machine.detect_profile()
+        return {"machine": profile.to_dict(), "models": model_advice.models_report(profile)}
+    except Exception as exc:  # noqa: BLE001 - a diagnostic never takes the command down
+        return {"error": _tilde(f"{type(exc).__name__}: {exc}")}
+
+
+def format_machine(report: dict) -> str:
+    """The Machine and Models sections of ``cutmaster-ai doctor``."""
+    if "error" in report:
+        return f"\nMachine\n  could not be read: {report['error']}"
+    m, models = report["machine"], report["models"]
+    known = m["ram_total_gb"] > 0
+    if m["device"] == "cuda":
+        gpu = f"{m['gpu_name']}, {m['gpu_memory_gb']:g} GB video memory"
+    elif m["device"] == "mps":
+        gpu = f"Apple GPU, shares the {m['ram_total_gb']:g} GB of unified memory"
+    elif m["gpu_name"]:
+        gpu = f"GPU found: {m['gpu_name']}; torch is a CPU build, so it is not used"
+    else:
+        gpu = "none (models run on the CPU)"
+    free = m["ram_available_gb"]
+    lines = [
+        "",
+        "Machine",
+        f"  tier: {m['tier']}"
+        + (
+            f" ({m['model_memory_gb']:g} GB of model memory)"
+            if known
+            else " (memory could not be read)"
+        ),
+        f"  system: {m['os']} {m['arch']}, {m['chip'] or 'unknown chip'}, {m['cpu_count']} cores",
+        f"  device: {m['device']} ({gpu})",
+        "  memory: "
+        + (f"{m['ram_total_gb']:g} GB total" if known else "unknown")
+        + (f", {free:g} GB free now" if free is not None else ""),
+        "  disk: "
+        + (f"{m['disk_free_gb']:g} GB free" if m["disk_free_gb"] is not None else "unknown")
+        + f" where models are cached ({m['cache_dir']})",  # already written with ~ for the home folder
+    ]
+    lines += [f"  note: {n}" for n in m["notes"]]
+    lines += ["", "Models"]
+    have = ", ".join(models["extras_installed"]) or "none"
+    lines.append(
+        f"  extras installed: {have}; not installed: {', '.join(models['extras_missing']) or 'none'}"
+    )
+    lines += [f"  extra too old: {why}" for why in models["extras_problems"].values()]
+    lines += [
+        f"  extra unavailable: [{e}] {why}" for e, why in models["extras_unavailable"].items()
+    ]
+    if models["unjudged"]:
+        lines.append(
+            "  not judged, because the memory could not be read: " + ", ".join(models["unjudged"])
+        )
+    remote = []
+    for title, key in (
+        ("runs comfortably", "comfortable"),
+        ("runs with a warning", "with_warnings"),
+        ("not recommended", "not_recommended"),
+    ):
+        rows = models[key]
+        if not rows:
+            continue
+        lines.append(f"  {title}:")
+        for r in rows:
+            note = "" if key == "comfortable" else f": {r['reason']}"
+            speed = f" ({r['speed']})" if r["speed"] else ""
+            lines.append(f"    {r['feature']} -> {r['use'] or 'none'}{speed}{note}")
+            lines += [f"      ! {w}" for w in r["warnings"]]
+            if key != "comfortable" and r["remote_better"]:
+                remote.append(r["feature"])
+    for key, label in (
+        ("comfortable", "install"),
+        ("with_warnings", "install, with the warnings above"),
+    ):
+        if models["install"][key]:
+            lines.append(f"  {label}: {models['install'][key]}")
+    if remote:
+        lines.append(f"  remote runs (coming later) would suit: {', '.join(remote)}")
     return "\n".join(lines)
 
 
@@ -671,22 +782,26 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if any(a in ("-h", "--help") for a in args):
         print(
-            "usage: cutmaster-ai doctor [--json]\n\nRead-only diagnosis of the Resolve scripting setup."
+            "usage: cutmaster-ai doctor [--json]\n\nRead-only diagnosis of the Resolve scripting setup, "
+            "this machine's tier and which local models it can run."
         )
         return 0
     checks = run_checks()
+    report = machine_report()
     if "--json" in args:
         print(
             json.dumps(
                 {
-                    "checks": [asdict(c) for c in checks],
+                    "checks": public_checks(checks),
                     "ok": not any(c.status == FAIL for c in checks),
+                    **report,
                 },
                 indent=2,
             )
         )
     else:
         print(format_report(checks))
+        print(format_machine(report))
     return 1 if any(c.status == FAIL for c in checks) else 0
 
 

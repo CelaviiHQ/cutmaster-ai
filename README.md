@@ -124,7 +124,7 @@ The plugin bundles the server, the skills, the agents and the safety hooks. It n
 cutmaster-ai doctor            # read-only; add --json for a machine-readable report
 ```
 
-`doctor` diagnoses why Resolve will not connect: whether Resolve is running, the scripting module and library, the External scripting preference, the Python version and optional packages, which API keys are set (never their values), ffmpeg, and the active tool surface. It connects to nothing, launches nothing and installs nothing.
+`doctor` diagnoses why Resolve will not connect: whether Resolve is running, the scripting module and library, the External scripting preference, the Python version and optional packages, which API keys are set (never their values), ffmpeg, and the active tool surface. It also reports this machine's tier and which of the optional local models (`[sam]`, `[depth]`, `[cutout]`, `[search]`, `[shots]`, `[vad]`, `[beats]`) it runs comfortably, with the install line for the ones that are missing. It connects to nothing, launches nothing and installs nothing.
 
 ## Requirements
 

@@ -65,6 +65,26 @@ cutmaster-ai doctor            # or: uv run cutmaster-ai doctor
 
 `doctor` is read-only. It reports whether Resolve is running, whether the scripting module and library are found, the External scripting preference, the Python version, which API keys are set (never their values), ffmpeg, and the active tool surface. Each failing line carries a fix. `--json` prints the same as JSON.
 
+It also prints a **Machine** section (your tier, `light`, `standard` or `heavy`, from the chip, memory and graphics card) and a **Models** section: which optional local-model extras are installed, which features this machine runs comfortably, which only with a warning, which it should not run (and where a remote run would suit it better), and the `pip install 'cutmaster-ai[...]'` line for the extras that are missing. Install the extras it recommends rather than all of them: they are large (`sam`, `depth` and `search` bring torch) and the heavy ones need memory the machine may not have. The same data is in the `resolve://doctor` resource and, as a one-line `machine` field, in `cutmaster_runtime_status`.
+
+### Optional local models
+
+The extras (`sam`, `depth`, `cutout`, `search`, `shots`, `vad`, `beats`) go into the environment the server runs from, and `doctor` words the install line for how this copy was installed. `sam`, `depth`, `search` and `shots` bring PyTorch, so they are large.
+
+- **pip or a checkout:** `pip install 'cutmaster-ai[sam,search]'` in the same virtualenv (in a checkout, `uv sync --extra sam --extra search`).
+- **uv tool:** `uv tool install --force 'cutmaster-ai[sam,search]'`.
+- **uvx:** put the extras in the `--from` spec, keeping `ai,interchange,qc` that the plugin pins. In a client config:
+
+  ```json
+  "command": "uvx",
+  "args": ["--from", "cutmaster-ai[ai,interchange,qc,sam,search]", "cutmaster-ai"]
+  ```
+
+  To run doctor in that environment: `uvx --from 'cutmaster-ai[ai,interchange,qc,sam,search]' cutmaster-ai doctor`.
+- **Claude Code plugin:** the plugin starts the server in a locked, isolated environment (`uv run --frozen --isolated`, see `plugins/cutmaster-ai/pyproject.toml`), so it cannot take extras. To use local models, register the server yourself from an environment that has them (the `uvx` form above) and turn the plugin's own server off, so one `cutmaster-ai` server runs. `doctor` run from a different pip install describes that install, not the plugin's; the `resolve://doctor` resource describes the server it is read from.
+
+Some extras cannot be installed on some machines: PyTorch publishes no macOS Intel build at the versions needed (and an x86_64 Python under Rosetta on an Apple silicon Mac is the same), so `sam`, `depth`, `search` and `shots` are marked unavailable there and left out of the install line, and `doctor` says when an installed extra is too old (for example `[search]` needs `transformers` 5.0 or newer). On Windows PyPI's torch is a CPU build; `doctor` shows when it found a GPU that the installed torch cannot use.
+
 ---
 
 ## 2. Installation

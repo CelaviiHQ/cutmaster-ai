@@ -1715,6 +1715,43 @@ def cutmaster_check_version_support(symbol: str = "", resolve_version: str = "")
     return json.dumps({"build": build, "results": [row(s) for s in symbols]}, indent=2)
 
 
+_MACHINE_TTL_S = 60.0
+_machine_cache: dict[str, Any] = {}
+
+
+def _machine_summary() -> dict | None:
+    """Tier, device and memory of this computer, or None when it cannot be read.
+
+    Kept for a minute: reading it can run ``nvidia-smi``, which takes seconds on some machines, and
+    a status call should not pay that every time.
+    """
+    now = time.monotonic()
+    if _machine_cache and now - _machine_cache["at"] < _MACHINE_TTL_S:
+        return _machine_cache["value"]
+    try:
+        from ..utils import machine, model_advice
+
+        p = machine.detect_profile()
+        models = model_advice.models_report(p)
+        warnings = [
+            w for k in ("comfortable", "with_warnings") for r in models[k] for w in r["warnings"]
+        ]
+        value = {
+            "tier": p.tier,
+            "device": p.device,
+            "chip": p.chip,
+            "ram_gb": p.ram_total_gb,
+            "gpu_memory_gb": p.gpu_memory_gb,
+            "with_warnings": [r["feature"] for r in models["with_warnings"]],
+            "not_recommended": [r["feature"] for r in models["not_recommended"]],
+            "warnings": list(dict.fromkeys(warnings))[:5],
+        }
+    except Exception:  # noqa: BLE001 - a diagnostic field, never a failure
+        return None
+    _machine_cache.update(at=now, value=value)
+    return value
+
+
 @mcp.tool
 @safe_resolve_call(gate=False)
 def cutmaster_runtime_status() -> str:
@@ -1723,14 +1760,21 @@ def cutmaster_runtime_status() -> str:
     Every field is read on its own, so one failing call does not hide the others (a failure
     is listed under ``errors``). ``library`` None means Resolve is attached to no project
     library: calls then hang or return False forever, and ``wedged`` is true with the remedy.
+    ``machine`` is this computer's tier for the local models (``cutmaster-ai doctor`` lists which
+    ones it runs comfortably).
     """
+    machine = _machine_summary()
     resolve = get_resolve()
     if not resolve:
         failure = last_failure()
         return json.dumps(
-            {"connected": False, "reason": str(failure) if failure else "Resolve is not reachable."}
+            {
+                "connected": False,
+                "reason": str(failure) if failure else "Resolve is not reachable.",
+                "machine": machine,
+            }
         )
-    out: dict[str, Any] = {"connected": True}
+    out: dict[str, Any] = {"connected": True, "machine": machine}
     errors: dict[str, str] = {}
 
     def field(key: str, read) -> Any:
