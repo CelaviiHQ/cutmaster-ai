@@ -86,8 +86,9 @@ def start_job(name: str, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> s
     return job_id
 
 
-def report_progress(done: int, total: int) -> None:
-    """From inside a job function: record ``progress: {done, total}`` on the job's status.
+def report_progress(done: int, total: int, stage: str | None = None) -> None:
+    """From inside a job function: record ``progress: {done, total}`` (and ``stage``, a few words
+    on what the job is doing, when given) on the job's status.
 
     A no-op when called from any other thread, so a plain function that takes it as a callback
     still works outside a job.
@@ -95,7 +96,7 @@ def report_progress(done: int, total: int) -> None:
     job = getattr(_current, "job", None)
     if job is not None:
         with _lock:
-            job["progress"] = {"done": done, "total": total}
+            job["progress"] = {"done": done, "total": total, **({"stage": stage} if stage else {})}
 
 
 def job_status(job_id: str) -> dict | None:

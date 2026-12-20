@@ -34,6 +34,13 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _transnet_is_the_model_here(monkeypatch):
+    """This file tests the TransNetV2 route and the tool around it; the OmniShotCut route is in
+    test_l7_omnishotcut.py. ``DEFAULT_MODEL`` is the one switch for what ``model="auto"`` runs."""
+    monkeypatch.setattr(shots, "DEFAULT_MODEL", "transnetv2")
+
+
 def make_cut_video(path, runs, *, rate=24, size="128x96"):
     """Flat colour shots of the given lengths, one after another: cuts at the running totals."""
     colours = ["red", "green", "blue", "yellow", "white", "magenta"]
@@ -261,7 +268,7 @@ def test_without_the_extra_the_error_names_it(tmp_path, monkeypatch):
         transnet.detect_cuts(video)
     assert "cutmaster-ai[shots]" in err.value.remediation
     with pytest.raises(transnet.TransNetUnavailable):
-        shots.find_shot_cuts(path=video)
+        shots.find_shot_cuts(path=video, model="transnetv2")
 
 
 def test_device_choice(monkeypatch):
@@ -301,7 +308,10 @@ def test_an_item_gives_offsets_record_frames_and_timecodes(cut_shot):
     assert (
         res["cuts"][0]["timecode"] == "01:00:01:06" and res["shots"] == 3
     )  # record TC of START+30
-    assert res["summary"] == "2 cut(s), 0 dissolve(s)" and res["source"]["kind"] == "item"
+    assert (
+        res["summary"] == "2 cut(s), 0 jump cut(s), 0 transition(s)"
+        and res["source"]["kind"] == "item"
+    )
 
 
 def test_an_item_trimmed_into_its_clip_counts_from_its_first_visible_frame(cut_shot):

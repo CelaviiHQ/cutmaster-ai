@@ -61,6 +61,7 @@ __all__ = [
     "DEFAULT_THRESHOLD",
     "MAX_FRAMES",
     "TransNetUnavailable",
+    "check_media",
     "check_threshold",
     "decode_range",
     "detect_cuts",
@@ -148,12 +149,20 @@ def pick_device(request: str = "auto") -> str:
 
 
 def decode_range(
-    path: str, first: int, count: int | None, info: dict, *, cap: int | None = None
+    path: str,
+    first: int,
+    count: int | None,
+    info: dict,
+    *,
+    cap: int | None = None,
+    size: tuple[int, int] = (_W, _H),
 ) -> Any:
-    """``[n, 27, 48, 3]`` uint8 RGB frames of ``path`` from file frame ``first`` (``count`` frames,
-    or to the end when ``count`` is None). A count within ``_SHORT_OK`` frames of what the file
+    """``[n, h, w, 3]`` uint8 RGB frames of ``path`` from file frame ``first`` (``count`` frames,
+    or to the end when ``count`` is None), scaled to ``size`` = ``(w, h)`` (27 rows by 48 columns
+    unless asked). A count within ``_SHORT_OK`` frames of what the file
     holds is taken as asked (a frame count estimated from the duration can overshoot). ``cap`` stops
-    a to-the-end decode after that many frames."""
+    a to-the-end decode after that many frames. ``utils.omnishotcut`` decodes through this too."""
+    width, height = size
     ffmpeg = proc.which_tool("ffmpeg")
     if not ffmpeg:
         raise ResolveError("ffmpeg was not found; install it (brew install ffmpeg)")
@@ -170,7 +179,7 @@ def decode_range(
             proc.ffmpeg_cmd(
                 *args,
                 "-vf",
-                f"scale={_W}:{_H}:flags=bicubic",
+                f"scale={width}:{height}:flags=bicubic",
                 "-f",
                 "rawvideo",
                 "-pix_fmt",
@@ -187,7 +196,7 @@ def decode_range(
         data = np.fromfile(raw, dtype=np.uint8)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    per = _H * _W * 3
+    per = height * width * 3
     got = data.size // per
     if count is not None and count - got > _SHORT_OK:
         raise InvalidAddress(
@@ -195,7 +204,7 @@ def decode_range(
         )
     if got == 0:
         raise InvalidAddress(f"{path} has no frames from file frame {first}")
-    return data[: got * per].reshape(got, _H, _W, 3)
+    return data[: got * per].reshape(got, height, width, 3)
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +348,34 @@ def check_threshold(threshold) -> None:
         raise InvalidAddress(f"threshold must be between 0.05 and 0.95, got {threshold}")
 
 
+def check_media(
+    path: str,
+    first: int,
+    count: int | None,
+    info: dict | None,
+    limit: int = MAX_FRAMES,
+) -> tuple[dict, str]:
+    """Refuse a bad file or range before anything is decoded. Returns ``(info, too_long)``: the probe
+    of ``path`` (``info`` when the caller has it) and the sentence for a range over ``limit`` frames.
+    ``utils.omnishotcut`` checks its ranges through this too."""
+    err = proc.option_like_path_error(path)
+    if err:
+        raise InvalidAddress(err)
+    if not os.path.isfile(path):
+        raise InvalidAddress(f"{path} is not a file")
+    info = info or sam.probe_video(path)
+    total = info["frames"]
+    if first < 0 or (total is not None and first >= total):
+        raise InvalidAddress(f"first frame {first} is outside the file's 0..{(total or 1) - 1}")
+    if count is not None and count < 2:
+        raise InvalidAddress("a range needs at least 2 frames to have a cut in it")
+    expected = count if count is not None else (None if total is None else total - first)
+    too_long = f"over the {limit}-frame limit of one call ({limit / info['fps'] / 60:.0f} minutes at {info['fps']:g} fps); ask for it in ranges (first_frame and last_frame)"
+    if expected is not None and expected > limit:
+        raise InvalidAddress(f"{expected} frames is {too_long}")
+    return info, too_long
+
+
 def detect_cuts(
     path: str,
     first: int = 0,
@@ -358,21 +395,7 @@ def detect_cuts(
     replaces the network in tests.
     """
     check_threshold(threshold)
-    err = proc.option_like_path_error(path)
-    if err:
-        raise InvalidAddress(err)
-    if not os.path.isfile(path):
-        raise InvalidAddress(f"{path} is not a file")
-    info = info or sam.probe_video(path)
-    total = info["frames"]
-    if first < 0 or (total is not None and first >= total):
-        raise InvalidAddress(f"first frame {first} is outside the file's 0..{(total or 1) - 1}")
-    if count is not None and count < 2:
-        raise InvalidAddress("a range needs at least 2 frames to have a cut in it")
-    expected = count if count is not None else (None if total is None else total - first)
-    too_long = f"over the {MAX_FRAMES}-frame limit of one call ({MAX_FRAMES / info['fps'] / 60:.0f} minutes at {info['fps']:g} fps); ask for it in ranges (first_frame and last_frame)"
-    if expected is not None and expected > MAX_FRAMES:
-        raise InvalidAddress(f"{expected} frames is {too_long}")
+    info, too_long = check_media(path, first, count, info)
     if predictor is None:
         status = transnet_status()
         if not status["available"]:
