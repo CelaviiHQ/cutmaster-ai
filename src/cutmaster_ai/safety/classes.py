@@ -179,11 +179,16 @@ WRITE_EXACT = frozenset(
         "grade_loop",  # L4-W-003: reads only while dry_run; dry_run=False sets one node's LUT
         "place_title_on_track",  # L5-W-001: makes a nested timeline and appends it on the chosen track
         "place_matte",  # L7-O-009: imports a matte clip and appends it on the track above its source
+        "track_body",  # rotomation 1: background job; writes pose JSON, an overlay clip and a contact sheet to disk
+        "attach_joint",  # rotomation 1: writes Fusion Point keyframes on one tool input in one undo step, read back
         "segment_object",  # L7-O-006: background job; writes matte clips and a debug sheet to disk
         "estimate_depth",  # L7-O-008: background job; writes a depth clip and a preview sheet to disk
         "cutout_subject",  # L7-O-015: background job; writes a matte clip and a preview sheet to disk
         "index_clips",  # L7-O-016: background job; writes the local frame index and thumbnails to the cache folder
         "mark_beats",  # L7-O-019: adds timeline markers on the beats of a music item, read back
+        "speaker_switch",  # D4: writes a NEW timeline in the Cuts bin (or switch markers); never edits the stack
+        "auto_reframe",  # #8: analysis job writes a plan and sheets; the apply call writes a NEW vertical timeline (never the source), read back and checked with an exported frame
+        "separate_stems",  # D5: background job; writes stem WAVs and imports them (and adds audio tracks); never downloads
         "create_subtitles_from_audio",
         "attenuate_lut",  # L4-P-019: writes a new file under <master>/MCP/
         "detect_scene_cuts",
@@ -305,8 +310,9 @@ OPEN_WORLD = frozenset(
         "run_read",
         "run_write",
         "segment_object",  # L7-O-006: the first run downloads the SAM 2.1 weights from huggingface.co
+        "find_shot_cuts",  # #1: the first OmniShotCut run downloads its weights (211 MB) from huggingface.co
         "estimate_depth",  # L7-O-008: the first run downloads Depth Anything V2 Small from huggingface.co
-        "cutout_subject",  # L7-O-015: the first run downloads the BiRefNet ONNX weights (about 1 GB) from huggingface.co
+        "cutout_subject",  # L7-O-015, #10: the first run downloads the BiRefNet weights (ZhengPeng7/BiRefNet_lite 0.18 GB, or BiRefNet 0.44 GB; ONNX 0.2 to 1 GB on the CPU route) from huggingface.co
         "index_clips",  # L7-O-016: the first run downloads SigLIP 2 (and Florence-2 for captions) from huggingface.co; no frame is sent
         "suggest_markers",
         "timeline_critique",

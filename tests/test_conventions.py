@@ -127,6 +127,10 @@ TOOL_MODULES = [
     "cutmaster_ai.workflows.shots",
     "cutmaster_ai.workflows.local_search",
     "cutmaster_ai.workflows.beats",
+    "cutmaster_ai.workflows.reframe",
+    "cutmaster_ai.workflows.body_track",
+    "cutmaster_ai.workflows.stems",
+    "cutmaster_ai.workflows.speaker_switch",
 ]
 
 # Route modules aren't tool modules — the TOOL_MODULES guard doesn't cover

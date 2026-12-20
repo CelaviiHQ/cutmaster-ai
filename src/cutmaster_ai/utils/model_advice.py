@@ -20,8 +20,9 @@ described in ``utils.model_backend`` and do not run yet.
 
 from __future__ import annotations
 
+from . import model_fetch
 from .machine import TIERS, MachineProfile, tier_of
-from .model_register import FEATURES, ModelSpec, feature_models
+from .model_register import FEATURES, NO_LOCAL_DEFAULT, ModelSpec, feature_models
 
 __all__ = ["install_command", "models_report", "recommend", "verdict_for"]
 
@@ -149,7 +150,18 @@ def _warnings(profile: MachineProfile, model: ModelSpec) -> list[str]:
             f"{model.label} downloads about {_gb(model.size_gb)} GB into the model cache; "
             f"{_gb(profile.disk_free_gb)} GB is free there."
         )
-    if not model.commercial_use:
+    if (
+        model.url
+        and model.extra
+        and profile.extras.get(model.extra, False)
+        and not model_fetch.is_fetched(model)
+    ):
+        out.append(
+            f"{model.label} weights are not downloaded: run {model_fetch.fetch_command(model.id)}"
+        )
+    if model.licence_note:
+        out.append(f"{model.label} is {model.licence}: {model.licence_note}")
+    elif not model.commercial_use:
         out.append(f"{model.label} is {model.licence}: not for commercial work.")
     return out
 
@@ -195,8 +207,11 @@ def recommend(profile: MachineProfile, feature: str) -> dict:
                 "installed": profile.extras.get(model.extra, False) if model.extra else True,
                 "licence": model.licence,
                 "commercial_use": model.commercial_use,
+                "gated": model.gated,
+                "choice_only": model.choice_only,
                 "size_gb": model.size_gb,
                 "tier_fits": _tier_fits(v["tier"], model),
+                "tier_default": v["tier"] in model.tier_default,
                 "negligible": model.negligible,
                 "speed": _speed(model, v["device"]),
                 "warnings": _warnings(profile, model) if v["verdict"] != "avoid" else [],
@@ -205,9 +220,14 @@ def recommend(profile: MachineProfile, feature: str) -> dict:
         )
     # The best commercial model that fits: comfortable before warned, then one that suits the
     # machine's tier (a light machine gets the small model), then the default, then the smallest.
-    fits = [r for r in rows if r["verdict"] != "avoid" and r["commercial_use"]]
+    # A comfortable model that names this machine's tier in ``tier_default`` goes first, so a
+    # stronger machine gets the bigger model; without one the rule above decides, as before.
+    fits = [
+        r for r in rows if r["verdict"] != "avoid" and r["commercial_use"] and not r["choice_only"]
+    ]
+    preferred = [r for r in fits if r["tier_default"] and r["verdict"] == "ok"]
     best = min(
-        fits,
+        preferred or fits,
         key=lambda r: (_ORDER[r["verdict"]], not r["tier_fits"], not r["default"], r["size_gb"]),
         default=None,
     )
@@ -249,6 +269,8 @@ def models_report(profile: MachineProfile) -> dict:
     """
     comfortable, warned, avoided, unjudged = [], [], [], []
     for feature in FEATURES:
+        if feature in NO_LOCAL_DEFAULT:  # an explicit choice, not something to install by default
+            continue
         rec = recommend(profile, feature)
         chosen = next((m for m in rec["models"] if m["id"] == rec["use"]), None)
         if profile.tier == "unknown" and not all(m["negligible"] for m in rec["models"]):

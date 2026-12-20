@@ -66,6 +66,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_search_clips
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_search_tools
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_seconds_to_frame
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_separate_stems
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_set_audio_clip_level
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_set_item_fades
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_set_item_voice_isolation_state

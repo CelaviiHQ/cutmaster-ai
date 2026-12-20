@@ -17,6 +17,8 @@ uv sync --extra dev
 uv run pre-commit install
 ```
 
+**Intel Mac:** `uv sync` stops with an error there. The lockfile covers every platform except an Intel Mac (`environments` in `pyproject.toml`): the demucs pin used by the `[stems]` extra cannot be resolved together with the other extras on that platform, and no torch wheel at the versions the AI extras need exists there anyway. Use a plain virtualenv instead: `python -m venv .venv && .venv/bin/pip install -e '.[dev]'` (or `uv pip install -e '.[dev]'` inside one). `pip install cutmaster-ai` and its extras are not affected.
+
 ## The local gate
 
 Before opening a PR, run the same checks CI will run:

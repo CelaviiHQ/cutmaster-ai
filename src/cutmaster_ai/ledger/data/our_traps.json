@@ -894,5 +894,85 @@
    "L8-E-030"
   ],
   "source": "ours"
+ },
+ {
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "D7"
+  ],
+  "source": "ours",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "object": "TimelineItem",
+  "symbol": "TimelineItem.PerformMulticamSmartSwitch",
+  "api_symbol": "TimelineItem.PerformMulticamSmartSwitch",
+  "reality": "Measured on a 36.6 s synthetic two-voice, two-camera multicam (Studio 21.2.1.7, 2026-12-17). With analysisMode set to resolve.SMART_SWITCH_ANALYSIS_MODE_AUDIO_ONLY it returns True in 0.3 to 0.7 s and splits the one multicam item into several items on the same track (here six, each a Multicam item named '<multicam> - Angle N'), each switch landing about 0.3 s after the speaker starts (editChangeDelay default 0.3 s); the picture at every sample was the camera nearest the speaker. With the defaults ({}), with analysisMode NONE, with DETECT_WIDE_ANGLE, and with no analysisMode but wide-angle detection off, it returns False after 10 to 36 s and changes nothing (the probe media was two flat colours, so a mode that needs to see something is untested on real footage). An out-of-range minEditDuration (99) returns None at once and changes nothing. Naming a wide angle (wideAngleID) with only two angles leaves one camera for speech.",
+  "recommended": "Pass analysisMode=AUDIO_ONLY explicitly; read a False as 'nothing happened' and compare the item count before and after; budget up to 40 s for the other modes (run them as a job, the call blocks while holding the gate). Not wrapped as a tool: cutmaster_speaker_switch is the route with our rules."
+ },
+ {
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "D7"
+  ],
+  "source": "ours",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "object": "MediaPool",
+  "symbol": "MediaPool.CreateMulticamClip (angle numbering)",
+  "api_symbol": "MediaPool.CreateMulticamClip",
+  "reality": "With multicamOptions angleNameMode default (sequential), CreateMulticamClip([camA, camB], ...) named camB 'Angle 1' and camA 'Angle 2' on 21.2.1.7: the angle numbers are not the order the clips were passed.",
+  "recommended": "Read each angle's source clip back (the item name after FlattenMulticam, or the angle list) before saying which angle is which camera; do not assume angle N is the Nth clip given."
+ },
+ {
+  "scope": "api",
+  "status": "behavior",
+  "guard": null,
+  "lane_step": [
+   "D7"
+  ],
+  "source": "ours",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "object": "MediaPool",
+  "symbol": "MediaPool.CreateMulticamClip (source clips move)",
+  "api_symbol": "MediaPool.CreateMulticamClip",
+  "reality": "With createBinForSourceClips at its default (True) CreateMulticamClip moves the source clips into a new bin it makes next to the multicam clip ('Original Clips'); a lookup of the clips in their old bin then finds nothing (measured on 21.2.1.7).",
+  "recommended": "Find the clips again by id or by walking the whole pool, or pass createBinForSourceClips=False when the clips must stay where they are."
+ },
+ {
+  "symbol": "TimelineItem.SetProperties(Pan, Tilt units)",
+  "api_symbol": "TimelineItem.SetProperties",
+  "object": "TimelineItem",
+  "reality": "Pan and Tilt are in the units of the CURRENT timeline's resolution, not of the timeline the item is on. With a 1920x1080 timeline current, an item on a 1080x1920 timeline read Pan 177.78 for a written 100 (x 1920/1080) and Tilt 56.25 for a written 100 (x 1080/1920), and a write of 100 moved the picture 56 px instead of 100. With the item's own timeline current, Pan moves the picture Pan * fitted_width / timeline_width output pixels (independent of zoom, measured at Z 1, 2, 3.16, 4.74) and Tilt moves it up by Tilt * fitted_height / timeline_height. ZoomX and ZoomY read the same either way. Also: Scaling is 0 project default, 1 crop, 2 fit, 3 fill, 4 stretch, and Pan is relative to the filled picture in fill mode (measured on 21.2.1.7).",
+  "recommended": "Make the item's own timeline current (context.restoring_timeline(project, tl)) for every Pan and Tilt read or write, and set Scaling 2 on an item that is not fit before writing. utils.reframe.crop_to_transform holds the calibrated formula.",
+  "guard": null,
+  "lane_step": [
+   "#8"
+  ],
+  "source": "ours",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "status": "behavior",
+  "scope": "api"
+ },
+ {
+  "symbol": "MediaPool.ImportTimelineFromFile(setProjectSettings)",
+  "api_symbol": "MediaPool.ImportTimelineFromFile",
+  "object": "MediaPool",
+  "reality": "A raw ImportTimelineFromFile of an FCPXML without the setProjectSettings option changed the PROJECT's timeline resolution to the file's (1080x1920; the frame rate stayed). With setProjectSettings false the imported timeline takes the project's resolution, not the sequence's, so the timeline's own format must be set afterwards (useCustomSettings, then width and height); Inspector keyframes imported from adjust-transform keyframeAnimation (position as a percentage of frame height, keyframe times in the asset's own time including the clip's start) then land within a pixel of the plan and keep linear interpolation. The position percent is a percent of the SEQUENCE format's height and the pixels it becomes are scaled by final width / sequence width when the timeline is made vertical afterwards: a 1920x1080 sequence turned 1080x1920 gave +-300 px for a written percent of (1080 * 1080 / 1920) and +-95 px / +-169 px for a percent of 1920 / 1080; a sequence equal to the target gives a percent of the target height. Separately, import_timeline_checked with import_source_clips False on a 24 fps FCPXML in a 23.976 project never returned and left Resolve unresponsive until it was relaunched (cause not established).",
+  "recommended": "Pass setProjectSettings false (interchange._import_timeline does), set the imported timeline's format afterwards, import only when the file's frame rate equals the project's, and import with importSourceClips true.",
+  "guard": null,
+  "lane_step": [
+   "#8"
+  ],
+  "source": "ours",
+  "evidence": "LIVE 21.2.1.7",
+  "build": "21.2.1.7",
+  "status": "behavior",
+  "scope": "api"
  }
 ]

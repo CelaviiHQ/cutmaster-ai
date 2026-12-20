@@ -287,12 +287,14 @@ ASSIGN: dict[str, list[str]] = {
         "build_multicam",
         "create_multicam_clip",
         "flatten_multicam",
+        "speaker_switch",  # D4: a new flat timeline cut to whoever speaks, or switch markers
         "list_takes",
         "add_take",
         "select_take",
         "finalize_take",
         "delete_take",
         "smart_reframe",
+        "auto_reframe",  # #8: a new 9:16 timeline framed on a tracked subject; plan first, apply second
         "get_timeline_ai_job_status",
         # titles
         "insert_generator",
@@ -307,6 +309,8 @@ ASSIGN: dict[str, list[str]] = {
         "estimate_depth",
         "cutout_subject",
         "place_matte",
+        "track_body",  # rotomation 1: 2D pose per person, overlay clip, contact sheet
+        "attach_joint",  # rotomation 1: a Fusion tool input follows a joint
         # markers
         "add_timeline_marker",
         "add_timeline_markers",
@@ -645,6 +649,7 @@ ASSIGN: dict[str, list[str]] = {
         "measure_level_under_events",
         "detect_beats",  # L7-O-019: tempo, beats and bars of music; ducking and cuts to the beat
         "mark_beats",  # L7-O-019
+        "separate_stems",  # D5: vocals / music / drums / bass stems onto new audio tracks
         "list_loudness_standards",
         "plan_mix",
         "render_mix",
@@ -719,6 +724,8 @@ ASSIGN: dict[str, list[str]] = {
         "estimate_depth",
         "cutout_subject",
         "place_matte",
+        "track_body",  # rotomation 1: 2D pose per person, overlay clip, contact sheet
+        "attach_joint",  # rotomation 1: a Fusion tool input follows a joint
         "place_title_on_track",
         "set_title_text",
         "get_title_text",

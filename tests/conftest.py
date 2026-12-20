@@ -21,6 +21,13 @@ os.environ.pop("CUTMASTER_TOOLSETS", None)
 
 
 def pytest_collection_modifyitems(config, items):
+    if os.environ.get("CUTMASTER_REAL_MODELS") != "1":
+        skip_real = pytest.mark.skip(
+            reason="real-model test: set CUTMASTER_REAL_MODELS=1 (needs the extra; may download weights)"
+        )
+        for item in items:
+            if "real_models" in item.keywords:
+                item.add_marker(skip_real)
     if os.environ.get("CUTMASTER_LIVE") == "1":
         return
     skip = pytest.mark.skip(reason="live test: set CUTMASTER_LIVE=1 and run with -m live")

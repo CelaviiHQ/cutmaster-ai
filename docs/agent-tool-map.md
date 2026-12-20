@@ -40,9 +40,11 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_assembly_from_bin` | write | editor |
 | `cutmaster_assess_grade` | read | colorist, grade-match-verifier |
 | `cutmaster_assign_to_color_group` | write | colorist |
+| `cutmaster_attach_joint` | write | editor, vfx |
 | `cutmaster_attenuate_lut` | write | colorist |
 | `cutmaster_audio_boundary_report` | read | sound |
 | `cutmaster_auto_align_clips` | write | conform |
+| `cutmaster_auto_reframe` | write | editor |
 | `cutmaster_auto_sync_audio` | destructive | conform |
 | `cutmaster_batch_apply_lut` | destructive | colorist |
 | `cutmaster_batch_deliver` | write | delivery |
@@ -434,6 +436,7 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_seconds_to_frame` | read | colorist, editor, conform, delivery, producer, sound, vfx, grade-match-verifier, cut-reviewer |
 | `cutmaster_segment_object` | write | editor, vfx |
 | `cutmaster_select_take` | write | editor |
+| `cutmaster_separate_stems` | write | sound |
 | `cutmaster_set_audio_clip_level` | write | sound |
 | `cutmaster_set_auto_color_enabled` | write | colorist |
 | `cutmaster_set_cache_mode` | write | producer |
@@ -505,6 +508,7 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_smart_reframe` | write | editor |
 | `cutmaster_snapshot_project` | write | producer |
 | `cutmaster_snapshot_timeline` | read | editor, conform, cut-reviewer |
+| `cutmaster_speaker_switch` | write | editor |
 | `cutmaster_stabilize` | write | vfx |
 | `cutmaster_start_render` | write | delivery |
 | `cutmaster_stop_render` | destructive | delivery |
@@ -512,6 +516,7 @@ Inside the plugin a tool is named `mcp__plugin_cutmaster-ai_cutmaster-ai__<tool>
 | `cutmaster_switch_database` | destructive | producer |
 | `cutmaster_switch_page` | write | colorist, editor, conform, delivery, producer, sound, vfx |
 | `cutmaster_timeline_critique` | read | editor, cut-reviewer |
+| `cutmaster_track_body` | write | editor, vfx |
 | `cutmaster_transcribe_clip` | write | editor, conform, producer, sound |
 | `cutmaster_transcribe_folder` | write | editor, conform, producer |
 | `cutmaster_transcribe_timeline` | write | editor, sound |

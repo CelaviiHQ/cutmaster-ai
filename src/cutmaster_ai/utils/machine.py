@@ -30,8 +30,9 @@ Tiers (``tier_of``). The number that matters is *model memory*: the memory a mod
 device  standard from     heavy from        why
 ======  ================  ================  =========================================================
 mps     16 GB             32 GB             8 GB cannot hold a 1 GB model beside Resolve; the
-                                            cutout peaks at 11 to 13 GB, so 16 GB is its floor and
-                                            32 GB is where it has room beside Resolve
+                                            cutout (lite, PyTorch fp16) peaks at 4.2 GB and the
+                                            full model at 6.5 GB, so 8 GB runs it with a warning
+                                            and 16 GB is comfortable
 cuda    8 GB              16 GB             8 GB holds the small and base models; the large ones
                                             (a few GB of weights plus activations) want 16 GB
 cpu     16 GB             never             no accelerator: large models would run at seconds a
@@ -101,6 +102,19 @@ EXTRA_REQUIREMENTS: dict[str, tuple[tuple[str, str, str | None], ...]] = {
         ("PIL", "pillow", "10.0"),
         ("numpy", "numpy", "1.26"),
     ),
+    "sam3": (
+        ("torch", "torch", "2.4"),
+        ("torchvision", "torchvision", "0.19"),
+        ("transformers", "transformers", "5.0"),  # Sam3VideoModel first ships in 5.0.0
+        ("scipy", "scipy", "1.11"),  # connected components for CutMaster's cv-utils stand-in
+        ("PIL", "pillow", "10.0"),
+        ("numpy", "numpy", "1.26"),
+        (
+            "huggingface_hub",
+            "huggingface-hub",
+            "2.4",
+        ),  # try_to_load_from_cache for every needed file
+    ),
     "depth": (
         ("torch", "torch", "2.4"),
         ("torchvision", "torchvision", "0.19"),
@@ -110,7 +124,15 @@ EXTRA_REQUIREMENTS: dict[str, tuple[tuple[str, str, str | None], ...]] = {
     ),
     "search": (
         ("torch", "torch", "2.4"),
-        ("transformers", "transformers", "5.0"),
+        ("torchvision", "torchvision", "0.19"),
+        ("transformers", "transformers", "5.19"),
+        ("PIL", "pillow", "10.0"),
+        ("numpy", "numpy", "1.26"),
+    ),
+    "describe": (
+        ("torch", "torch", "2.4"),
+        ("torchvision", "torchvision", "0.19"),
+        ("transformers", "transformers", "5.19"),
         ("PIL", "pillow", "10.0"),
         ("numpy", "numpy", "1.26"),
     ),
@@ -120,8 +142,19 @@ EXTRA_REQUIREMENTS: dict[str, tuple[tuple[str, str, str | None], ...]] = {
         ("PIL", "pillow", "10.0"),
         ("numpy", "numpy", "1.26"),
     ),
+    # the PyTorch route of ``cutout`` (pyproject: ``cutout`` installs it where a torch wheel exists)
+    "cutout-torch": (
+        ("torch", "torch", "2.8"),
+        ("torchvision", "torchvision", "0.23"),
+        ("safetensors", "safetensors", "0.4"),
+        ("huggingface_hub", "huggingface-hub", "0.25"),
+        ("PIL", "pillow", "10.0"),
+        ("numpy", "numpy", "1.26"),
+    ),
     "shots": (
         ("torch", "torch", "2.6"),
+        ("torchvision", "torchvision", "0.19"),
+        ("huggingface_hub", "huggingface-hub", "0.25"),
         ("numpy", "numpy", "1.26"),
         ("transnetv2_pytorch", "transnetv2-pytorch", None),
     ),
@@ -131,12 +164,67 @@ EXTRA_REQUIREMENTS: dict[str, tuple[tuple[str, str, str | None], ...]] = {
         ("librosa", "librosa", "0.10"),
         ("soundfile", "soundfile", None),
     ),
+    # the Beat This! part of ``beats`` (pyproject: ``beats`` installs it where a torch wheel exists)
+    "beats-model": (
+        ("torch", "torch", "2.6"),
+        ("einops", "einops", "0.7"),
+        ("rotary_embedding_torch", "rotary-embedding-torch", "0.6"),
+    ),
+    "stems": (
+        ("torch", "torch", "2.4"),
+        ("demucs", "demucs", None),  # pinned with == in pyproject
+        ("safetensors", "safetensors", "0.4"),
+        ("huggingface_hub", "huggingface-hub", "0.25"),
+        ("soundfile", "soundfile", "0.12"),
+        ("numpy", "numpy", "1.26"),
+    ),
+    "diarize": (
+        ("pyannote.audio", "pyannote.audio", None),  # pinned with == in pyproject; brings torch
+        ("huggingface_hub", "huggingface-hub", "0.25"),
+        ("soundfile", "soundfile", "0.12"),
+        ("numpy", "numpy", "1.26"),
+    ),
+    "reframe": (
+        ("torch", "torch", "2.4"),
+        ("torchvision", "torchvision", "0.19"),
+        ("rfdetr", "rfdetr", None),  # pinned with == in pyproject
+        ("trackers", "trackers", "2.7"),
+        ("supervision", "supervision", None),  # pinned with == in pyproject
+        ("cv2", "opencv-python", "4.10"),
+        ("PIL", "pillow", "10.0"),
+        ("numpy", "numpy", "1.26"),
+    ),
+    # 2D body pose: ViTPose through transformers on top of the reframe detector and tracker
+    "body": (
+        ("torch", "torch", "2.4"),
+        ("torchvision", "torchvision", "0.19"),
+        ("transformers", "transformers", "4.56"),
+        ("huggingface_hub", "huggingface-hub", "0.25"),
+        ("rfdetr", "rfdetr", None),  # pinned with == in [reframe]
+        ("trackers", "trackers", None),
+        ("cv2", "opencv-python", None),
+        ("PIL", "pillow", "10.0"),
+        ("numpy", "numpy", "1.26"),
+    ),
 }
 EXTRA_MODULES: dict[str, tuple[str, ...]] = {
     extra: tuple(module for module, _, _ in reqs) for extra, reqs in EXTRA_REQUIREMENTS.items()
 }
 #: Extras that need PyTorch at a version no macOS Intel wheel exists for.
-_TORCH_EXTRAS = ("sam", "depth", "search", "shots")
+_TORCH_EXTRAS = (
+    "sam",
+    "sam3",
+    "depth",
+    "search",
+    "describe",
+    "shots",
+    "cutout-torch",
+    "beats-model",
+    "stems",
+    "diarize",
+    "reframe",
+    "body",
+)
 
 _GB = 1024**3
 _APPLE = re.compile(r"Apple M(\d+)")

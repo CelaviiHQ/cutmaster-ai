@@ -69,7 +69,7 @@ It also prints a **Machine** section (your tier, `light`, `standard` or `heavy`,
 
 ### Optional local models
 
-The extras (`sam`, `depth`, `cutout`, `search`, `shots`, `vad`, `beats`) go into the environment the server runs from, and `doctor` words the install line for how this copy was installed. `sam`, `depth`, `search` and `shots` bring PyTorch, so they are large.
+The extras (`sam`, `depth`, `cutout`, `search`, `describe`, `shots`, `vad`, `beats`) go into the environment the server runs from, and `doctor` words the install line for how this copy was installed. `sam`, `depth`, `search`, `describe` and `shots` bring PyTorch, so they are large.
 
 - **pip or a checkout:** `pip install 'cutmaster-ai[sam,search]'` in the same virtualenv (in a checkout, `uv sync --extra sam --extra search`).
 - **uv tool:** `uv tool install --force 'cutmaster-ai[sam,search]'`.
@@ -83,7 +83,11 @@ The extras (`sam`, `depth`, `cutout`, `search`, `shots`, `vad`, `beats`) go into
   To run doctor in that environment: `uvx --from 'cutmaster-ai[ai,interchange,qc,sam,search]' cutmaster-ai doctor`.
 - **Claude Code plugin:** the plugin starts the server in a locked, isolated environment (`uv run --frozen --isolated`, see `plugins/cutmaster-ai/pyproject.toml`), so it cannot take extras. To use local models, register the server yourself from an environment that has them (the `uvx` form above) and turn the plugin's own server off, so one `cutmaster-ai` server runs. `doctor` run from a different pip install describes that install, not the plugin's; the `resolve://doctor` resource describes the server it is read from.
 
-Some extras cannot be installed on some machines: PyTorch publishes no macOS Intel build at the versions needed (and an x86_64 Python under Rosetta on an Apple silicon Mac is the same), so `sam`, `depth`, `search` and `shots` are marked unavailable there and left out of the install line, and `doctor` says when an installed extra is too old (for example `[search]` needs `transformers` 5.0 or newer). On Windows PyPI's torch is a CPU build; `doctor` shows when it found a GPU that the installed torch cannot use.
+The `reframe` extra (`cutmaster_auto_reframe`: RF-DETR, ByteTrack, OpenCV; about 1.1 GB with PyTorch) needs its weights fetched once, on purpose: `cutmaster-ai models fetch rfdetr-nano` (or `rfdetr-small` on a 16 GB or larger machine) and `cutmaster-ai models fetch yunet`. Each file is checked against a pinned SHA-256, and a tool call never downloads.
+
+Some extras cannot be installed on some machines: PyTorch publishes no macOS Intel build at the versions needed (and an x86_64 Python under Rosetta on an Apple silicon Mac is the same), so `sam`, `depth`, `search`, `describe` and `shots` are marked unavailable there and left out of the install line, and `doctor` says when an installed extra is too old (for example `[search]` needs `transformers` 5.19 or newer). On Windows PyPI's torch is a CPU build; `doctor` shows when it found a GPU that the installed torch cannot use.
+
+`uv sync` in a checkout is not supported on an Intel Mac: the lockfile covers every platform except that one (the `[stems]` extra's demucs pin cannot be resolved with the others there, and the AI extras have no torch build for it anyway). Intel Mac contributors use `pip install -e '.[dev]'` in a virtualenv, or `uv pip install -e '.[dev]'`; installing `cutmaster-ai` from PyPI is not affected.
 
 ---
 

@@ -19,6 +19,8 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_append_clips_to_timeline
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_append_subclips_with_ranges
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_assembly_from_bin
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_attach_joint
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_auto_reframe
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_build_multicam
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_build_timeline_from_plan
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_capture_frame
@@ -178,9 +180,11 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_set_transition
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_smart_reframe
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_snapshot_timeline
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_speaker_switch
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_suggest_markers
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_switch_page
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_timeline_critique
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_track_body
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_transcribe_clip
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_transcribe_folder
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_transcribe_timeline

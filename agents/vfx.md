@@ -8,6 +8,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_add_effect
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_add_fusion_comp
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_add_timeline_mattes
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_attach_joint
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_capture_frame
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_check_version_support
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_chroma_key
@@ -107,6 +108,7 @@ tools:
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_set_transform
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_stabilize
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_switch_page
+  - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_track_body
   - mcp__plugin_cutmaster-ai_cutmaster-ai__cutmaster_validate_fuse_source
 ---
 

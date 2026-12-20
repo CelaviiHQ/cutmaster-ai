@@ -26,6 +26,7 @@ from cutmaster_ai.utils import (
     model_advice,
     model_backend,
     model_register,
+    omnishotcut,
     sam,
     transnet,
     vad,
@@ -276,9 +277,13 @@ def test_register_rows_are_well_formed():
         assert set(m.estimated) <= fields and m.min_tier in machine.TIERS
         assert set(m.devices) <= {"mps", "cuda", "cpu"} and set(m.speed) <= set(m.devices)
         assert all(s.basis in ("measured", "estimate") for s in m.speed.values())
-        assert m.commercial_use == (m.licence in {"Apache-2.0", "MIT", "BSD-3-Clause", "ISC"})
+        assert m.commercial_use == (
+            m.licence in {"Apache-2.0", "MIT", "BSD-3-Clause", "ISC", "SAM License"}
+        )
     for feature in model_register.FEATURES:
-        assert sum(m.default for m in model_register.feature_models(feature)) == 1, feature
+        defaults = sum(m.default for m in model_register.feature_models(feature))
+        # a feature whose default is not a local model (diarize: the Deepgram transcript) has none
+        assert defaults == (0 if feature in model_register.NO_LOCAL_DEFAULT else 1), feature
 
 
 def test_extras_exist_in_pyproject_and_cover_the_modules():
@@ -299,20 +304,29 @@ def test_extra_modules_include_what_each_status_function_looks_for(monkeypatch):
         ("search", visual_index.status),
         ("cutout", birefnet.cutout_status),
         ("shots", transnet.transnet_status),
+        ("shots", omnishotcut.omnishotcut_status),
         ("vad", vad.vad_status),
         ("beats", beats.library_status),
     ]
     for extra, fn in calls:
         looked.clear()
         fn()
-        assert set(looked) <= set(machine.EXTRA_MODULES[extra]), (extra, looked)
+        known = set(machine.EXTRA_MODULES[extra])
+        if (
+            extra == "cutout"
+        ):  # cutout_status also looks for the PyTorch route (the cutout-torch extra)
+            known |= set(machine.EXTRA_MODULES["cutout-torch"])
+        assert set(looked) <= known, (extra, looked)
 
 
 def test_register_matches_sam_depth_detect():
-    segment = _by("segment")
+    segment = {
+        k: m for k, m in _by("segment").items() if k != "sam3"
+    }  # SAM 3: tests/test_l7_sam3.py
     assert {m.repo for m in segment.values()} == set(sam.SIZES.values())
     assert [m.repo for m in segment.values() if m.default] == [sam.SIZES[sam.DEFAULT_MODEL]]
-    assert all(m.licence == "Apache-2.0" and m.revision is None for m in segment.values())
+    assert all(m.licence == "Apache-2.0" for m in segment.values())
+    assert {m.repo: m.revision for m in segment.values()} == sam.REVISIONS  # every size is pinned
 
     for m in _by("depth").values():
         assert m.repo in depth.SIZES.values() and m.licence == depth.LICENCES[m.repo]
@@ -335,19 +349,23 @@ def test_register_matches_sam_depth_detect():
 
 def test_register_matches_birefnet():
     rows = _by("cutout")
+    assert set(rows) == {info["id"] for info in birefnet.MODELS.values()}
     for name, info in birefnet.MODELS.items():
-        row = rows["birefnet" if name == "birefnet" else f"birefnet-{name}"]
+        row = rows[info["id"]]
         assert (row.repo, row.revision, row.licence) == (
             info["repo"],
             info["revision"],
             info["licence"],
         )
-        assert (
-            row.speed["cpu"].value == info["seconds_per_frame"]
-            and row.peak_ram_gb == info["peak_gb"]
-        )
-        assert row.rec_ram_gb == birefnet.MIN_RAM_GB and row.devices == ("cpu",)
-    assert rows["birefnet" if birefnet.DEFAULT_MODEL == "birefnet" else "birefnet-lite"].default
+        assert row.peak_ram_gb == birefnet._peak(info, row.devices[0]), name
+        # a register speed is the measured one; PyTorch on the CPU is a fallback, not a row device
+        for device, speed in row.speed.items():
+            assert speed.value == info["seconds_per_frame"][device], (name, device)
+        assert row.devices == (("mps", "cuda") if info["runtime"] == "torch" else ("cpu",)), name
+    # lite is the default on every tier (decision D4), through PyTorch on the GPU
+    assert [r.id for r in rows.values() if r.default] == ["birefnet-lite"]
+    assert birefnet.MODELS["lite"]["id"] == "birefnet-lite" and birefnet.DEFAULT_MODEL == "auto"
+    assert birefnet.model_info("auto")["name"] == "lite"
 
 
 def test_register_matches_visual_index():
@@ -356,6 +374,12 @@ def test_register_matches_visual_index():
     assert {m.repo for m in captions.values()} == set(visual_index.CAPTION_SIZES.values())
     for m in embed.values():
         assert m.licence == visual_index.EMBED_LICENCES[m.repo]
+        assert m.revision == visual_index.EMBED_REVISIONS[m.repo]  # a pin on every embedder
+    for m in captions.values():
+        assert m.revision == visual_index.CAPTION_REVISIONS[m.repo]
+    assert set(visual_index.EMBED_FAMILIES) == set(visual_index.EMBED_SIZES.values())
+    assert set(visual_index.EMBED_DIMS) == set(visual_index.EMBED_SIZES.values())
+    assert set(visual_index.DUPLICATE_THRESHOLDS) == set(visual_index.EMBED_SIZES.values())
     for m in captions.values():
         assert m.licence == visual_index.CAPTION_LICENCES[m.repo]
     assert [m.repo for m in embed.values() if m.default] == [
@@ -387,32 +411,95 @@ def test_register_matches_non_neural_and_transnet():
 # --- recommendations ---------------------------------------------------------------------------
 
 
-def test_birefnet_on_16gb_is_allowed_with_a_warning_and_remote_suits_better():
+def test_cutout_on_16gb_runs_comfortably_through_lite_on_the_gpu():
     rec = model_advice.recommend(M1_16, "cutout")
-    assert rec["use"] == "birefnet" and rec["verdict"] == "warn"
-    row = next(m for m in rec["models"] if m["id"] == "birefnet")
+    assert rec["use"] == "birefnet-lite" and rec["verdict"] == "ok"
+    row = next(m for m in rec["models"] if m["id"] == "birefnet-lite")
+    assert row["device"] == "mps" and "fits" in row["reason"]
+    assert rec["remote"]["better"] is False
+    full = next(m for m in rec["models"] if m["id"] == "birefnet")
+    assert full["verdict"] == "warn" and "6.5 GB" in full["reason"]  # the full model, 16 < 24 GB
+
+
+def test_cutout_on_8gb_is_allowed_with_a_warning_and_the_reason_says_why():
+    rec = model_advice.recommend(profile("mps", 8, chip="Apple M1"), "cutout")
+    assert rec["use"] == "birefnet-lite" and rec["verdict"] == "warn"
+    row = next(m for m in rec["models"] if m["id"] == "birefnet-lite")
     assert (
-        "13 GB" in row["reason"]
-        and "16 GB" in row["reason"]
+        "4.2 GB" in row["reason"]
+        and "8 GB" in row["reason"]
         and "allowed with a warning" in row["reason"]
     )
     assert rec["remote"]["better"] is True
+    # the ONNX routes would need 12 GB and more: refused on 8 GB
+    onnx = [m for m in rec["models"] if m["id"].endswith("onnx")]
+    assert len(onnx) == 2 and all(m["verdict"] == "avoid" and "8 GB" in m["reason"] for m in onnx)
 
 
-def test_cutout_is_avoided_on_8gb_and_the_reason_says_why():
-    rec = model_advice.recommend(INTEL_8, "cutout")
-    assert rec["use"] is None and rec["verdict"] == "avoid"
-    assert all(m["verdict"] == "avoid" and "8 GB" in m["reason"] for m in rec["models"])
-    assert rec["remote"]["better"] is True
+def test_cutout_on_an_intel_mac_is_the_onnx_route_and_the_torch_rows_say_why_not():
+    intel = profile(
+        "cpu",
+        16,
+        os="macos",
+        chip="Intel(R) Core(TM) i7",
+        extras_unavailable={"cutout-torch": "PyTorch publishes no macOS Intel build"},
+    )
+    rec = model_advice.recommend(intel, "cutout")
+    assert rec["use"] == "birefnet-lite-onnx" and rec["verdict"] == "ok"
+    rows = {m["id"]: m for m in rec["models"]}
+    assert rows["birefnet-lite"]["verdict"] == rows["birefnet"]["verdict"] == "avoid"
+    assert "no macOS Intel build" in rows["birefnet-lite"]["reason"]
+    assert rows["birefnet-lite-onnx"]["extra"] == "cutout"
+    assert model_register.get_model("birefnet-lite").extra == "cutout-torch"
+    on_8gb = profile("cpu", 8, os="macos", extras_unavailable=intel.extras_unavailable)
+    assert model_advice.recommend(on_8gb, "cutout")["verdict"] == "avoid"  # ONNX needs 12 GB
 
 
 @pytest.mark.parametrize("fake", [M3PRO_36, MMAX_64, CUDA_24])
 def test_big_machines_run_every_default_comfortably(fake):
     for feature in model_register.FEATURES:
+        if feature in model_register.NO_LOCAL_DEFAULT:
+            assert model_advice.recommend(fake, feature)["use"] is None
+            continue
         rec = model_advice.recommend(fake, feature)
-        default = next(m for m in model_register.feature_models(feature) if m.default)
-        assert rec["use"] == default.id and rec["verdict"] == "ok", (fake.tier, feature)
+        rows = model_register.feature_models(feature)
+        default = next(m for m in rows if m.default)
+        tiered = [m for m in rows if fake.tier in m.tier_default]  # a stronger tier's own default
+        expected = tiered[0] if tiered else default
+        assert rec["use"] == expected.id and rec["verdict"] == "ok", (fake.tier, feature)
         assert rec["remote"]["better"] is False
+
+
+def test_tier_default_gives_stronger_machines_the_bigger_model():
+    light = profile("cpu", 8)
+    assert model_advice.recommend(light, "clip_search")["use"] == "siglip2-base"
+    assert model_advice.recommend(M1_16, "clip_search")["use"] == "embeddinggemma-2"
+    assert model_advice.recommend(M3PRO_36, "clip_search")["use"] == "embeddinggemma-2"
+    assert model_advice.recommend(CUDA_24, "clip_search")["use"] == "embeddinggemma-2"
+    rows = {m["id"]: m for m in model_advice.recommend(M1_16, "clip_search")["models"]}
+    assert rows["embeddinggemma-2"]["tier_default"] and not rows["siglip2-base"]["tier_default"]
+
+
+def test_a_tier_default_only_wins_when_it_runs_comfortably_and_is_free_to_use(monkeypatch):
+    # Uncomfortable (a 16 GB machine under the model's recommended 16 GB is fine, 12 GB is not):
+    # the usual rule decides and the light model stays the pick.
+    tight = profile("mps", 12, chip="Apple M2", apple_generation=2)
+    assert model_advice.recommend(tight, "clip_search")["use"] == "siglip2-base"
+    # A non-commercial tier default is never the pick.
+    rows = tuple(
+        dataclasses.replace(m, licence="CC-BY-NC-4.0") if m.id == "embeddinggemma-2" else m
+        for m in model_register.MODELS
+    )
+    monkeypatch.setattr(model_register, "MODELS", rows)
+    assert model_advice.recommend(M1_16, "clip_search")["use"] == "siglip2-base"
+
+
+def test_tier_default_must_name_real_tiers():
+    row = model_register.get_model("embeddinggemma-2")
+    assert row.tier_default == ("standard", "heavy")
+    with pytest.raises(ValueError, match="tier_default"):
+        dataclasses.replace(row, tier_default=("huge",))
+    assert all(m.tier_default == () for m in model_register.MODELS if m.feature == "segment")
 
 
 def test_non_commercial_model_is_never_the_pick_but_is_listed():
@@ -433,9 +520,11 @@ def test_light_machine_gets_the_light_models_and_a_tier_warning_for_the_rest():
 
 
 def test_a_device_the_model_lacks_falls_back_to_cpu_or_is_avoided():
-    cuda_only_speed = model_advice.recommend(M3PRO_36, "shot_cuts")
-    assert cuda_only_speed["models"][0]["device"] == "cpu"  # TransNetV2 is not auto-picked on mps
-    assert cuda_only_speed["models"][0]["speed"]["unit"] == "frames/s"
+    on_mac = model_advice.recommend(M3PRO_36, "shot_cuts")
+    assert on_mac["models"][0]["device"] == "mps"  # OmniShotCut, the default, runs on mps
+    assert on_mac["models"][0]["speed"]["unit"] == "frames/s"
+    on_linux = model_advice.recommend(LINUX_CPU, "shot_cuts")
+    assert on_linux["models"][0]["device"] == "cpu"
     gpu_only = dataclasses.replace(model_register.get_model("transnetv2"), devices=("cuda",))
     assert model_advice.verdict_for(M3PRO_36, gpu_only)["verdict"] == "avoid"
 
@@ -457,7 +546,7 @@ def test_unknown_feature_is_a_key_error():
 
 def test_report_sorts_features_and_names_the_install_commands():
     report = model_advice.models_report(
-        profile("mps", 16, extras={"sam": True, "cutout": False, "beats": False, "search": True})
+        profile("mps", 8, extras={"sam": True, "cutout": False, "beats": False, "search": True})
     )
     comfortable = {r["feature"] for r in report["comfortable"]}
     assert {"beats", "speech_vad", "clip_search"} <= comfortable
@@ -573,7 +662,7 @@ def test_doctor_prints_machine_and_models_sections(monkeypatch, capsys):
     monkeypatch.setattr(doctor, "run_checks", lambda: [doctor.Check("a", "ok", "x")])
     fake = profile(
         "mps",
-        16,
+        8,
         chip="Apple M1",
         extras={"sam": True},
         ram_available_gb=6.5,
@@ -583,16 +672,15 @@ def test_doctor_prints_machine_and_models_sections(monkeypatch, capsys):
     monkeypatch.setattr(machine, "detect_profile", lambda *a: fake)
     assert doctor.main([]) == 0
     out = capsys.readouterr().out
-    assert "\nMachine\n" in out and "tier: standard (16 GB of model memory)" in out
-    assert "device: mps (Apple GPU, shares the 16 GB of unified memory)" in out
+    assert "\nMachine\n" in out and "tier: light (8 GB of model memory)" in out
+    assert "device: mps (Apple GPU, shares the 8 GB of unified memory)" in out
     assert (
-        "memory: 16 GB total, 6.5 GB free now" in out
-        and "80 GB free where models are cached" in out
+        "memory: 8 GB total, 6.5 GB free now" in out and "80 GB free where models are cached" in out
     )
     assert "\nModels\n" in out and "extras installed: sam;" in out
     assert "runs comfortably:" in out and "runs with a warning:" in out
     assert (
-        "cutout -> birefnet (about 4.5 s/frame, measured on Apple M4 Pro): BiRefNet peaks at about 13 GB"
+        "cutout -> birefnet-lite (about 0.2 s/frame, measured on Apple M4 Pro): BiRefNet lite peaks at about 4.2 GB"
         in out
     )
     assert out.count("remote runs (coming later)") == 1 and "remote run would" not in out
@@ -637,7 +725,7 @@ def test_doctor_resource_and_runtime_status_carry_the_machine(monkeypatch):
         "chip": "Apple M1",
         "ram_gb": 16.0,
         "gpu_memory_gb": None,
-        "with_warnings": ["cutout"],
+        "with_warnings": [],
         "not_recommended": [],
         "warnings": [],
     }
@@ -667,7 +755,9 @@ def test_a_16gb_linux_box_is_standard_like_a_16gb_mac():
     p = machine.detect_profile(_linux(int(15.5 * 1024**2)))
     assert p.ram_reported_gb == 15.5 and p.ram_total_gb == 16 and p.tier == "standard"
     rec = model_advice.recommend(p, "cutout")
-    assert rec["use"] == "birefnet" and rec["verdict"] == "warn"  # as on the 16 GB Mac
+    # no accelerator here: the ONNX route (the torch rows need an mps or cuda device), comfortable
+    # at 16 GB where the 16 GB Mac runs lite through PyTorch
+    assert rec["use"] == "birefnet-lite-onnx" and rec["verdict"] == "ok"
     tiny = machine.detect_profile(_linux(int(7.6 * 1024**2)))
     assert tiny.ram_total_gb == 8 and tiny.tier == "light"
     assert model_advice.recommend(tiny, "segment")["use"] is not None
@@ -697,8 +787,13 @@ def test_unreadable_memory_is_an_unknown_tier_not_a_light_one():
     seg = model_advice.recommend(p, "segment")
     assert seg["verdict"] == "warn" and "could not be read" in seg["models"][0]["reason"]
     report = model_advice.models_report(p)
-    assert {r["feature"] for r in report["comfortable"]} == {"speech_vad", "beats", "shot_cuts"}
-    assert "segment" in report["unjudged"] and not report["with_warnings"]
+    assert {r["feature"] for r in report["comfortable"]} == {"speech_vad"}
+    assert (
+        "beats" in report["unjudged"]
+    )  # Beat This! downloads weights and peaks at 1.4 GB: not negligible
+    assert {"segment", "shot_cuts"} <= set(
+        report["unjudged"]
+    )  # OmniShotCut downloads: not negligible and not report["with_warnings"]
     text = doctor.format_machine(doctor.machine_report(p))
     assert "tier: unknown (memory could not be read)" in text and "memory: unknown" in text
     assert "memory: 0 GB" not in text and text.count("cannot be judged") == 0
@@ -753,7 +848,20 @@ def test_intel_mac_cannot_install_the_torch_extras_and_they_stay_out_of_the_inst
             },
         )
     )
-    assert p.device == "cpu" and set(p.extras_unavailable) == {"sam", "depth", "search", "shots"}
+    assert p.device == "cpu" and set(p.extras_unavailable) == {
+        "sam",
+        "sam3",
+        "depth",
+        "search",
+        "describe",
+        "shots",
+        "cutout-torch",
+        "beats-model",
+        "stems",
+        "diarize",
+        "reframe",
+        "body",
+    }
     rec = model_advice.recommend(p, "segment")
     assert rec["use"] is None and "Intel Mac" in rec["models"][0]["reason"]
     report = model_advice.models_report(p)
@@ -796,7 +904,7 @@ def test_an_extra_below_its_floor_is_not_installed():
         )
     )
     assert p.extras["sam"] is True and p.extras["depth"] is True
-    assert p.extras["search"] is False and "[search] needs >= 5.0" in p.extra_problems["search"]
+    assert p.extras["search"] is False and "[search] needs >= 5.19" in p.extra_problems["search"]
     assert p.extras["shots"] is False  # torch 2.5 < 2.6 (and no weights wheel)
 
 
@@ -874,12 +982,19 @@ def test_a_cuda_run_is_judged_on_video_memory_not_ram():
 
 def test_disk_warning_only_for_models_that_download():
     full = profile("mps", 36, disk_free_gb=1.0)
-    for feature in ("shot_cuts", "speech_vad", "beats"):
+    for feature in ("speech_vad",):
         assert not any(
             "model cache" in w
             for w in model_advice.recommend(full, feature)["models"][0]["warnings"]
         )
+    assert not model_register.get_model("librosa-beats").downloads
+    assert model_register.get_model("beat-this-final0").downloads  # a url row counts as a download
     assert not model_register.get_model("transnetv2").downloads
+    assert model_register.get_model("omnishotcut-v1.5").downloads  # the shot_cuts default now
+    assert any(
+        "model cache" in w
+        for w in model_advice.recommend(full, "shot_cuts")["models"][0]["warnings"]
+    )
     assert model_register.get_model("siglip2-base").downloads
 
 
@@ -948,10 +1063,12 @@ def test_a_cpu_model_is_judged_on_ram_not_on_a_small_card():
     for ram, verdict in ((32, "ok"), (16, "warn")):
         box = profile("cuda", ram, vram=6)
         rec = model_advice.recommend(box, "cutout")
-        row = rec["models"][0]
-        assert rec["use"] == "birefnet" and rec["verdict"] == verdict
+        row = next(
+            m for m in rec["models"] if m["id"] == "birefnet-onnx"
+        )  # the ONNX route is CPU only
+        assert row["verdict"] == verdict
         assert row["device"] == "cpu" and row["tier"] == "standard" and row["tier_fits"]
-        assert rec["remote"]["better"] is (verdict == "warn")
+        assert rec["use"] == "birefnet-lite" and rec["verdict"] == "ok"  # lite on the 6 GB card
     assert model_advice.recommend(profile("cuda", 64, vram=6), "cutout")["verdict"] == "ok"
 
 
@@ -990,7 +1107,20 @@ def test_rosetta_is_treated_like_an_intel_mac():
             },
         )
     )
-    assert set(p.extras_unavailable) == {"sam", "depth", "search", "shots"}
+    assert set(p.extras_unavailable) == {
+        "sam",
+        "sam3",
+        "depth",
+        "search",
+        "describe",
+        "shots",
+        "cutout-torch",
+        "beats-model",
+        "stems",
+        "diarize",
+        "reframe",
+        "body",
+    }
     assert "Rosetta" in p.extras_unavailable["sam"] and any("arm64 Python" in n for n in p.notes)
     install = model_advice.models_report(p)["install"]["comfortable"] or ""
     assert not any(x in install for x in ("sam", "depth", "search", "shots"))
@@ -1058,19 +1188,19 @@ def test_other_checks_and_the_error_fallback_carry_no_home_folder(monkeypatch, c
 
 def test_speed_and_warnings_reach_doctor_and_runtime_status(monkeypatch, capsys):
     tight = profile(
-        "mps", 16, chip="Apple M1", ram_available_gb=2.0, disk_free_gb=1.0, extras={"cutout": True}
+        "mps", 8, chip="Apple M1", ram_available_gb=2.0, disk_free_gb=1.0, extras={"cutout": True}
     )
     report = model_advice.models_report(tight)
     row = next(r for r in report["with_warnings"] if r["feature"] == "cutout")
-    assert row["speed"] == "about 4.5 s/frame, measured on Apple M4 Pro"
+    assert row["speed"] == "about 0.2 s/frame, measured on Apple M4 Pro"
     assert any("free right now" in w for w in row["warnings"])
     text = doctor.format_machine(doctor.machine_report(tight))
-    assert "      ! only 2 GB of memory is free right now" in text and "4.5 s/frame" in text
+    assert "      ! only 2 GB of memory is free right now" in text and "0.2 s/frame" in text
     monkeypatch.setattr(machine, "detect_profile", lambda *a: tight)
     _project._machine_cache.clear()
     summary = _project._machine_summary()
     _project._machine_cache.clear()
-    assert summary["with_warnings"] == ["cutout"] and any(
+    assert "cutout" in summary["with_warnings"] and any(
         "free right now" in w for w in summary["warnings"]
     )
 

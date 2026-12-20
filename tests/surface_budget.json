@@ -1,12 +1,12 @@
 {
-  "_comment": "Budget for tools/list per surface, re-measured at the Phase 4 gate (2026-12-12) with about 3% headroom: full 511 tools / 612,644 B, slim 508 / 332,864 B, search 35 / 15,779 B, core 32 / 14,592 B. `tools` and `bytes` at the top are the `full` surface. Real Claude tokens differ from bytes/4; see research/16 and docs/tool-surface.md. Raise a number deliberately when a phase adds tools. Phase 6 (2026-12-16): search and core raised for cutmaster_list_delivery_targets and cutmaster_search_clips in CORE_TOOLS (search 37 / 16,839 B, core 34 / 15,652 B). L7-O-006/O-009 (2026-12-16): cutmaster_segment_object and cutmaster_place_matte added to the full and slim surfaces; full bytes 631,000 -> 640,000 and slim 343,000 -> 351,000 (measured 629,613 and 340,060 before the raise left under 1% headroom for the next tool). Search and core are unchanged: neither tool is in CORE_TOOLS. Local models (2026-12-17, L7-O-014..019, L8-E-010): cutmaster_index_clips, find_duplicate_takes, find_shot_cuts, cutout_subject, detect_beats, mark_beats added and segment_object gained text prompts; measured full 526 / 657,044 B, slim 523 / 349,663 B; raised to full 530 / 680,000 B and slim 527 / 362,000 B.",
+  "_comment": "Budget for tools/list per surface, re-measured at the Phase 4 gate (2026-12-12) with about 3% headroom: full 511 tools / 612,644 B, slim 508 / 332,864 B, search 35 / 15,779 B, core 32 / 14,592 B. `tools` and `bytes` at the top are the `full` surface. Real Claude tokens differ from bytes/4; see research/16 and docs/tool-surface.md. Raise a number deliberately when a phase adds tools. Phase 6 (2026-12-16): search and core raised for cutmaster_list_delivery_targets and cutmaster_search_clips in CORE_TOOLS (search 37 / 16,839 B, core 34 / 15,652 B). L7-O-006/O-009 (2026-12-16): cutmaster_segment_object and cutmaster_place_matte added to the full and slim surfaces; full bytes 631,000 -> 640,000 and slim 343,000 -> 351,000 (measured 629,613 and 340,060 before the raise left under 1% headroom for the next tool). Search and core are unchanged: neither tool is in CORE_TOOLS. Local models (2026-12-17, L7-O-014..019, L8-E-010): cutmaster_index_clips, find_duplicate_takes, find_shot_cuts, cutout_subject, detect_beats, mark_beats added and segment_object gained text prompts; measured full 526 / 657,044 B, slim 523 / 349,663 B; raised to full 530 / 680,000 B and slim 527 / 362,000 B. Model wave 2 + rotomation slice 1 (2026-12-19): cutmaster_speaker_switch, separate_stems, auto_reframe, track_body, attach_joint added and model=/backend= params on shot cuts, beats, cutout, segment, index and describe; measured full 532 / 694,376 B, slim 529 / 361,716 B; raised to full 540 / 715,000 B and slim 535 / 375,000 B.",
   "phase": "4",
-  "tools": 530,
-  "bytes": 680000,
+  "tools": 540,
+  "bytes": 715000,
   "surfaces": {
     "slim": {
-      "tools": 527,
-      "bytes": 362000
+      "tools": 535,
+      "bytes": 375000
     },
     "search": {
       "tools": 40,

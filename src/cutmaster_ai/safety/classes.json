@@ -255,6 +255,14 @@
     "open_world": false,
     "snapshot": "none"
   },
+  "cutmaster_attach_joint": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
   "cutmaster_attenuate_lut": {
     "class": "write",
     "code_exec": false,
@@ -272,6 +280,14 @@
     "snapshot": "none"
   },
   "cutmaster_auto_align_clips": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
+  "cutmaster_auto_reframe": {
     "class": "write",
     "code_exec": false,
     "confirm": false,
@@ -1196,7 +1212,7 @@
     "code_exec": false,
     "confirm": false,
     "destructive": false,
-    "open_world": false,
+    "open_world": true,
     "snapshot": "none"
   },
   "cutmaster_flatten_multicam": {
@@ -3415,6 +3431,14 @@
     "open_world": false,
     "snapshot": "none"
   },
+  "cutmaster_separate_stems": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
   "cutmaster_set_audio_clip_level": {
     "class": "write",
     "code_exec": false,
@@ -3991,6 +4015,14 @@
     "open_world": false,
     "snapshot": "none"
   },
+  "cutmaster_speaker_switch": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
+    "snapshot": "none"
+  },
   "cutmaster_stabilize": {
     "class": "write",
     "code_exec": false,
@@ -4045,6 +4077,14 @@
     "confirm": false,
     "destructive": false,
     "open_world": true,
+    "snapshot": "none"
+  },
+  "cutmaster_track_body": {
+    "class": "write",
+    "code_exec": false,
+    "confirm": false,
+    "destructive": false,
+    "open_world": false,
     "snapshot": "none"
   },
   "cutmaster_transcribe_clip": {

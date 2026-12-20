@@ -74,6 +74,10 @@ Platform names (youtube, tiktok, master, vfx, avid and more) are aliases of deli
 | Subtitles | The pipeline's subtitle-track import is gated off on Resolve 21 and later; `deliver` does not promise burned-in or sidecar subtitles from a pipeline run. Render keys `ExportSubtitle` and `SubtitleFormat` were inert on 19.x; not re-verified on 21 | docs/api-limitations.md |
 | Render settings `RenderAtSourceResolution`, `DisableSizingAndBlankingOutput`, `FlatPass` | Exist from 21.2.1 only; handles, full extents and data burn from 21.0.4 | DOC 21.2.1 |
 
+## A vertical version of a landscape timeline
+
+Rendering a 16:9 timeline into a 9:16 preset letterboxes it. Build the vertical timeline first with the `reframe` skill (`cutmaster_auto_reframe`: a plan to look at, then a new 1080x1920 timeline), then deliver that timeline here.
+
 ## What this build cannot do
 
 - The non-blocking Quick Export status (`cutmaster_quick_export`, `cutmaster_quick_export_status`) needs Resolve 21.1.1 or later.

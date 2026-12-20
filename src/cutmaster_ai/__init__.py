@@ -14,12 +14,16 @@ def main():
         from .doctor import main as _doctor_main
 
         raise SystemExit(_doctor_main(args[1:]))
+    if args and args[0] == "models":
+        from .utils.model_fetch import main as _models_main
+
+        raise SystemExit(_models_main(args[1:]))
     if args and args[0] in ("--version", "-V"):
         print(__version__)
         return
     if args and args[0] in ("-h", "--help"):
         print(
-            "usage: cutmaster-ai [doctor [--json] | --version | <group> <command> [--json] | tools <words>]\n"
+            "usage: cutmaster-ai [doctor [--json] | models fetch <model-id> | --version | <group> <command> [--json] | tools <words>]\n"
             "No argument starts the MCP server on stdio. A group is a toolset (project, media, timeline,\n"
             "color, fusion, deliver, audio, ai, system); `cutmaster-ai help` lists them and their commands."
         )
@@ -127,7 +131,11 @@ from .workflows import mix  # noqa: F401, E402 — L6
 from .workflows import look_match  # noqa: F401, E402 — L7-O-013
 from .workflows import matting  # noqa: F401, E402 — L7-O-006, O-009
 from .workflows import beats  # noqa: F401, E402 — L7-O-019
+from .workflows import stems  # noqa: F401, E402 — D5
 from .workflows import shots  # noqa: F401, E402 — L7-O-018
+from .workflows import speaker_switch  # noqa: F401, E402 — D4
+from .workflows import reframe  # noqa: F401, E402 — #8
+from .workflows import body_track  # noqa: F401, E402 — rotomation slice 1 (2D body pose)
 from .workflows import local_search  # noqa: F401, E402 — L7-O-016, O-017
 from . import prompts  # noqa: F401, E402 — L0 (Phase 7, O-013)
 from . import resources  # noqa: F401, E402

@@ -53,29 +53,78 @@ sam = [
     "accelerate>=1.0",
     "pillow>=10.0",
 ]
+sam3 = [
+    "cutmaster-ai[sam]",  # SAM 2.1 and the detectors stay usable beside SAM 3
+    "numpy>=1.26",
+    "torch>=2.4",
+    "torchvision>=0.19",
+    "transformers>=5.0",  # Sam3VideoModel first ships in 5.0.0; [sam] keeps its 4.56 floor
+    "scipy>=1.11",  # connected components for the cv-utils stand-in (utils/sam3.py)
+    "pillow>=10.0",
+    "huggingface-hub>=2.4",
+]
 vad = [
     "pysilero-vad>=3.4,<4",
 ]
 beats = [
     "numpy>=1.26",
-    "librosa>=0.10",
+    "librosa>=0.10",  # the fallback tracker, and the only one on an Intel Mac
+    "cutmaster-ai[beats-model]",  # Beat This!, where a torch wheel exists
+]
+beats-model = [
+    "torch>=2.6; sys_platform != 'darwin' or platform_machine != 'x86_64'",  # torch.load(weights_only=True)
+    "einops>=0.7; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "rotary-embedding-torch>=0.6; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+]
+stems = [
+    "numpy>=1.26",
+    "torch>=2.4; sys_platform != 'darwin' or platform_machine != 'x86_64'",  # demucs pins torch<2.3 on an Intel Mac
+    "demucs==4.1.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",  # MIT; its get_model (a pickle fallback) is never called, see utils/stems.py
+    "safetensors>=0.4",
+    "huggingface-hub>=0.25",
+    "soundfile>=0.12",
+]
+diarize = [
+    "numpy>=1.26",
+    "pyannote.audio==4.2.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",  # MIT; pulls torch>=2.8 and torchcodec; the community-1 weights are CC-BY-4.0 and gated
+    "huggingface-hub>=0.25",
+    "soundfile>=0.12",
 ]
 search = [
     "numpy>=1.26",
     "torch>=2.4",
-    "transformers>=5.0",
+    "torchvision>=0.19",
+    "transformers>=5.19",  # EmbeddingGemma 2 is native from 5.19
+    "pillow>=10.0",
+]
+describe = [
+    "numpy>=1.26",
+    "torch>=2.4",
+    "torchvision>=0.19",  # the Qwen3.5 image processor needs it
+    "transformers>=5.19",  # the same floor as [search], so both extras install together
     "pillow>=10.0",
 ]
 shots = [
     "numpy>=1.26",
-    "torch>=2.6",  # torch.load(weights_only=True) for the weights file
-    "transnetv2-pytorch==1.0.5",  # carries the weights file only; its code is not imported
+    "torch>=2.6",  # torch.load(weights_only=True) for the weights files
+    "torchvision>=0.19",  # the ResNet-18 class of OmniShotCut (no weights are fetched from it)
+    "huggingface-hub>=0.25",  # OmniShotCut's weights, at a pinned revision
+    "transnetv2-pytorch==1.0.5",  # TransNetV2's weights file only; its code is not imported
 ]
 cutout = [
     "numpy>=1.26",
-    "onnxruntime>=1.20",
+    "onnxruntime>=1.20",  # the CPU route, and the only one on an Intel Mac
     "huggingface-hub>=0.25",
     "pillow>=10.0",
+    "cutmaster-ai[cutout-torch]",  # the GPU route, where a torch wheel exists
+]
+cutout-torch = [
+    "numpy>=1.26",
+    "huggingface-hub>=0.25",
+    "pillow>=10.0",
+    "safetensors>=0.4",  # the weights files
+    "torch>=2.8; sys_platform != 'darwin' or platform_machine != 'x86_64'",  # no macOS Intel wheel
+    "torchvision>=0.23; sys_platform != 'darwin' or platform_machine != 'x86_64'",  # 0.23 is the first with deform_conv2d on mps (0.22.1 raises NotImplementedError)
 ]
 depth = [
     "numpy>=1.26",
@@ -83,6 +132,25 @@ depth = [
     "torchvision>=0.19",
     "transformers>=4.46",
     "pillow>=10.0",
+]
+reframe = [
+    "numpy>=1.26",
+    "torch>=2.4",
+    "torchvision>=0.19",
+    "rfdetr==1.13.2",  # exact pin: its weight URLs and MD5s are in the package (Apache-2.0)
+    "trackers>=2.7,<3",  # ByteTrack (Apache-2.0)
+    "supervision==0.34.0",  # exact pin: the Detections type our tracker wrapper builds (MIT); rfdetr and trackers both need it
+    "opencv-python>=4.10",  # cv2.FaceDetectorYN (YuNet, MIT)
+    "pillow>=10.0",
+]
+body = [
+    "cutmaster-ai[reframe]",  # the person detector, tracker and faces (utils/reframe.py)
+    "numpy>=1.26",
+    "torch>=2.4",
+    "torchvision>=0.19",
+    "transformers>=4.56",  # VitPoseForPoseEstimation (native since 4.51; the [sam] floor)
+    "pillow>=10.0",
+    "huggingface-hub>=0.25",
 ]
 all = [
     "cutmaster-ai[ai,interchange,panel,qc]",
@@ -140,4 +208,15 @@ asyncio_mode = "auto"
 addopts = "-m 'not live'"
 markers = [
     "live: needs a running Resolve and the scratch project (set CUTMASTER_LIVE=1)",
+    "real_models: runs a real model (set CUTMASTER_REAL_MODELS=1; needs the extra, may download weights)",
 ]
+
+[tool.uv]
+# The lock covers every platform except an Intel Mac, so `uv sync` there stops with an error:
+# contributors on an Intel Mac use `pip install -e '.[dev]'` (or `uv pip install -e`), see
+# CONTRIBUTING.md and docs/SETUP.md. demucs 4.1.0 asks for torch<2.3 and numpy<2 on that platform,
+# which uv cannot keep apart from torch>=2.4 and [diarize]'s numpy>=2 when it resolves all extras
+# together (a marker on the requirement does not help, and a marker-scoped override would drop torch
+# and numpy everywhere else). Every torch extra is already unavailable on an Intel Mac (no torch
+# wheel at 2.4+ exists), so pip installs there are unaffected.
+environments = ["sys_platform != 'darwin' or platform_machine != 'x86_64'"]

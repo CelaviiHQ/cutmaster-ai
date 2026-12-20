@@ -609,6 +609,18 @@ def _check_runtime(p: Probes, env: dict) -> list[Check]:
                 "Blackmagic's own ResolveMCP is bundled; File > Setup AI Assistants may register a second server",
             )
         )
+    raw = env.get("CUTMASTER_DEEPGRAM_DIARIZE_MODEL")
+    if raw and raw.strip():
+        try:
+            from .cutmaster.stt import deepgram
+
+            deepgram.diarize_model_of(raw)
+        except ValueError as exc:
+            out.append(
+                Check(
+                    "deepgram diarize model", WARN, str(exc), "Set v1, v2 or latest, or unset it."
+                )
+            )
     surf = p.optional("cutmaster_ai.ledger.surface")
     out.append(
         Check(
