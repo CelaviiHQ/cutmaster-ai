@@ -1315,6 +1315,7 @@ class FakeVlm:
             "captions": caps,
             "raw": None,
             "note": None,
+            "resolution_s": 8.0,
         }
 
     def close(self):
@@ -1363,6 +1364,7 @@ def test_the_index_stores_description_shots_and_captions_from_one_call_per_clip(
     assert entry.caption(0) == "a wide shot of a wall" and entry.caption(2) == "a close shot"
     assert entry.meta["description_model"] == vi.caption_model_id("qwen3.5-2b")
     assert entry.meta["description_revision"] == "r" * 40 and "caption_note" not in entry.meta
+    assert entry.meta["shot_resolution_s"] == 8.0 and entry.shot_resolution_s == 8.0
     assert vi.captions_for(clips["blue"]) == ["a wide shot of a wall", "a close shot"]
     rows = vi.search_entries("blue", [entry], vi.get_embedder("base"))
     assert rows[0]["description"] == "A wall, then a close shot."
@@ -1371,6 +1373,7 @@ def test_the_index_stores_description_shots_and_captions_from_one_call_per_clip(
         "end": entry.meta["shots"][0]["end"],
         "description": "a wide shot of a wall",
     }
+    assert rows[0]["shot_resolution_s"] == 8.0  # a shot edge is only good to about two samples
     assert (
         vi.index_files(items_of(clips), caption=True, caption_model="qwen3.5-2b")["counts"][
             "cached"
@@ -1395,6 +1398,7 @@ def test_an_unreadable_answer_keeps_the_raw_text_and_says_so(vlm, clips):
     assert (
         rows[0]["description"] == "{not json"
         and "shot" not in rows[0]
+        and "shot_resolution_s" not in rows[0]
         and rows[0]["caption"] is None
     )
 

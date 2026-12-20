@@ -26,6 +26,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel
 
 from ..config import get_gemini_client
+from ..errors import ResolveError
 
 log = logging.getLogger("cutmaster-ai.intelligence.llm")
 
@@ -253,23 +254,51 @@ def report_usage(
     return record
 
 
+def _quota_error(exc: BaseException) -> ResolveError | None:
+    """A typed error when ``exc`` is Gemini saying the quota or the credits are used up (HTTP 402 or
+    429, status ``RESOURCE_EXHAUSTED``); None for any other failure. The Google client's errors carry
+    ``code`` and ``status``; the text is checked too for a client that wraps them."""
+    code = getattr(exc, "code", None)
+    status = str(getattr(exc, "status", "") or "")
+    text = f"{type(exc).__name__} {exc}"
+    if code in (402, 429) or "RESOURCE_EXHAUSTED" in status or "RESOURCE_EXHAUSTED" in text:
+        return GeminiQuotaExhausted(
+            "Gemini quota or credits exhausted"
+            + (f" (HTTP {code})" if isinstance(code, int) else "")
+            + ". Nothing was sent that the API accepted."
+        )
+    return None
+
+
 def _call_with_timeout(fn: Callable[[], Any], agent: str) -> Any:
     """Run ``fn`` and wait at most ``CUTMASTER_AI_CALL_TIMEOUT_S`` seconds for it (0 = no limit).
 
     A call that overruns keeps running on its worker thread (Python cannot stop it) but the
-    caller gets :class:`AgentError` at once.
+    caller gets :class:`AgentError` at once. A quota or credits error from Gemini comes back as
+    :class:`GeminiQuotaExhausted` (typed, so it is logged as a plain error, not with a traceback).
     """
     limit = _env_float("CUTMASTER_AI_CALL_TIMEOUT_S")
     if not limit:
-        return fn()
+        try:
+            return fn()
+        except Exception as exc:
+            typed = _quota_error(exc)
+            if typed is None:
+                raise
+            raise typed from None
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cutmaster-llm")
     future = pool.submit(fn)
     try:
         return future.result(timeout=limit)
-    except FutureTimeout:
-        raise AgentError(
-            f"{agent}: the model call took longer than CUTMASTER_AI_CALL_TIMEOUT_S ({limit:g} s)"
-        ) from None
+    except Exception as exc:
+        if isinstance(exc, FutureTimeout):
+            raise AgentError(
+                f"{agent}: the model call took longer than CUTMASTER_AI_CALL_TIMEOUT_S ({limit:g} s)"
+            ) from None
+        typed = _quota_error(exc)
+        if typed is None:
+            raise
+        raise typed from None
     finally:
         pool.shutdown(wait=False)
 
@@ -672,6 +701,17 @@ def call_image(
 
 class AgentError(RuntimeError):
     """Raised when an agent's output is still invalid after all retries."""
+
+
+class GeminiQuotaExhausted(ResolveError, AgentError):
+    """Gemini refused a call because the quota or the credits are used up (HTTP 402 or 429)."""
+
+    code = "GEMINI_QUOTA_EXHAUSTED"
+    category = "not_applied"
+    remediation = (
+        "Check the Gemini plan and billing for GEMINI_API_KEY, wait for the quota to reset, or use "
+        "a model that runs on this machine (cutmaster_describe_shot with model='local')."
+    )
 
 
 class BudgetExceeded(AgentError):

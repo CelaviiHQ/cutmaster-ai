@@ -41,7 +41,7 @@ SHOT_JSON = {
 @pytest.fixture(autouse=True)
 def fresh_lock(monkeypatch):
     """A test that forgets to close a describer must not hold the process lock for the next one."""
-    monkeypatch.setattr(describe, "_LOCK", threading.RLock())
+    monkeypatch.setattr(describe, "_LOCK", threading.Lock())
 
 
 def fake_machine(device="mps", ram=48.0, **kw) -> MachineProfile:
@@ -83,6 +83,35 @@ def test_parse_shot_leaves_a_value_that_does_not_fit_empty_and_says_so():
     assert fields["shot_type"] is None and fields["subject"] is None
     assert fields["angle"] == "low"
     assert any("shot_type" in p for p in problems) and any("subject" in p for p in problems)
+
+
+def test_unquoted_enum_values_from_the_small_model_are_repaired():
+    fields, _ = describe.parse_shot(
+        '```json\n{"shot_type": wide, "angle": eye-level, "subject": "x"}\n```'
+    )
+    assert fields["shot_type"] == "wide" and fields["angle"] == "eye-level"
+    assert fields["subject"] == "x"
+    fields, _ = describe.parse_shot('{"shot_type": close up,\n "angle": low angle\n}')
+    assert fields["shot_type"] == "close-up" and fields["angle"] == "low"
+    # a repair never invents: true, null and numbers stay as they are, and prose stays prose
+    assert (
+        describe.parse_shot('{"shot_type": null, "angle": true, "subject": "a"}')[0]["subject"]
+        == "a"
+    )
+    assert describe.parse_shot("shot_type: wide, angle: low")[0] is None
+
+
+def test_control_characters_never_reach_a_field_or_the_raw_text():
+    dirty = "ab\x00c\x1b[31mred\x07 \x7f\x85end"
+    assert describe._clean_text(dirty) == "abc[31mred end"
+    fields, _ = describe.parse_shot(json.dumps({**SHOT_JSON, "subject": dirty}))
+    assert fields["subject"] == "abc[31mred end"
+    out = describe.describe_image(FakeDescriber(["no json \x1b[2J here"]), "x.jpg")
+    assert "\x1b" not in out["raw"] and "\x1b" not in describe.shot_lines(
+        {"caption": fields["subject"]}
+    )
+    clip = describe.describe_clip(FakeDescriber(["{broken \x00\x1b"]), ["a", "b"], [1.0, 3.0])
+    assert "\x00" not in clip["description"] + clip["raw"] and "\x1b" not in clip["raw"]
 
 
 def test_parse_shot_garbage_is_none():
@@ -221,6 +250,15 @@ def test_shots_tile_the_span_each_ends_where_the_next_starts_and_the_last_runs_t
     assert captions[5] == "a" and captions[6] == "b"  # t = 2.75 and 3.25
 
 
+def test_the_first_shot_never_starts_at_negative_zero():
+    import math
+
+    for times in ([0.0, 1.0, 2.0], [0.5, 1.5, 2.5], [0.2496, 0.7496, 1.2496]):  # last: edge -0.0004
+        shots, _ = describe.map_shots([{"start": 0, "end": 1, "description": "a"}], times)
+        assert not (shots[0]["start"] == 0 and math.copysign(1, shots[0]["start"]) < 0)
+        assert str(shots[0]["start"]) != "-0.0"
+
+
 def test_the_first_shot_starts_at_the_start_of_the_sampled_span():
     shots, _ = describe.map_shots([{"start": 1.5, "end": 4, "description": "a"}], TIMES[:8])
     assert (shots[0]["start"], shots[0]["end"]) == (0.0, 4.0)
@@ -245,6 +283,7 @@ class FakeDescriber:
     key = "qwen3.5-2b"
     revision = describe.revision_of("qwen3.5-2b")
     device = "mps"
+    wait_seconds = 0.0
 
     def __init__(self, answers=None, fail_with=None):
         self.answers = list(answers or [])
@@ -535,6 +574,55 @@ def test_one_model_at_a_time_in_the_whole_process(fake_transformers):
     t.join(5)
 
 
+def test_the_describer_shares_the_one_model_lock_with_the_other_heavy_models(monkeypatch):
+    from cutmaster_ai.utils import model_lock
+
+    monkeypatch.undo()  # the autouse fixture swapped in a private lock; look at the real binding
+    assert describe._LOCK is model_lock.RUN_LOCK
+
+
+def test_a_describer_waits_for_another_model_and_reports_it(fake_transformers, monkeypatch):
+    from cutmaster_ai.utils import model_lock
+
+    shared = threading.Lock()
+    monkeypatch.setattr(describe, "_LOCK", shared)
+    shared.acquire()  # "SAM 3 is running"
+    seen = {}
+
+    def run():
+        d = describe.Describer("qwen3.5-2b", "mps")
+        seen["wait"] = d.wait_seconds
+        d.close()
+
+    job_id = jobs.start_job("describe_test", run)
+    for _ in range(100):
+        stage = (jobs.job_status(job_id).get("progress") or {}).get("stage")
+        if stage:
+            break
+        time.sleep(0.02)
+    assert stage == "waiting for another model to finish"
+    time.sleep(0.2)
+    shared.release()  # the other model is done
+    snap = wait_for(job_id)
+    assert snap["state"] == "done", snap["error"]
+    assert seen["wait"] >= 0.15
+    assert model_lock.RUN_LOCK is not shared  # the test never touched the real one
+
+
+def test_the_job_result_reports_the_wait_and_leaves_it_out_of_the_work_time(tool, monkeypatch):
+    def load(model="auto", device="auto"):
+        d = FakeDescriber([json.dumps(SHOT_JSON)])
+        d.wait_seconds = 3.0
+        tool.describers.append(d)
+        return d
+
+    monkeypatch.setattr(describe, "load_describer", load)
+    snap = wait_for(json.loads(vision.cutmaster_describe_shot(model="local"))["job_id"])
+    res = snap["result"]
+    assert res["waited_for_another_model"] == 3.0
+    assert res["seconds"] < 1.0  # the three seconds are not the model's work
+
+
 def test_the_session_closes_the_model_even_when_the_body_fails(fake_transformers, monkeypatch):
     monkeypatch.setattr(describe, "require_cached", lambda key: None)
     monkeypatch.setattr(describe, "pick_device", lambda d="auto": "mps")
@@ -791,7 +879,11 @@ def tool(monkeypatch):
     monkeypatch.setattr(vision, "_boilerplate", no_resolve)
     monkeypatch.setattr(vision.media, "captured_frame", no_resolve)
     monkeypatch.setattr(describe, "load_describer", load)
-    monkeypatch.setattr(describe, "is_cached", lambda key: state.cached)
+    monkeypatch.setattr(
+        describe,
+        "is_cached",
+        lambda key: (key in state.cached) if isinstance(state.cached, set) else state.cached,
+    )
     monkeypatch.setattr(describe, "status", lambda: {"available": True, "missing": []})
     monkeypatch.setattr(machine, "detect_profile", lambda *a, **k: STANDARD)
     monkeypatch.setattr(llm, "get_gemini_client", lambda: None)
@@ -978,6 +1070,68 @@ def test_local_never_falls_back_to_gemini_and_never_downloads(tool, monkeypatch)
     assert tool.events == [] and tool.gemini_calls == []  # refused before the frame was exported
 
 
+def test_auto_uses_a_cached_smaller_model_before_it_goes_to_gemini(tool, monkeypatch):
+    """Only the 0.8B is downloaded, a key is set: the frame must stay on this machine."""
+    monkeypatch.setattr(llm, "get_gemini_client", lambda: object())
+    tool.cached = {"qwen3.5-0.8b"}
+    for name in ("auto", "local"):
+        reply = json.loads(vision.cutmaster_describe_shot(model=name))
+        assert reply["ran"] == "local" and reply["model"] == "qwen3.5-0.8b"
+        assert "step down from qwen3.5-2b" in reply["route_reason"]
+        assert any(
+            "qwen3.5-2b was not used (qwen3.5-2b: not downloaded)" in n for n in reply["notes"]
+        )
+        assert any("ran instead" in n for n in reply["notes"])
+        wait_for(reply["job_id"])
+    assert tool.gemini_calls == []
+    route = vision._describe_route("auto", "local")
+    assert route["route"] == "local" and route["key"] == "qwen3.5-0.8b"
+
+
+def test_auto_prefers_the_tier_pick_when_it_is_downloaded_and_fits(tool, monkeypatch):
+    monkeypatch.setattr(llm, "get_gemini_client", lambda: object())
+    tool.cached = {"qwen3.5-0.8b", "qwen3.5-2b"}
+    route = vision._describe_route("auto", "local")
+    assert route["key"] == "qwen3.5-2b" and "step down" not in route["reason"]
+
+
+def test_a_cached_model_is_skipped_for_memory_and_the_smaller_one_runs(tool, monkeypatch):
+    monkeypatch.setattr(machine, "detect_profile", lambda *a, **k: with_free(STANDARD, 5))
+    tool.cached = {"qwen3.5-0.8b", "qwen3.5-2b"}
+    route = vision._describe_route("local", "local")
+    assert route["key"] == "qwen3.5-0.8b"
+    assert any("not enough" in n.lower() or "needs about" in n for n in route["notes"])
+
+
+def test_when_no_cached_model_fits_auto_says_so_and_falls_back_to_gemini_only_then(
+    tool, monkeypatch
+):
+    monkeypatch.setattr(machine, "detect_profile", lambda *a, **k: with_free(STANDARD, 3))
+    tool.cached = {"qwen3.5-0.8b", "qwen3.5-2b"}
+    monkeypatch.setattr(llm, "get_gemini_client", lambda: object())
+    route = vision._describe_route("auto", "local")
+    assert route["route"] == "gemini"
+    assert (
+        "no downloaded local model could run" in route["reason"]
+        and "3 GB is free" in route["reason"]
+    )
+    assert "goes to Google Gemini" in route["reason"]
+    # without a key the same situation is a refusal that says why, not a silent send
+    monkeypatch.setattr(llm, "get_gemini_client", lambda: None)
+    with pytest.raises(ValueError, match="3 GB is free"):
+        vision._describe_route("auto", "local")
+    # and `local` never falls back: it refuses with the memory reason
+    with pytest.raises(describe.NotEnoughMemory):
+        vision._describe_route("local", "local")
+    assert tool.gemini_calls == [] and tool.events == []
+
+
+def test_nothing_downloaded_still_names_the_fetch_command_for_local(tool):
+    tool.cached = set()
+    with pytest.raises(describe.DescribeUnavailable, match="models fetch qwen3.5-2b"):
+        vision._describe_route("local", "local")
+
+
 def test_gemini_results_carry_a_route_reason(tool, monkeypatch):
     monkeypatch.setattr(llm, "get_gemini_client", lambda: object())
     out = json.loads(vision.cutmaster_describe_shot(model="gemini"))
@@ -1043,6 +1197,70 @@ def test_the_docstring_states_what_leaves_the_machine():
     doc = vision.cutmaster_describe_shot.__doc__
     assert "Sends 1 frame to the Google Gemini API" in doc and "nothing off this machine" in doc
     assert "job_id" in doc and "[describe]" in doc
+
+
+# --- Gemini quota errors are typed ------------------------------------------------------------
+
+
+class FakeApiError(Exception):
+    """Looks like ``google.genai.errors.ClientError``: a status code and a status name."""
+
+    def __init__(self, code, status, message="quota"):
+        super().__init__(f"{code} {status}. {message}")
+        self.code, self.status = code, status
+
+
+@pytest.fixture
+def quota_client(monkeypatch):
+    from unittest.mock import MagicMock
+
+    client = MagicMock()
+    monkeypatch.setattr(llm, "get_gemini_client", lambda: client)
+    monkeypatch.setenv("CUTMASTER_MCP_ERRORS", "1")
+    monkeypatch.setattr(vision, "_current_frame_jpeg", lambda: (b"jpeg", {"timecode": "t"}))
+    return client
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FakeApiError(429, "RESOURCE_EXHAUSTED"),
+        FakeApiError(402, "PAYMENT_REQUIRED"),
+        FakeApiError(None, "", "RESOURCE_EXHAUSTED: you exceeded your current quota"),
+    ],
+)
+@pytest.mark.parametrize("timeout", ["0", "30"])
+def test_a_gemini_quota_error_is_typed_and_clear(quota_client, monkeypatch, error, timeout):
+    monkeypatch.setenv(
+        "CUTMASTER_AI_CALL_TIMEOUT_S", timeout
+    )  # both the direct and the pooled path
+    quota_client.models.generate_content.side_effect = error
+    with pytest.raises(llm.GeminiQuotaExhausted) as exc:
+        llm.call_text("vision", "describe")
+    assert exc.value.code == "GEMINI_QUOTA_EXHAUSTED" and isinstance(exc.value, llm.AgentError)
+    assert "Gemini quota or credits exhausted" in str(exc.value)
+    assert "model='local'" in exc.value.remediation
+
+
+def test_a_quota_error_through_a_tool_is_a_clear_error_without_a_traceback_in_the_log(
+    quota_client, caplog
+):
+    quota_client.models.generate_content.side_effect = FakeApiError(429, "RESOURCE_EXHAUSTED")
+    with caplog.at_level("DEBUG"), pytest.raises(ToolError) as exc:
+        vision.cutmaster_describe_shot(model="gemini")
+    assert "GEMINI_QUOTA_EXHAUSTED" in str(exc.value)
+    assert "Gemini quota or credits exhausted" in str(exc.value)
+    assert not any(r.exc_info for r in caplog.records), "a quota error is not an unexpected failure"
+
+
+def test_other_gemini_failures_are_left_as_they_were(quota_client):
+    quota_client.models.generate_content.side_effect = RuntimeError("connection reset")
+    with pytest.raises(RuntimeError, match="connection reset") as exc:
+        llm.call_text("vision", "describe")
+    assert not isinstance(exc.value, llm.GeminiQuotaExhausted)
+    quota_client.models.generate_content.side_effect = FakeApiError(500, "INTERNAL")
+    with pytest.raises(FakeApiError):
+        llm.call_text("vision", "describe")
 
 
 # --- real models (CUTMASTER_REAL_MODELS=1; the first run downloads about 6.3 GB) --------------

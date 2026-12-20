@@ -261,6 +261,18 @@ class Entry:
     def description(self) -> str | None:
         return self.meta.get("description") or None
 
+    @property
+    def shot_resolution_s(self) -> float | None:
+        """How closely a shot boundary in ``meta["shots"]`` can be trusted, in seconds (None when unknown).
+
+        The describer sees frames in pairs, so a boundary is good to about two sampling intervals: at
+        the default one frame per 4 s that is about 8 s, not the frame.
+        """
+        value = self.meta.get("shot_resolution_s")
+        return (
+            float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+        )
+
     def shot_at(self, t: float) -> dict | None:
         """The ``{start, end, description}`` of the shot covering ``t`` seconds, when shots were written."""
         for shot in self.meta.get("shots") or []:
@@ -1629,6 +1641,7 @@ def _caption_fields(captioner, cap_name: str, frames: list[str], times: list[flo
         "shots": [],
         "description_model": None,
         "description_revision": None,
+        "shot_resolution_s": None,
     }
     if hasattr(captioner, "describe_clip"):
         res = captioner.describe_clip(frames, times)
@@ -1638,6 +1651,7 @@ def _caption_fields(captioner, cap_name: str, frames: list[str], times: list[flo
             shots=list(res.get("shots") or []),
             description_model=cap_name,
             description_revision=res.get("revision") or revision_of(cap_name),
+            shot_resolution_s=res.get("resolution_s"),
         )
         if res.get("note"):
             fields["caption_note"] = res["note"]
@@ -1751,7 +1765,8 @@ def search_entries(
     cosines within one result only). ``frame_time`` is seconds from the start of the file.
     ``description`` (the clip's) and ``shot`` (the ``{start, end, description}`` the best frame sits
     in) are there when the index was captioned with a Qwen3.5 model; they are for a person or Claude
-    to read, never part of the ranking.
+    to read, never part of the ranking. ``shot_resolution_s`` says how closely the shot's start and
+    end can be trusted (about two sampling intervals, 8 s at the default one frame per 4 s).
     """
     if not (query or "").strip():
         raise InvalidAddress("query must not be empty")
@@ -1778,6 +1793,8 @@ def search_entries(
         shot = e.shot_at(e.times[i])
         if shot:
             row["shot"] = shot
+            if e.shot_resolution_s is not None:
+                row["shot_resolution_s"] = e.shot_resolution_s  # a boundary is only this accurate
         rows.append(row)
     rows.sort(key=lambda r: -r["cosine"])  # the sigmoid is monotonic, so cosine orders both
     return rows

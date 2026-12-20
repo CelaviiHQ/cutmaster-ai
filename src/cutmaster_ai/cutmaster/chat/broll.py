@@ -201,6 +201,8 @@ def candidate_rows(
             row["description"] = m["description"]
         if m.get("shot"):
             row["shot"] = m["shot"]
+            if m.get("shot_resolution_s") is not None:
+                row["shot_resolution_s"] = m["shot_resolution_s"]  # a shot edge is only this exact
         out.append(row)
     return out
 
@@ -256,7 +258,8 @@ def proposal(
             "record_frame_mode='relative', start_frames=[start_frame], end_frames=[end_frame], "
             "timeline=<timeline id>); picture only, the dialogue stays on V1/A1; a passage that "
             "plays twice lists its other places under also_plays_at; when a candidate has shot, "
-            "prefer a start_frame inside it (shot start/end are file seconds); reused_in lists the "
+            "prefer a start_frame inside it (shot start/end are file seconds, good only to "
+            "shot_resolution_s: keep away from an edge by that much); reused_in lists the "
             "other stretches that clip tops: pick something else for one of them"
         ),
     }

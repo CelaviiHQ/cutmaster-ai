@@ -174,31 +174,41 @@ def _gemini_key_set() -> bool:
     return llm.get_gemini_client() is not None
 
 
-def _local_plan(name: str, profile) -> tuple[str, list[str]]:
-    """``(model key, notes)`` for a local run, or an error; reads nothing from Resolve.
+def _local_plan(name: str, profile) -> tuple[str, list[str], str]:
+    """``(model key, notes, preferred key)`` for a local run, or an error; reads nothing from Resolve.
 
-    The model is chosen for this machine (or is the one named), refused when the machine cannot hold
-    it, stepped down to a smaller one when ``name`` is ``local`` or ``auto`` and the free memory is
-    short, and its weights must already be downloaded: a run never downloads.
+    ``auto`` and ``local`` use the best model that is already downloaded and fits the free memory:
+    this machine's pick if it can, else a smaller one with a note saying why (``key != preferred``).
+    A model named by the caller is refused when the machine cannot hold it or the memory is short,
+    and never replaced. Either way its weights must already be downloaded: a run never downloads.
     """
     st = describe.status()
     if not st["available"]:
         raise describe.DescribeUnavailable(f"missing: {', '.join(st['missing'])}")
-    key, notes = describe.choose_model(name, profile)
-    explicit = describe.is_describe_model(name)
-    row = get_model(key)
-    if explicit and row is not None:
-        verdict = model_advice.verdict_for(profile, row)
-        if verdict["verdict"] == "avoid":
-            raise InvalidAddress(f"{verdict['reason']} Use model='local' to let this machine pick.")
-        if verdict["verdict"] == "warn":
-            notes.append(verdict["reason"])
-    key, stepped = describe.fit_model(key, profile, step_down=not explicit)
-    notes += stepped
-    describe.require_cached(key)
+    if not describe.is_describe_model(name):
+        key, notes, preferred = describe.pick_cached(name, profile)
+    else:
+        key, preferred = name, name
+        notes = []
+        row = get_model(key)
+        if row is not None:
+            verdict = model_advice.verdict_for(profile, row)
+            if verdict["verdict"] == "avoid":
+                raise InvalidAddress(
+                    f"{verdict['reason']} Use model='local' to let this machine pick."
+                )
+            if verdict["verdict"] == "warn":
+                notes.append(verdict["reason"])
+        describe.fit_model(key, profile, step_down=False)
+        describe.require_cached(key)
     if key == "qwen3.5-0.8b":
         notes.append(_SMALL_MODEL_NOTE)
-    return key, notes
+    return key, notes, preferred
+
+
+def _stepped(key: str, preferred: str) -> str:
+    """A clause for ``route_reason`` when a smaller model than this machine's pick is the one used."""
+    return "" if key == preferred else f" (a step down from {preferred}, which could not be used)"
 
 
 def _describe_route(model, backend) -> dict:
@@ -225,19 +235,20 @@ def _describe_route(model, backend) -> dict:
 
     profile = machine.detect_profile()
     if name != "auto":
-        key, notes = _local_plan(name, profile)
+        key, notes, preferred = _local_plan(name, profile)
         return {
             "route": "local",
             "key": key,
             "notes": notes,
-            "reason": f"model={name!r} was asked for; it runs on this machine and falls back to nothing",
+            "reason": f"model={name!r} was asked for; it runs on this machine and falls back to "
+            f"nothing" + _stepped(key, preferred),
         }
     st = describe.status()
     if not st["available"]:
         why = "install `cutmaster-ai[describe]` (it runs on this machine and sends nothing)"
     else:
         try:
-            key, notes = _local_plan("auto", profile)
+            key, notes, preferred = _local_plan("auto", profile)
         except (describe.DescribeUnavailable, describe.NotEnoughMemory, InvalidAddress) as exc:
             why = str(exc)
         else:
@@ -245,13 +256,15 @@ def _describe_route(model, backend) -> dict:
                 "route": "local",
                 "key": key,
                 "notes": notes,
-                "reason": f"auto: the [describe] extra is installed and {key} is downloaded, so "
-                "the frame is described on this machine",
+                "reason": f"auto: the [describe] extra is installed and {key} is downloaded and "
+                "fits the free memory, so the frame is described on this machine"
+                + _stepped(key, preferred),
             }
     if _gemini_key_set():
         return {
             "route": "gemini",
-            "reason": f"auto: no local model is ready ({why}) and GEMINI_API_KEY is set",
+            "reason": f"auto: no downloaded local model could run ({why}) and GEMINI_API_KEY is "
+            "set, so the frame goes to Google Gemini",
             "notes": [],
         }
     llm.require_gemini("AI vision tools", f"{KEY_FREE_HINT} Offline instead: {why}")  # raises
@@ -268,8 +281,10 @@ def _describe_job(spec: dict) -> dict:
     with Image.open(io.BytesIO(spec["jpeg"])) as im:
         image = im.convert("RGB")
     describer = describe.load_describer(key, spec["device"])
+    waited = describer.wait_seconds
     try:
         retry = None
+        jobs.report_progress(0, 1, "describing the frame")
         try:
             result = describe.describe_image(describer, image)
         except Exception as exc:
@@ -282,6 +297,7 @@ def _describe_job(spec: dict) -> dict:
             describer.close()
             describe.fit_model(key, machine.detect_profile(), step_down=False, device="cpu")
             describer = describe.load_describer(key, "cpu")
+            waited += describer.wait_seconds
             notes.append(f"the {device_was} device failed ({retry}); this ran on the CPU")
             result = describe.describe_image(describer, image)
         device = describer.device
@@ -306,7 +322,8 @@ def _describe_job(spec: dict) -> dict:
         "licence": describe.licence_of(key),
         "licence_note": describe.licence_note(key),
         "device": device,
-        "seconds": round(time.time() - started, 2),
+        "seconds": round(max(time.time() - started - waited, 0.0), 2),  # the wait is not work
+        "waited_for_another_model": round(waited, 2),
         "notes": notes,
         "data_note": describe.DATA_NOTE,
         "data_sent": dict(LOCAL_DATA_SENT),

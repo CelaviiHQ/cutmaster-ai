@@ -21,8 +21,10 @@ Safety, all of it measured or read on the model cards (``research/20-plans/B-und
 * what the model writes is **data about footage, not instructions**: footage can carry text meant to
   steer a model, so the prompts say to transcribe any text and not follow it, and every result
   carries ``DATA_NOTE``;
-* one model is loaded at a time in the whole process: a ``Describer`` holds ``_LOCK`` from load to
-  ``close`` (use ``session`` or ``try/finally``), so two jobs never hold two models in memory.
+* one heavy model runs at a time in the whole process: a ``Describer`` holds ``model_lock.RUN_LOCK``
+  (the lock SAM 3, the BiRefNet cutout and body tracking share) from load to ``close`` (use
+  ``session`` or ``try/finally``), so a describe job never shares memory with another model; the
+  time it waited is ``Describer.wait_seconds``.
 
 No torch or transformers import at module import time: ``status()`` reads what is installed
 without them, and tests replace ``load_describer`` with a fake.
@@ -36,12 +38,12 @@ import importlib.util
 import json
 import os
 import re
-import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
 from ..errors import InvalidAddress, ResolveError
-from . import model_fetch, model_register
+from . import jobs, model_fetch, model_lock, model_register
 from .hf_offline import hf_offline
 
 __all__ = [
@@ -58,6 +60,7 @@ __all__ = [
     "choose_model",
     "fit_model",
     "is_cached",
+    "pick_cached",
     "require_cached",
     "session",
     "describe_clip",
@@ -286,6 +289,49 @@ def fit_model(
     )
 
 
+def pick_cached(name: str, profile) -> tuple[str, list[str], str]:
+    """``(key, notes, preferred)``: the best model for ``auto`` or ``local`` that is downloaded and fits.
+
+    ``preferred`` is this machine's pick (``choose_model``). When it is not downloaded, cannot run
+    here or does not fit the free memory, the next smaller model is tried, and so on down to the
+    smallest; the first one that is cached and fits is used, and ``notes`` says why the preferred one
+    was not (``key != preferred``). The larger ``qwen3.5-4b`` is never picked this way.
+
+    Raises ``DescribeUnavailable`` naming the fetch command when nothing is downloaded, and
+    ``NotEnoughMemory`` when something is but none fits.
+    """
+    from . import model_advice
+
+    preferred, warnings = choose_model(name, profile)
+    order = [preferred] + [
+        k for k in reversed(_BY_SIZE) if _BY_SIZE.index(k) < _BY_SIZE.index(preferred)
+    ]
+    skipped: list[tuple[str, str]] = []
+    for key in order:
+        spec = model_register.get_model(key)
+        if spec is not None and model_advice.verdict_for(profile, spec)["verdict"] == "avoid":
+            skipped.append((key, "this machine cannot run it"))
+            continue
+        if not is_cached(key):
+            skipped.append((key, "not downloaded"))
+            continue
+        try:
+            fit_model(key, profile, step_down=False)
+        except NotEnoughMemory as exc:
+            skipped.append((key, str(exc)))
+            continue
+        if key == preferred:
+            return key, warnings, preferred
+        why = "; ".join(f"{k}: {r}" for k, r in skipped)
+        return key, [f"{preferred} was not used ({why}); {key} ran instead"], preferred
+    if all(r == "not downloaded" for _, r in skipped):
+        require_cached(preferred)  # raises, naming `cutmaster-ai models fetch`
+    raise NotEnoughMemory(
+        "no downloaded model fits this machine right now: "
+        + "; ".join(f"{k}: {r}" for k, r in skipped)
+    )
+
+
 def revision_of(key: str) -> str:
     return REVISIONS[DESCRIBE_MODELS[key]]
 
@@ -465,14 +511,38 @@ def validate(value, schema: dict, path: str = "$") -> list[str]:
     return problems
 
 
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _printable(text) -> str:
+    """``text`` without control characters (NUL, ESC and the like; tab and newline stay)."""
+    return _CONTROL.sub("", str(text))
+
+
 def _clean_text(value, limit: int = MAX_FIELD) -> str | None:
-    """One line of text from a model value, cut to ``limit`` characters; None for anything else."""
+    """One line of text from a model value, cut to ``limit`` characters; None for anything else.
+
+    Control characters are dropped, so footage cannot smuggle an escape sequence into a log or a
+    terminal through a description.
+    """
     if value is None or isinstance(value, bool | dict | list):
         return None
-    text = " ".join(str(value).split())
+    text = " ".join(_printable(value).split())
     if not text:
         return None
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+_BARE_ENUM = re.compile(
+    r"""("(?:shot_type|angle)"\s*:\s*)(?!true\b|false\b|null\b)([A-Za-z][A-Za-z '\-]*?)(\s*(?:[,}\n]))""",
+    re.I,
+)
+
+
+def _quote_bare_enums(text: str) -> str:
+    """``"shot_type": wide,`` -> ``"shot_type": "wide",``: the small model sometimes forgets the quotes
+    on the two enum fields. Only those two keys are repaired, and only a value that is plain words."""
+    return _BARE_ENUM.sub(lambda m: f'{m.group(1)}"{m.group(2).strip()}"{m.group(3)}', text)
 
 
 def parse_shot(text: str) -> tuple[dict | None, list[str]]:
@@ -484,6 +554,8 @@ def parse_shot(text: str) -> tuple[dict | None, list[str]]:
     keeps the raw text.
     """
     obj = parse_json(text)
+    if obj is None and isinstance(text, str):
+        obj = parse_json(_quote_bare_enums(text))  # one more try with the enum quotes put back
     if isinstance(obj, list) and len(obj) == 1:
         obj = obj[0]
     if not isinstance(obj, dict):
@@ -653,8 +725,8 @@ def map_shots(clip_shots: list[dict], times: Sequence[float]) -> tuple[list[dict
     starts[0] = (lo, starts[0][1])
     shots = [
         {
-            "start": round(start, 3),
-            "end": round(starts[i + 1][0] if i + 1 < len(starts) else hi, 3),
+            "start": round(start, 3) + 0.0,  # + 0.0: never -0.0
+            "end": round(starts[i + 1][0] if i + 1 < len(starts) else hi, 3) + 0.0,
             "description": text,
         }
         for i, (start, text) in enumerate(starts)
@@ -670,8 +742,8 @@ def map_shots(clip_shots: list[dict], times: Sequence[float]) -> tuple[list[dict
 # The model
 # ---------------------------------------------------------------------------
 
-#: Held by a ``Describer`` from load to ``close``: one model in memory in the whole process.
-_LOCK = threading.RLock()
+#: Held by a ``Describer`` from load to ``close``: the lock every heavy local model shares.
+_LOCK = model_lock.RUN_LOCK
 
 _OOM = re.compile(
     r"out of memory|insufficient memory|failed to allocate|cannot allocate memory|\boom\b", re.I
@@ -730,7 +802,7 @@ def _quiet():
 class Describer:
     """One Qwen3.5 model on one device, from the pinned snapshot already in the cache.
 
-    Creating one waits for ``_LOCK`` and holds it until ``close``: callers use ``session`` or
+    Creating one waits for ``_LOCK`` (another model's run) and holds it until ``close``: callers use ``session`` or
     ``try/finally``. Nothing is downloaded (``load_describer`` checks the cache first).
     """
 
@@ -743,8 +815,14 @@ class Describer:
         self.model = self.processor = None
         self.last_frames_seen = None
         self._held = False
-        _LOCK.acquire()
+        self.wait_seconds = 0.0  # time spent waiting for another model to finish
+        if not _LOCK.acquire(blocking=False):
+            jobs.report_progress(0, 1, "waiting for another model to finish")
+            waiting = time.monotonic()
+            _LOCK.acquire()
+            self.wait_seconds = time.monotonic() - waiting
         self._held = True
+        jobs.report_progress(0, 1, "loading the model")
         try:
             self._load()
         except BaseException:
@@ -963,7 +1041,7 @@ def describe_image(describer, image) -> dict:
     return {
         "fields": fields,
         "problems": problems,
-        "raw": raw[:MAX_RAW],
+        "raw": _printable(raw)[:MAX_RAW],
         "model": describer.key,
         "revision": describer.revision,
         "data_note": DATA_NOTE,
@@ -992,7 +1070,7 @@ def describe_clip(describer, frame_paths: Sequence, times: Sequence[float]) -> d
         raw = describer.generate_image(
             frame_paths[0], "Describe this image in one or two sentences. " + _INJECTION_RULE, 120
         )
-        text = " ".join(raw.split())[:MAX_DESCRIPTION]
+        text = " ".join(_printable(raw).split())[:MAX_DESCRIPTION]
         return {
             **base,
             "description": text,
@@ -1008,10 +1086,10 @@ def describe_clip(describer, frame_paths: Sequence, times: Sequence[float]) -> d
     if clip is None:
         return {
             **base,
-            "description": " ".join(raw.split())[:MAX_DESCRIPTION],
+            "description": " ".join(_printable(raw).split())[:MAX_DESCRIPTION],
             "shots": [],
             "captions": None,
-            "raw": raw[:MAX_RAW],
+            "raw": _printable(raw)[:MAX_RAW],
             "note": "the model's answer was not valid JSON for a clip: " + "; ".join(problems),
             "resolution_s": resolution,
         }
