@@ -93,6 +93,10 @@ def test_a_failing_model_call_still_cleans_the_frame_up(gemini, frames):
 
 def test_missing_key_points_at_the_key_free_tools_before_touching_resolve(monkeypatch, frames):
     monkeypatch.setattr(llm, "get_gemini_client", lambda: None)
+    # auto with no key falls back to the offline describer when its extra is installed
+    monkeypatch.setattr(
+        vision.describe, "status", lambda: {"available": False, "missing": ["torch"]}
+    )
     text = vision.cutmaster_describe_shot()
     assert "GEMINI_API_KEY" in text
     assert "cutmaster_capture_frame" in text and "cutmaster_contact_sheet" in text
