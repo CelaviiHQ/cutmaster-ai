@@ -787,7 +787,8 @@ def test_unreadable_memory_is_an_unknown_tier_not_a_light_one():
     seg = model_advice.recommend(p, "segment")
     assert seg["verdict"] == "warn" and "could not be read" in seg["models"][0]["reason"]
     report = model_advice.models_report(p)
-    assert {r["feature"] for r in report["comfortable"]} == {"speech_vad"}
+    # Silero VAD and the song sections have no weights and a few MB of memory: negligible, so comfortable
+    assert {r["feature"] for r in report["comfortable"]} == {"speech_vad", "sections"}
     assert (
         "beats" in report["unjudged"]
     )  # Beat This! downloads weights and peaks at 1.4 GB: not negligible

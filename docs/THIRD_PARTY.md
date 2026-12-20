@@ -239,6 +239,14 @@ SOFTWARE.
 - Kept as `model="librosa"` of the beat tools, the fallback when Beat This! cannot run, and the only tracker on an Intel Mac (torch has no wheel there). Downbeats (bar starts) from it are a heuristic of ours over librosa features, because librosa has no downbeat tracker. They are marked `heuristic` in the output and are one beat off on the one real track we could check.
 - Test audio is synthetic (impulse clicks written by the tests). Real music used for the accuracy check was not copied into the repository; the Mixkit tracks used are licensed for the owner's own use and the generated beds are internal drafts.
 
+
+## Song sections (self-similarity segmentation; All-In-One as a Replicate-only choice)
+
+- `src/cutmaster_ai/utils/sections.py` (`sections=true` of `cutmaster_detect_beats`, `which="sections"` of `cutmaster_mark_beats`) finds a song's sections on the bar grid. The code is written for this package (MIT). Method: bar-synchronous self-similarity segmentation after McFee and Ellis, "Analyzing song structure with spectral clustering", ISMIR 2014 (a constant-Q and MFCC feature per bar, a recurrence matrix with a time-lag median filter, a path graph, the eigenvectors of the normalised Laplacian, k-means). The steps follow the structural-segmentation example of the librosa documentation; no code is copied.
+- Runtime libraries (all installed by the optional `[beats]` extra through librosa): librosa (ISC), scipy and scikit-learn (BSD-3-Clause). There are no model weights and nothing downloads; `role_guess` (intro, verse, chorus, bridge, outro) is a heuristic of ours from how often a part returns and how loud it is, and every result says so (`role_source: "heuristic"`).
+- `section_model="allin1"` is All-In-One (Kim and Nam, "All-In-One Metrical And Functional Structure Analysis With Neighborhood Attentions on Demixed Audio", WASPAA 2023, arXiv 2307.16425): MIT code (mir-aidj/all-in-one) and MIT weights (`taejunkim/allinone`), trained on the Harmonix Set. It imports madmom only for its spectrogram processors and its DBN (BSD code); none of madmom's CC BY-NC-SA model files are loaded. It does not install on current software (it needs a NATTEN release that no longer exists, and loads a pickled `.pth`), so it is a Replicate-only choice (`sakemin/all-in-one-music-structure-analyzer`, a community model of third-party code) and the tools refuse it until the Replicate backend exists; no code of it is in this package.
+- Test audio is synthetic (a pop-form song written by `tests/_sections_song.py`).
+
 ## RF-DETR, ByteTrack and YuNet (auto reframe)
 
 - `src/cutmaster_ai/utils/reframe.py` and `cutmaster_auto_reframe` (#8) find and follow a person and keep the head in a vertical crop. The geometry, the one-euro smoothing (Casiez, Roussel and Vogel, "1 euro filter", CHI 2012; the method, our own code), the hold planning and the Resolve writes are written for this package; the models and two libraries are third party.

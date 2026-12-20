@@ -166,6 +166,10 @@ FEATURES: dict[str, tuple[str, str]] = {
         "Tempo, beats and bars of a music file (Beat This!; librosa as a choice)",
         "cutmaster_detect_beats",
     ),
+    "sections": (
+        "Song sections on the bar grid (self-similarity)",
+        "cutmaster_detect_beats (sections), cutmaster_mark_beats (which=sections)",
+    ),
     "stems": (
         "Split audio into vocals, drums, bass and other (HT Demucs)",
         "cutmaster_separate_stems",
@@ -299,18 +303,22 @@ MODELS: tuple[ModelSpec, ...] = (
         size_gb=3.44,
         min_ram_gb=16,
         rec_ram_gb=32,
-        peak_ram_gb=7.1,  # GPU memory, bf16, about 9 objects (12.5 GB in fp32)
+        peak_ram_gb=16.6,  # GPU memory, bf16, the most measured: 25 instances over 120 frames
         min_vram_gb=8,
         rec_vram_gb=16,
         devices=_T,
         min_tier="standard",
-        # one person, fp32, 1008 px; bf16 at about 9 objects measured 6.6 s a frame (fp32 10.9)
+        # one person, fp32, 1008 px. The cost grows with the instances found: bf16 measured 2.0 s a
+        # frame for 2 instances, 4.9 for 4, 5.5 for 8 and 9.7 for 25 (utils.sam3 holds the fit)
         speed={"mps": Speed(2.5, "s/frame", "measured", _M4)},
         estimated=("min_ram_gb", "min_vram_gb", "rec_vram_gb"),
         note=(
             "gated on Hugging Face: accept the terms on the model page and log in (hf auth login), "
             "then run `cutmaster-ai models fetch sam3`; runs every instance of a phrase in one pass, "
-            "so the cost per frame grows far less per object than SAM 2.1"
+            "so the cost per frame grows far less per object than SAM 2.1. Peak GPU memory grows "
+            "with the instances found and the frames: about 0.9 + 0.21 GB per instance + 0.092 GB "
+            "per frame (3.2 GB for 2 instances over 24 frames, 7.7 GB for 8 over 60, 16.6 GB for "
+            "25 over 120, measured on an M4 Pro in bf16)"
         ),
     ),
     # --- text to box: utils.detect ---
@@ -379,6 +387,8 @@ MODELS: tuple[ModelSpec, ...] = (
         licence="MIT",
         repo="ZhengPeng7/BiRefNet_lite",
         revision="aa62cd87eafb9cc43056d08ef3615a14628b831d",
+        required_files=("model.safetensors",),
+        ignore_patterns=("*.py",),  # the repository's own model code is never loaded, so never kept
         size_gb=0.18,
         min_ram_gb=8,
         rec_ram_gb=16,
@@ -400,6 +410,8 @@ MODELS: tuple[ModelSpec, ...] = (
         licence="MIT",
         repo="ZhengPeng7/BiRefNet",
         revision="e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
+        required_files=("model.safetensors",),
+        ignore_patterns=("*.py",),  # the repository's own model code is never loaded, so never kept
         size_gb=0.44,
         min_ram_gb=12,
         rec_ram_gb=24,
@@ -420,6 +432,8 @@ MODELS: tuple[ModelSpec, ...] = (
         licence="MIT",
         repo="onnx-community/BiRefNet_lite-ONNX",
         revision="de15b22ba131738a16dff04aab8bdf8dc32e3ac1",
+        required_files=("onnx/model.onnx",),
+        ignore_patterns=("onnx/model_fp16.onnx",),  # a second, half-size copy the code never loads
         size_gb=0.22,
         min_ram_gb=12,
         rec_ram_gb=16,
@@ -438,6 +452,8 @@ MODELS: tuple[ModelSpec, ...] = (
         licence="MIT",
         repo="onnx-community/BiRefNet-ONNX",
         revision="534d3c82d3bb8b2f0867db6dfbc3a525b8e42f67",
+        required_files=("onnx/model.onnx",),
+        ignore_patterns=("onnx/model_fp16.onnx",),  # a second, half-size copy the code never loads
         size_gb=0.97,
         min_ram_gb=16,
         rec_ram_gb=24,
@@ -721,6 +737,22 @@ MODELS: tuple[ModelSpec, ...] = (
         min_tier="light",
         estimated=("min_ram_gb", "rec_ram_gb"),
         note="signal processing: no weights, nothing downloaded; peak measured on a 15 minute track (2.8 GB for 100 s)",
+    ),
+    ModelSpec(
+        id="ssm-sections",
+        feature="sections",
+        label="Self-similarity sections",
+        extra="beats",
+        licence="ISC",
+        size_gb=0.0,
+        min_ram_gb=2,
+        rec_ram_gb=4,
+        devices=("cpu",),
+        min_tier="light",
+        default=True,
+        speed={"cpu": Speed(600, "x realtime", "measured", _M4)},  # 10 minutes in 1.0 s, warm
+        estimated=("min_ram_gb", "rec_ram_gb"),
+        note="our own code (MIT) on librosa (ISC), scipy and scikit-learn (BSD-3-Clause): no weights; bars from the beats model; experimental, not yet scored on real music; the first run after an install compiles numba code (about 17 s)",
     ),
     # --- audio stems: utils.stems (demucs 4.1.0; weights are safetensors at pinned commits, each file
     # checked against its SHA-256; Demucs's own get_model, which can unpickle, is never called) ---
