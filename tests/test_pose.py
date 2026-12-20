@@ -929,6 +929,212 @@ def test_a_cached_model_needs_every_file_the_loader_reads(monkeypatch):
     assert body_track._pose_cached("vitpose-base") is False
 
 
+# --- short ranges: a pre-roll warms the tracker up
+
+
+class WarmTracker(FakeTracker):
+    """ByteTrack confirms a person only after a few frames, and again after every reset."""
+
+    def __init__(self, need=3):
+        self.need, self.seen = need, 0
+
+    def reset(self):
+        super().reset()
+        self.seen = 0
+
+    def update(self, dets):
+        self.seen += 1
+        return [] if self.seen < self.need else super().update(dets)
+
+
+def warm_models():
+    models = FakeModels()
+    models.tracker = WarmTracker()
+    return models
+
+
+def warm_spec(tmp_path, video, **over):
+    return job_spec(tmp_path, video, load_models=lambda d, dev: warm_models(), **over)
+
+
+@needs_ffmpeg
+def test_a_three_frame_range_is_tracked_from_a_pre_roll_not_dropped(tmp_path, out_dirs):
+    video = make_video(tmp_path / "plate.mp4", frames=30)
+    res = body_track._track_job(warm_spec(tmp_path, video, first=10, count=3))
+    t = res["tracks"][0]
+    assert t["first_frame"] == 10 and t["last_frame"] == 12 and t["warm_up_frames"] == 0
+    assert res["analysed_frames"] == 3 and t["analysed_frames"] == 3  # the warm-up is not counted
+    data, arrays = load_pose(t["pose_json"])
+    assert len(arrays["xy"]) == 3 and data["first"] == 0 and data["range"]["first_frame"] == 10
+    assert FakePose.instances[0].calls == 3  # nothing before the range is posed
+    assert not any("dropped" in w or "tracker needs" in w for w in res["warnings"])
+    assert res["overlay"]["frames"] == 3
+
+
+@needs_ffmpeg
+def test_without_frames_before_the_range_a_short_range_says_why_and_the_minimum(tmp_path, out_dirs):
+    video = make_video(tmp_path / "plate.mp4", frames=30)
+    res = body_track._track_job(warm_spec(tmp_path, video, first=10, count=3, preroll=0))
+    assert res["tracks"] == [] and res["contact_sheet"] is None
+    text = " ".join(res["warnings"])
+    assert "dropped 1 track" in text and "flicker" not in text
+    assert "range is too short" in text and f"at least {body_track.MIN_RANGE_FRAMES}" in text
+    assert "contact_sheet" not in res["next"] and "no person was tracked" in res["next"]
+
+
+@needs_ffmpeg
+def test_a_range_at_the_start_of_the_file_has_no_pre_roll_and_reports_the_warm_up(
+    tmp_path, out_dirs
+):
+    video = make_video(tmp_path / "plate.mp4", frames=30)
+    res = body_track._track_job(warm_spec(tmp_path, video, first=0, count=8))
+    t = res["tracks"][0]
+    assert t["warm_up_frames"] == 2 and t["first_frame"] == 2
+    text = " ".join(res["warnings"])
+    assert "first 2 frame(s) of the range" in text and "no frames before the range" in text
+
+
+def _spec(first, count, step=1, **over):
+    return {
+        "path": "x.mp4",
+        "file_first": 0,
+        "first": first,
+        "count": count,
+        "step": step,
+        "find_cuts": lambda p, a, b: [],
+        **over,
+    }
+
+
+def test_the_pre_roll_stops_at_the_file_start_and_at_the_ranges_shot():
+    notes: list[str] = []
+    assert body_track._find_cuts(_spec(10, 5), notes) == ([], 6)  # PREROLL_FRAMES
+    assert body_track._find_cuts(_spec(2, 5), notes) == ([], 2)  # only two frames exist
+    assert body_track._find_cuts(_spec(0, 5), notes) == ([], 0)
+    assert body_track._find_cuts(_spec(11, 5, step=2), notes) == ([], 10)  # a whole number of steps
+    cut = lambda at: lambda p, a, b: [c for c in at if a < c <= b]  # noqa: E731
+    assert body_track._find_cuts(_spec(10, 5, find_cuts=cut([8])), notes) == (
+        [],
+        2,
+    )  # shot began at 8
+    assert body_track._find_cuts(_spec(10, 5, find_cuts=cut([10])), notes) == (
+        [],
+        0,
+    )  # at the start
+    assert body_track._find_cuts(_spec(10, 5, find_cuts=cut([8, 12])), notes) == ([12], 2)
+    assert notes == []
+
+
+@needs_ffmpeg
+def test_a_pre_roll_ends_at_a_cut_so_the_tracker_never_sees_the_shot_before(tmp_path, out_dirs):
+    video = make_video(tmp_path / "plate.mp4", frames=30)
+    spec = warm_spec(tmp_path, video, first=10, count=6, find_cuts=lambda p, a, b: [9])
+    res = body_track._track_job(spec)
+    t = res["tracks"][0]
+    # the shot began at frame 9: one pre-roll frame, so the tracker confirms two frames into the range
+    assert t["first_frame"] == 11 and t["warm_up_frames"] == 1
+    assert FakeTracker.resets == 1  # the pre-roll is one shot, there is no cut inside the range
+
+
+@needs_ffmpeg
+def test_a_track_that_starts_with_a_later_shot_gets_no_warm_up_warning(tmp_path, out_dirs):
+    video = make_video(tmp_path / "plate.mp4", frames=12)
+    res = body_track._track_job(job_spec(tmp_path, video, find_cuts=lambda p, a, b: [6]))
+    assert [(t["shot"], t["first_frame"], t["warm_up_frames"]) for t in res["tracks"]] == [
+        (0, 0, 0),
+        (1, 6, 0),
+    ]
+    assert not any("tracker needs" in w for w in res["warnings"])
+    # a tracker that needs three frames after the cut does, and counts them from the cut
+    res = body_track._track_job(warm_spec(tmp_path, video, find_cuts=lambda p, a, b: [6]))
+    later = res["tracks"][1]
+    assert later["first_frame"] == 8 and later["warm_up_frames"] == 2
+    assert any("first 2 frame(s) of its shot" in w for w in res["warnings"])
+
+
+@needs_ffmpeg
+def test_hi_res_pose_decode_stays_in_step_with_the_pre_roll(tmp_path, out_dirs):
+    video = make_video(tmp_path / "plate.mp4", frames=30)
+    spec = warm_spec(tmp_path, video, first=10, count=3, pose_decode_max=64)
+    res = body_track._track_job(spec)
+    assert res["tracks"][0]["analysed_frames"] == 3
+    assert not any("pose decode" in w for w in res["warnings"])
+    assert FakePose.instances[0].widths == [64, 64, 64]
+
+
+# --- progress: stages, and 100 % only at the end
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("style", ["skeleton", "none"])
+def test_progress_names_its_stages_and_does_not_finish_early(
+    tmp_path, out_dirs, monkeypatch, style
+):
+    seen = []
+    monkeypatch.setattr(
+        body_track.jobs,
+        "report_progress",
+        lambda done, total, stage=None: seen.append((done, total, stage)),
+    )
+    video = make_video(tmp_path / "plate.mp4", frames=12)
+    spec = job_spec(tmp_path, video, overlay=pose_draw.parse_overlay(style))
+    body_track._track_job(spec)
+    stages = [st for _, _, st in seen]
+    order = [
+        "loading the models",
+        "finding people and joints",
+        "smoothing the joints",
+        *(["drawing the overlay"] if style != "none" else []),
+        "making the contact sheet",
+        "writing the pose index",
+    ]
+    firsts = [stages.index(name) for name in order]
+    assert firsts == sorted(firsts)  # in this order
+    dones = [d for d, _, _ in seen]
+    assert dones == sorted(dones) and max(dones) < seen[0][1]  # never backwards, never at total
+    analysis = [d for d, _, st in seen if st == "finding people and joints"]
+    after = [d for d, _, st in seen if st in ("making the contact sheet", "writing the pose index")]
+    # on the last analysed frame the overlay and the rest are still to come
+    units = seen[0][1]
+    assert max(analysis) <= (0.88 if style == "none" else 0.63) * units <= min(after)
+    if style != "none":
+        assert min(after) >= 0.9 * units  # a third of the work is after the analysis
+
+
+@needs_ffmpeg
+def test_the_warm_up_is_a_stage_of_its_own(tmp_path, out_dirs, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        body_track.jobs, "report_progress", lambda done, total, stage=None: seen.append(stage)
+    )
+    video = make_video(tmp_path / "plate.mp4", frames=30)
+    body_track._track_job(warm_spec(tmp_path, video, first=10, count=3))
+    assert seen.count("warming the tracker up") == 6
+
+
+# --- the refusals' wording
+
+
+def test_a_missing_extra_and_missing_weights_name_the_models_that_were_picked(monkeypatch):
+    monkeypatch.setattr(
+        body_track.pose, "pose_status", lambda: {"available": False, "missing": ["torch"]}
+    )
+    with pytest.raises(pose.PoseUnavailable) as err:
+        body_track.track_body(source="item", model="vitpose-plus-small", detector="rfdetr-nano")
+    fix = err.value.remediation
+    assert "pip install 'cutmaster-ai[body]'" in fix
+    assert "models fetch vitpose-plus-small rfdetr-nano yunet" in fix and "vitpose-base" not in fix
+    monkeypatch.setattr(body_track.pose, "pose_status", lambda: {"available": True, "missing": []})
+    monkeypatch.setattr(body_track, "_pose_cached", lambda m: False)
+    monkeypatch.setattr(body_track.reframe, "models_ready", lambda d: [])
+    monkeypatch.setattr(body_track.reframe, "pick_device", lambda d="auto": "cpu")
+    with pytest.raises(pose.PoseUnavailable) as err:
+        body_track.track_body(source="item", model="vitpose-plus-base")
+    fix = err.value.remediation
+    assert fix.startswith("Run once: cutmaster-ai models fetch vitpose-plus-base")
+    assert "pip install" not in fix  # the package is there; only the weights are missing
+
+
 # ---------------------------------------------------------------------------
 # cutmaster_attach_joint with a fake comp
 # ---------------------------------------------------------------------------
@@ -967,13 +1173,30 @@ class FakeSpline:
 
     reg_id = "BezierSpline"
 
-    def __init__(self, comp, stray=True):
+    def __init__(self, comp, stray=True, name="EllCenterXYPath1X"):
         self.keys: dict[float, float] = {0.0: 0.0} if stray else {}
-        self.deleted, self.set_calls = False, []
+        self.deleted, self.set_calls, self.name, self.comp = False, [], name, comp
         comp.made.append(self)
 
     def GetAttrs(self):
-        return {"TOOLS_RegID": self.reg_id}
+        return {"TOOLS_RegID": self.reg_id, "TOOLS_Name": self.name}
+
+    def GetOutputList(self):
+        """One output; what it feeds is the XYPaths in the comp that still use this spline."""
+        spline = self
+
+        class Out:
+            def GetConnectedInputs(self):
+                users = [
+                    t
+                    for t in spline.comp.made
+                    if isinstance(t, FakeXYPath)
+                    and not t.deleted
+                    and spline in (t["X"].owner, t["Y"].owner)
+                ]
+                return {i: u for i, u in enumerate(users, 1)}
+
+        return {1: Out()}
 
     def SetKeyFrames(self, keys, replace=False):
         self.set_calls.append(replace)
@@ -1102,6 +1325,7 @@ class FakeComp:
         self.undo = []
         self.made: list = []  # every spline and modifier the code made, deleted or not
         self.splines_fail = False
+        self.item = None
 
     def BezierSpline(self):
         return None if self.splines_fail else FakeSpline(self)
@@ -1113,7 +1337,19 @@ class FakeComp:
         self.undo.append(("end", keep))
 
     def GetToolList(self):
-        return {} if self.media_in is None else {1: self.media_in}
+        tools = [] if self.media_in is None else [self.media_in]
+        tools += [t for t in self.made if not t.deleted]
+        return {i: t for i, t in enumerate(tools, 1)}
+
+    def GetAttrs(self):
+        """Comp time is the file frame plus GlobalStart, which reads minus the in-point the comp was
+        made at; RenderStart is the comp time of the item's first frame (both measured)."""
+        if self.item is None:
+            return {}
+        return {
+            "COMPN_GlobalStart": -float(self.item.origin),
+            "COMPN_RenderStart": float(self.item.left - self.item.origin),
+        }
 
     def live(self):
         """The splines and modifiers still in the comp."""
@@ -1143,6 +1379,7 @@ class FakeItem:
         props=None,
     ):
         self.uid, self.left, self.duration = uid, left, duration
+        self.origin = left  # the in-point the comp's time is anchored to (when it was made)
         self.pool = FakePool(pool_id, path)
         self.props = props or {}
 
@@ -1181,6 +1418,7 @@ def fake_fusion(monkeypatch):
     item = FakeItem()
     state = {"xypath_refused": False}
     monkeypatch.setattr(body_track, "_boilerplate", lambda: (None, object(), None))
+    comp.item = item
     monkeypatch.setattr(body_track.fu, "comp_target", lambda *a, **k: (item, comp))
     monkeypatch.setattr(body_track.fu, "find_tool", lambda c, name: tool)
     monkeypatch.setattr(body_track.fa, "_input_obj", lambda t, n: t.inp)
@@ -1383,7 +1621,7 @@ def test_a_pose_from_another_pool_clip_or_file_is_refused(fake_fusion, tmp_path,
 
 
 def test_a_pose_from_a_pool_clip_is_keyed_by_the_items_left_offset(fake_fusion, tmp_path, out_root):
-    fake_fusion.item.left = 10  # the item starts 10 frames into the clip
+    fake_fusion.item.left = fake_fusion.item.origin = 10  # the item starts 10 frames into the clip
     path, _ = write_pose_file(tmp_path, kind="clip", source_id="clip-1", range_first=20, first=3)
     res = attach(pose_file=path)
     # clip frame 23 is item frame 13; a pose made from the clip is not keyed at 23
@@ -1603,7 +1841,10 @@ def test_the_comp_and_the_item_are_checked_and_warned_about(fake_fusion, tmp_pat
 # --- the frame check
 
 
-def _install_capture(monkeypatch, scale=1, shift=0.0):
+def _install_capture(monkeypatch, scale=1, shift=0.0, follow=None):
+    """Export fake frames with a red dot where the effect is. By default it sits where the pose says
+    (``shift`` moves it); with ``follow=fake_fusion`` it sits where Fusion would draw it: at the keyed
+    value of the comp time item frame ``f`` shows, which is ``f + left offset - origin``."""
     import contextlib
 
     from PIL import Image, ImageDraw
@@ -1621,6 +1862,12 @@ def _install_capture(monkeypatch, scale=1, shift=0.0):
         for fr in frames:
             f = fr - 86400
             x, y = (10.0 + (f - 5) + 10 + shift) * scale, (20.0 + 2 * (f - 5)) * scale
+            if follow is not None:
+                keys = follow.tool.keys
+                t = f + follow.item.left - follow.item.origin
+                nearest = min(keys, key=lambda k: abs(k - t))  # a spline holds its end values
+                kx, ky = keys[nearest]
+                x, y = kx * 128 * scale, (1 - ky) * 96 * scale
             im = Image.new("RGB", (128 * scale, 96 * scale), (30, 30, 30))
             ImageDraw.Draw(im).ellipse(
                 [x - 4 * scale, y - 4 * scale, x + 4 * scale, y + 4 * scale], fill=(255, 0, 0)
@@ -1701,6 +1948,148 @@ def test_a_joint_at_the_frame_edge_is_not_judged(fake_fusion, tmp_path, out_root
     checks = res["frame_check"]["checks"]
     assert all("edge" in c and "found_px" not in c for c in checks)
     assert res["frame_check"]["within_12px"] is None and res["verified"] is True
+
+
+# --- a head-trimmed item: the comp's time is anchored to the in-point it was made at
+
+
+def _trimmed(fake_fusion, *, origin=30, left=36):
+    """An item first placed at file frame ``origin`` and since trimmed to start at ``left``."""
+    fake_fusion.item.origin, fake_fusion.item.left = origin, left
+
+
+def test_keys_go_at_the_comp_time_the_frame_shows_not_at_the_item_frame(
+    fake_fusion, tmp_path, out_root
+):
+    _trimmed(fake_fusion)  # item frame f shows comp time f + 6 (measured: 6, -5 and 0 live)
+    path, _ = write_pose_file(tmp_path, file_first=36, range_first=0, first=0)
+    res = attach(pose_file=path)
+    assert res["source"]["shift_frames"] == 0 and res["frames"]["first"] == 0
+    assert res["frames"]["comp_time_shift"] == 6 and res["verified"] is True
+    assert sorted(fake_fusion.tool.keys) == [float(t) for t in range(6, 16)]
+    # the key at comp time 6 is the pose of item frame 0, the picture Fusion shows at item frame 0
+    x, y = fake_fusion.tool.keys[6.0]
+    assert x == pytest.approx((10.0 + 10) / 128) and y == pytest.approx(1 - 20.0 / 96)
+    assert [s["frame"] for s in res["readback"]["sampled"]][0] == 0  # reported as item frames
+
+
+def test_a_trim_before_the_origin_and_a_comp_made_after_the_trim(fake_fusion, tmp_path, out_root):
+    path, _ = write_pose_file(tmp_path, file_first=25, range_first=0, first=0)
+    _trimmed(fake_fusion, origin=30, left=25)  # trimmed earlier than it was placed: shift -5
+    assert attach(pose_file=path)["frames"]["comp_time_shift"] == -5
+    assert min(fake_fusion.tool.keys) == -5.0
+    fake_fusion.reset()
+    _trimmed(fake_fusion, origin=25, left=25)  # a comp made after the trim has its origin there
+    assert attach(pose_file=path)["frames"]["comp_time_shift"] == 0
+
+
+def test_a_retrim_after_tracking_still_lands_on_the_same_picture(fake_fusion, tmp_path, out_root):
+    # tracked when the item started at file frame 36 (pose frame 0 = file frame 36), trimmed since to
+    # 40: the picture of file frame 40 is item frame 0 now and comp time 40 - 30 = 10
+    _trimmed(fake_fusion, origin=30, left=40)
+    path, _ = write_pose_file(tmp_path, file_first=36, range_first=0, first=0)
+    res = attach(pose_file=path)
+    assert res["source"]["shift_frames"] == -4 and res["frames"]["first"] == 0
+    assert res["frames"]["comp_time_shift"] == 10
+    # file frame 36 + 4 = 40 is the pose's 5th sample; the first key (comp time 10) is that sample
+    x, _y = fake_fusion.tool.keys[10.0]
+    assert x == pytest.approx((10.0 + 4 + 10) / 128)
+
+
+def test_the_frame_check_passes_on_a_trimmed_item_and_fails_the_old_placement(
+    fake_fusion, tmp_path, out_root, monkeypatch
+):
+    _trimmed(fake_fusion, origin=30, left=40)
+    path, _ = write_pose_file(tmp_path, file_first=40, range_first=2, first=3)
+    call = dict(
+        pose_file=path,
+        joint="right_wrist",
+        probe_colour=[255, 0, 0],
+        output_dir=str(out_root),
+        check_frames=True,
+    )
+    _install_capture(monkeypatch, follow=fake_fusion)
+    res = attach(**call)
+    assert res["frame_check"]["within_12px"] is True and res["verified"] is True
+    # keys at the item's frame numbers (what the tool used to do) put the effect on the wrong picture
+    fake_fusion.reset()
+    monkeypatch.setattr(body_track, "_comp_time_shift", lambda comp, item: (0, []))
+    bad = attach(**call)
+    assert bad["frame_check"]["within_12px"] is False
+    assert bad["verified"] is False  # the keys read back as written, but the picture disagrees
+    assert any("not where the joint is" in w for w in bad["warnings"])
+
+
+def test_verified_is_never_true_while_the_frame_check_says_the_effect_is_elsewhere(
+    fake_fusion, tmp_path, out_root, monkeypatch
+):
+    _install_capture(monkeypatch, shift=40)  # the effect is 40 px from the joint
+    path, _ = write_pose_file(tmp_path)
+    res = attach(
+        pose_file=path,
+        joint="right_wrist",
+        probe_colour=[255, 0, 0],
+        output_dir=str(out_root),
+        check_frames=True,
+    )
+    assert res["frame_check"]["within_12px"] is False and res["verified"] is False
+    assert res["readback"]["max_error"] < 1e-6  # the keys themselves are as written
+
+
+def test_a_comp_time_that_cannot_be_read_or_that_disagrees_is_not_verified(
+    fake_fusion, tmp_path, out_root
+):
+    path, _ = write_pose_file(tmp_path)
+    fake_fusion.comp.item = None  # no COMPN_ attributes at all
+    res = attach(pose_file=path)
+    assert res["verified"] is False and res["frames"]["comp_time_shift"] == 0
+    assert any("COMPN_GlobalStart) could not be read" in w for w in res["warnings"])
+    fake_fusion.reset()
+    _trimmed(fake_fusion)
+    path, _ = write_pose_file(tmp_path, file_first=36)
+    fake_fusion.comp.item = fake_fusion.item
+    fake_fusion.comp.GetAttrs = lambda: {"COMPN_GlobalStart": -30.0, "COMPN_RenderStart": 0.0}
+    res = attach(pose_file=path)  # left 36 + GlobalStart -30 = 6, but RenderStart says 0
+    assert res["verified"] is False and any("anchors disagree" in w for w in res["warnings"])
+
+
+# --- S5: orphan splines an Undo left behind
+
+
+def test_replace_sweeps_xypath_splines_that_connect_to_nothing(fake_fusion, tmp_path, out_root):
+    path, _ = write_pose_file(tmp_path)
+    comp = fake_fusion.comp
+    fake_fusion.give("xypath", (0, 5))
+    left_over = [
+        FakeSpline(comp, stray=False, name="EllCenterXYPath1X"),  # what Undo leaves
+        FakeSpline(comp, stray=False, name="XYPath1Y1"),
+    ]
+    mine = FakeSpline(comp, stray=False, name="MySmoothing")  # not an XYPath spline
+    res = attach(pose_file=path, replace=True)
+    assert sorted(res["orphan_splines_removed"]) == ["EllCenterXYPath1X", "XYPath1Y1"]
+    assert all(t.deleted for t in left_over) and not mine.deleted
+    # the splines of the path just written have the same kind of name and are connected: kept
+    live = [t.name for t in comp.live() if isinstance(t, FakeSpline)]
+    assert sorted(live) == ["EllCenterXYPath1X", "EllCenterXYPath1X", "MySmoothing"]
+    assert res["verified"] is True
+
+
+def test_a_first_attach_does_not_sweep(fake_fusion, tmp_path, out_root):
+    path, _ = write_pose_file(tmp_path)
+    stray = FakeSpline(fake_fusion.comp, stray=False, name="XYPath3X")
+    res = attach(pose_file=path)
+    assert res["orphan_splines_removed"] == [] and not stray.deleted
+
+
+# --- the argument messages
+
+
+def test_a_reversed_range_has_its_own_message(fake_fusion, tmp_path, out_root, monkeypatch):
+    path, _ = write_pose_file(tmp_path)
+    with pytest.raises(InvalidAddress, match="last_frame 10 is before first_frame 30"):
+        attach(pose_file=path, first_frame=30, last_frame=10)
+    with pytest.raises(InvalidAddress, match="last_frame 5 is before first_frame 9"):
+        body_track.track_body(source="item", first_frame=9, last_frame=5)
 
 
 # ---------------------------------------------------------------------------

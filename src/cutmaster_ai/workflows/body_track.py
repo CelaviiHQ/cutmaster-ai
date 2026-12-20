@@ -62,6 +62,13 @@ DEFAULT_POSE_DIR = os.path.join(os.path.expanduser("~"), "Documents", "resolve-e
 
 #: Tracks seen on fewer analysed frames than this are dropped: a one-frame detection is not a person.
 MIN_TRACK_FRAMES = 3
+#: Analysis frames decoded and tracked before ``first_frame`` (never posed, never written) so the
+#: tracker has confirmed the people by the first frame asked for. ByteTrack needs about three frames to
+#: confirm a person; a short range (3 frames) used to come back with no track at all. Only as many as
+#: the file has before the range and its shot allows (none at the file's first frame or just after a cut).
+PREROLL_FRAMES = 6
+#: Under this many frames a range may still come back empty (the pre-roll cannot always be had).
+MIN_RANGE_FRAMES = 10
 #: Seconds a frame costs, from the measured numbers on an M4 Pro (detector, tracker and decode; ViTPose
 #: per person on a 1280x720 decode; the overlay writer per pixel of a skeleton clip: 0.0265 s a 720p frame).
 _BASE_S, _PER_PERSON_S, _OVERLAY_S_PER_PIXEL = 0.06, 0.06, 2.9e-8
@@ -107,6 +114,26 @@ _TRANSFORM_DEFAULTS = {
     "CropTop": 0.0,
     "CropBottom": 0.0,
 }
+
+
+# ---------------------------------------------------------------------------
+# Progress
+# ---------------------------------------------------------------------------
+
+#: Progress is reported out of this many units, split by the measured share of the time each stage
+#: takes (on a 1280x720 shot with an overlay: finding people and joints about 63 %, the overlay about
+#: 30 %, the rest 7 %), so the bar does not reach 100 % while the job still has a third of its work.
+_PROGRESS_UNITS = 1000
+_OVERLAY_SHARE = 0.30
+
+
+def _analysis_end(with_overlay: bool) -> float:
+    return 0.63 if with_overlay else 0.88
+
+
+def _stage(share: float, stage: str) -> None:
+    """Report ``share`` (0..1) of the whole job done and what it is doing now."""
+    jobs.report_progress(int(max(0.0, min(share, 0.999)) * _PROGRESS_UNITS), _PROGRESS_UNITS, stage)
 
 
 # ---------------------------------------------------------------------------
@@ -182,10 +209,19 @@ def _choose_detector(detector: str) -> str:
 
 
 def _preflight(model_id: str, detector_id: str) -> None:
-    """Refuse a run that cannot start: the extra, then the weights (never downloaded here)."""
+    """Refuse a run that cannot start: the extra, then the weights (never downloaded here). The
+    remediation names the weights this run needs: the pose model and detector that were picked."""
     status = pose.pose_status()
     if not status["available"]:
-        raise pose.PoseUnavailable(f"missing: {', '.join(status['missing'])}")
+        wanted = " ".join([model_id, detector_id, reframe.FACE_MODEL])
+        raise pose.PoseUnavailable(
+            f"missing: {', '.join(status['missing'])}",
+            remediation=(
+                "Install the optional extra: pip install 'cutmaster-ai[body]' (torch, transformers, "
+                "the reframe detector), then download the weights once: "
+                f"cutmaster-ai models fetch {wanted}. Nothing downloads inside a tool call."
+            ),
+        )
     need = list(reframe.models_ready(detector_id))
     if not _pose_cached(model_id):
         need.insert(0, model_fetch.fetch_command(model_id))
@@ -193,7 +229,8 @@ def _preflight(model_id: str, detector_id: str) -> None:
         raise pose.PoseUnavailable(
             "the model weights are not downloaded yet; run once: "
             + "; ".join(need)
-            + ". A tool call never downloads."
+            + ". A tool call never downloads.",
+            remediation="Run once: " + "; ".join(need) + ". Nothing downloads inside a tool call.",
         )
 
 
@@ -291,7 +328,10 @@ def _load_models(spec: dict):
         return load_models(spec["detector"], "cpu"), make_pose(spec["model"], "cpu"), "cpu", notes
 
 
-def _find_cuts(spec: dict, warnings: list[str]) -> list[int]:
+def _find_cuts(spec: dict, warnings: list[str]) -> tuple[list[int], int]:
+    """``(cuts, pre_roll)``: the shot-cut file frames inside the range, and how many file frames before
+    the range can be tracked as warm-up (up to ``PREROLL_FRAMES`` analysis frames, none from before the
+    start of the range's shot or of the file)."""
     finder = spec.get("find_cuts")
     if finder is None:
         try:
@@ -300,18 +340,27 @@ def _find_cuts(spec: dict, warnings: list[str]) -> list[int]:
             finder = reframe_workflow.find_cuts_in_file
         except ImportError:
             warnings.append("shot cuts were not looked for (the cut finder is not available)")
-            return []
+            return [], 0
     first = spec["file_first"] + spec["first"]
     last = first + spec["count"] - 1
+    step = spec["step"]
+    want = spec.get("preroll", PREROLL_FRAMES) * step
+    start = max(0, first - want)
     try:
-        return sorted({int(c) for c in finder(spec["path"], first, last) if first < int(c) <= last})
+        found = sorted(
+            {int(c) for c in finder(spec["path"], start, last) if start < int(c) <= last}
+        )
     except ResolveError as exc:
         warnings.append(f"shot cuts were not looked for ({exc}); tracks may carry across a cut")
-        return []
+        return [], 0
+    shot_start = max([c for c in found if c <= first], default=start)
+    pre = (first - shot_start) // step * step
+    return [c for c in found if c > first], pre
 
 
-def _run_models(spec: dict, cuts: list[int], warnings: list[str]) -> dict:
-    """Detect, track and pose every frame, holding the shared model lock for the whole run."""
+def _run_models(spec: dict, cuts: list[int], pre: int, warnings: list[str]) -> dict:
+    """Detect, track and pose every frame, holding the shared model lock for the whole run. ``pre``
+    file frames before the range are tracked for warm-up only (no pose, nothing recorded)."""
     info = spec["info"]
     fps, count = spec["fps"], spec["count"]
     first_file = spec["file_first"] + spec["first"]
@@ -323,25 +372,31 @@ def _run_models(spec: dict, cuts: list[int], warnings: list[str]) -> dict:
     hi = reframe.decoded_size(info["width"], info["height"], cap)
     use_hi = hi != lo  # a second decode in step, for the pose crops
     total = max(1, -(-count // step))
+    pre_k = pre // step
     picks = _sheet_offsets(total)
+    end = _analysis_end(spec["overlay"]["style"] != "none")
 
     by_key: dict[tuple[int, int], pose.BodyTrack] = {}
     thumbs: dict[int, object] = {}
     analysed = empty = persons = 0
     t_pose = 0.0
     waiting = time.monotonic()
+    _stage(0.0, "waiting for another model to finish")
     with model_lock.RUN_LOCK:
         waited = time.monotonic() - waiting
+        _stage(0.0, "loading the models")
         models, estimator, device, notes = _load_models(spec)
         warnings += notes
         hi_frames = None
         try:
             if use_hi:
-                hi_frames = reframe.iter_frames(spec["path"], first_file, count, info, afps, hi)
+                hi_frames = reframe.iter_frames(
+                    spec["path"], first_file - pre, count + pre, info, afps, hi
+                )
             for fr in reframe.iter_person_tracks(
                 spec["path"],
-                first_file,
-                count,
+                first_file - pre,
+                count + pre,
                 info=info,
                 analysis_fps=afps,
                 models=models,
@@ -349,9 +404,11 @@ def _run_models(spec: dict, cuts: list[int], warnings: list[str]) -> dict:
                 faces=False,
                 max_dimension=reframe.DECODE_MAX,
             ):
-                analysed += 1
+                rel_k = fr.k - pre_k
                 offset = fr.src_frame - first_file
-                if fr.k in picks:
+                if rel_k >= 0:
+                    analysed += 1
+                if rel_k in picks:
                     thumbs[offset] = fr.rgb.copy()
                 pose_rgb, scale = fr.rgb, (1.0, 1.0)
                 if hi_frames is not None:
@@ -364,6 +421,9 @@ def _run_models(spec: dict, cuts: list[int], warnings: list[str]) -> dict:
                             "detector's resolution was used for pose on some frames"
                         )
                 ids = list(fr.tracks)
+                if rel_k < 0:  # warm-up: the tracker has seen this frame, nothing else needs it
+                    _stage(end * (fr.k + 1) / (total + pre_k), "warming the tracker up")
+                    continue
                 if not ids:
                     empty += 1
                 else:
@@ -391,7 +451,10 @@ def _run_models(spec: dict, cuts: list[int], warnings: list[str]) -> dict:
                                 )
                             ]
                         )
-                jobs.report_progress(min(analysed, total), total)
+                _stage(
+                    end * (pre_k + min(analysed, total)) / (total + pre_k),
+                    "finding people and joints",
+                )
         finally:
             if hi_frames is not None:
                 hi_frames.close()
@@ -412,13 +475,15 @@ def _run_models(spec: dict, cuts: list[int], warnings: list[str]) -> dict:
     }
 
 
-def _track_report(tr: pose.BodyTrack, spec: dict) -> dict:
+def _track_report(tr: pose.BodyTrack, spec: dict, shot_starts: list[int] | None = None) -> dict:
     """The per-track numbers: where it exists, what it lacks, what looks wrong."""
     a, b = tr.span
     count = spec["count"]
     gap_frames = sum(g[1] - g[0] + 1 for g in tr.gaps)
     covered = (b - a + 1) - gap_frames
     swaps = pose.suspect_id_swaps(tr)
+    starts = shot_starts or [0]
+    warm_up = max(0, a - starts[min(tr.shot, len(starts) - 1)])  # frames after its shot began
     return {
         "track": tr.number,
         "shot": tr.shot,
@@ -426,7 +491,7 @@ def _track_report(tr: pose.BodyTrack, spec: dict) -> dict:
         "last_frame": spec["first"] + b,
         "analysed_frames": len(tr.frames),
         "coverage": round(covered / count, 3),
-        "warm_up_frames": a,
+        "warm_up_frames": warm_up,
         "tail_frames": count - 1 - b,
         "gaps": [[spec["first"] + g[0], spec["first"] + g[1]] for g in tr.gaps],
         "suspected_id_swaps": [
@@ -492,8 +557,13 @@ def _track_job(spec: dict) -> dict:
     warnings: list[str] = list(spec.get("warnings", []))
     info = spec["info"]
     fps, count = spec["fps"], spec["count"]
-    cuts = _find_cuts(spec, warnings)  # its own job, outside the model lock
-    run = _run_models(spec, cuts, warnings)
+    cuts, pre = _find_cuts(spec, warnings)  # its own job, outside the model lock
+    run = _run_models(spec, cuts, pre, warnings)
+    first_file = spec["file_first"] + spec["first"]
+    shot_starts = [0, *(c - first_file for c in cuts)]
+    ov = spec["overlay"]
+    a_end = _analysis_end(ov["style"] != "none")
+    _stage(a_end, "smoothing the joints")
     kx, ky = run["scale"]
     analysed, empty, persons = run["analysed"], run["empty"], run["persons"]
 
@@ -502,8 +572,16 @@ def _track_job(spec: dict) -> dict:
     tracks = [t for t in tracks if len(t.frames) >= MIN_TRACK_FRAMES]
     if short:
         warnings.append(
-            f"dropped {len(short)} track(s) seen on fewer than {MIN_TRACK_FRAMES} analysed frames "
-            "(a flicker, not a person)"
+            f"dropped {len(short)} track(s) seen on fewer than {MIN_TRACK_FRAMES} analysed frames: "
+            "a one-frame detection is not a person, or the range is too short for the tracker to "
+            "confirm one"
+            + (
+                f". This range is {count} frame(s); use at least {MIN_RANGE_FRAMES} (a range that "
+                f"starts at the file's first frame or just after a cut has no frames before it to "
+                "warm the tracker up on)"
+                if count < MIN_RANGE_FRAMES
+                else ""
+            )
         )
     for n, tr in enumerate(tracks, 1):
         tr.number = n
@@ -525,14 +603,20 @@ def _track_job(spec: dict) -> dict:
     os.makedirs(pose_dir, exist_ok=True)
     files = []
     for tr in kept:
-        report = _track_report(tr, spec)
+        report = _track_report(tr, spec, shot_starts)
         report["pose_json"] = _write_track(tr, spec, pose_dir, report)
         files.append(report)
         label = f"track {tr.number}"
-        if tr.span[0] > 0:
+        if report["warm_up_frames"] > 0:
+            where = "the range" if tr.shot == 0 else "its shot"
             warnings.append(
-                f"{label} has no pose on its first {tr.span[0]} frame(s): the tracker needs a few "
-                "frames to confirm a person"
+                f"{label} has no pose on the first {report['warm_up_frames']} frame(s) of {where}: "
+                "the tracker needs a few frames to confirm a person"
+                + (
+                    " (there are no frames before the range to warm up on)"
+                    if tr.shot == 0 and not pre
+                    else ""
+                )
             )
         for g in report["gaps"]:
             warnings.append(f"{label} was lost on frames {g[0]} to {g[1]}: no pose there")
@@ -545,13 +629,18 @@ def _track_job(spec: dict) -> dict:
 
     overlay_out = None
     overlay_s = 0.0
-    ov = spec["overlay"]
     place_ok = spec["source_kind"] == "item"
     if ov["style"] != "none" and kept:
         t0 = time.monotonic()
         name = ov["style"] + ("-" + "-".join(ov["names"]) if ov["names"] else "")
+
+        def drawn(frames):
+            for n, frame in enumerate(frames, 1):
+                _stage(a_end + _OVERLAY_SHARE * n / count, "drawing the overlay")
+                yield frame
+
         written = matte.write_rgba(
-            pose_draw.overlay_frames(kept, info["width"], info["height"], count, ov),
+            drawn(pose_draw.overlay_frames(kept, info["width"], info["height"], count, ov)),
             os.path.join(out_dir, f"{stem}-body-{name}.mov"),
             fps=fps,
             start_timecode=spec["start_tc"],
@@ -585,6 +674,8 @@ def _track_job(spec: dict) -> dict:
                 "cutmaster_place_matte against that item, first_frame set to "
                 f"{spec['first']} plus the item's offset into the clip"
             )
+    sheet_at = a_end + (_OVERLAY_SHARE if overlay_out else 0.0)
+    _stage(sheet_at, "making the contact sheet")
     sheet = None
     if run["thumbs"] and kept:
         sheet = pose_draw.contact_sheet(
@@ -614,6 +705,7 @@ def _track_job(spec: dict) -> dict:
         "tracks": files,
     }
     index_path = os.path.join(out_dir, f"{stem}-pose.json")
+    _stage(sheet_at + 0.04, "writing the pose index")
     _write_json(index_path, index)
     total_s = time.monotonic() - started - run["waited"]
     return {
@@ -645,8 +737,16 @@ def _track_job(spec: dict) -> dict:
         },
         "place_with": overlay_out["place_with"] if overlay_out else None,
         "warnings": warnings,
-        "next": "look at contact_sheet first (each person is numbered), then place the overlay with "
-        "cutmaster_place_matte or drive a Fusion input with cutmaster_attach_joint",
+        "next": (
+            "look at contact_sheet first (each person is numbered), then place the overlay with "
+            "cutmaster_place_matte or drive a Fusion input with cutmaster_attach_joint"
+            if sheet
+            else "place the overlay with cutmaster_place_matte or drive a Fusion input with "
+            "cutmaster_attach_joint (no contact sheet was made)"
+            if kept
+            else "no person was tracked, so there is no contact sheet or pose file: see warnings "
+            "(a longer range, an earlier first_frame or a clearer shot of the person)"
+        ),
     }
 
 
@@ -692,6 +792,12 @@ def track_body(
         raise InvalidAddress(
             "analysis_fps must be 0 (every frame) or a rate in frames per second, "
             f"got {analysis_fps!r}"
+        )
+    if last_frame >= 0 and last_frame < first_frame:
+        raise InvalidAddress(
+            f"last_frame {last_frame} is before first_frame {first_frame}: the range runs from "
+            f"first_frame to last_frame, so swap them (first_frame={last_frame}, "
+            f"last_frame={first_frame}) or leave last_frame at -1 for the end"
         )
     wanted = _parse_people(people)
     ov = pose_draw.parse_overlay(overlay)
@@ -903,8 +1009,8 @@ _EDGE_SHARE = 0.03
 #: How many of the written keys are read back and compared (always includes first, middle, last).
 _SAMPLES = 7
 #: The most keys one call writes. The path is built as one BezierSpline per axis filled in a single
-#: ``SetKeyFrames`` call and joined through an XYPath: measured on 21.2.1.7, 4000 keys take 1.2 s and
-#: connect in 0.4 s, and the values read back exactly. 4000 is the most frames ``cutmaster_track_body``
+#: ``SetKeyFrames`` call and joined through an XYPath: measured on 21.2.1.7, 4000 keys take 1.6 to 2.4 s
+#: in all (write, connect and read back), and the values read back exactly. 4000 is the most frames ``cutmaster_track_body``
 #: takes in a run.
 MAX_KEYS = 4000
 #: The fallback, a PolyPath written one key at a time, costs more per key the more keys the input
@@ -1003,6 +1109,34 @@ def _remove_modifier(tool, input_name: str) -> int:
     return len(xs)
 
 
+#: The names Fusion gives an XYPath's two splines (``XYPath1X``, ``XYPath1Y1``, ``EllCenterXYPath1X``).
+_XY_SPLINE_NAME = re.compile(r"XYPath\d+[XY]\d*$")
+
+
+def _remove_orphan_splines(comp) -> list[str]:
+    """Delete the BezierSplines an XYPath left behind: named like an XYPath's X or Y spline and
+    connected to nothing. Edit > Undo of an attach removes the XYPath but not the splines that were
+    made with it (measured on 21.2.1.7: after Undo, Redo and Undo the comp held four splines on no
+    input), so a replace sweeps them. Returns the names removed; anything whose connections cannot be
+    read is left alone."""
+    doomed = []
+    for t in fu.tools_iter(comp):
+        if fu.tool_id(t) != "BezierSpline" or not _XY_SPLINE_NAME.search(fu.tool_name(t)):
+            continue
+        try:
+            outputs = t.GetOutputList() or {}
+            outputs = list(outputs.values()) if isinstance(outputs, dict) else list(outputs)
+            if outputs and all(not (o.GetConnectedInputs() or {}) for o in outputs):
+                doomed.append(t)
+        except Exception:  # noqa: BLE001 - cannot tell: leave it
+            continue
+    names = [fu.tool_name(t) for t in doomed]
+    for t in doomed:
+        with contextlib.suppress(Exception):
+            t.Delete()
+    return names
+
+
 class _RouteFailed(ResolveError):
     """The XYPath route did not take (the PolyPath fallback runs instead)."""
 
@@ -1082,6 +1216,42 @@ def _point_at(tool, input_name: str, frame: float):
     if isinstance(value, dict):
         return float(value.get(1, value.get("1"))), float(value.get(2, value.get("2")))
     return float(value[0]), float(value[1])
+
+
+def _number(value) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _comp_time_shift(comp, item) -> tuple[int | None, list[str]]:
+    """``(shift, notes)``: item frame ``f`` shows the comp at time ``f + shift``.
+
+    A Fusion comp's time is anchored to the clip's in-point *when the comp was made*, not to the item's
+    current left offset: comp time = file frame + ``COMPN_GlobalStart`` (which reads minus that
+    in-point), so after a head trim item frame ``f`` shows comp time ``f + left offset +
+    GlobalStart``. ``COMPN_RenderStart`` is the comp time of the item's first frame and must agree.
+    Measured on 21.2.1.7 with a red dot keyed to encode the comp time, on a clip placed at 30 and
+    trimmed to 36 and to 25, and on a clip trimmed to 36 before the comp was made (the shift reads 6,
+    -5 and 0). ``None`` when neither attribute can be read.
+    """
+    attrs = fu.attrs_of(comp)
+    left = item.GetLeftOffset()
+    found: dict[str, int] = {}
+    if _number(attrs.get("COMPN_GlobalStart")) and left is not None:
+        found["COMPN_GlobalStart plus the left offset"] = round(left + attrs["COMPN_GlobalStart"])
+    if _number(attrs.get("COMPN_RenderStart")):
+        found["COMPN_RenderStart"] = round(attrs["COMPN_RenderStart"])
+    if not found:
+        return None, [
+            "the comp's time anchor (COMPN_GlobalStart) could not be read, so the keys are placed at "
+            "the item's frame numbers; that is wrong on a trimmed item. The result is not verified"
+        ]
+    first = next(iter(found.values()))
+    if len(set(found.values())) > 1:
+        return first, [
+            f"the comp's time anchors disagree ({found}): the keys use the first; the result is not "
+            "verified until the exported frames confirm it"
+        ]
+    return first, []
 
 
 def _to_timeline_px(
@@ -1235,6 +1405,12 @@ def attach_joint(
             raise InvalidAddress(f"{label} must be a whole number, got {value!r}")
     if every_n_frames < 1:
         raise InvalidAddress("every_n_frames must be 1 or more")
+    if last_frame >= 0 and last_frame < first_frame:
+        raise InvalidAddress(
+            f"last_frame {last_frame} is before first_frame {first_frame}: swap them "
+            f"(first_frame={last_frame}, last_frame={first_frame}), or leave both at -1 for the "
+            "whole track"
+        )
     jx = pose.joint_index(joint)
     off = [0.0, 0.0] if offset_px is None else [float(v) for v in offset_px]
     if len(off) != 2:
@@ -1357,7 +1533,16 @@ def attach_joint(
             + ": the frame check models Pan, Tilt and Zoom only, as read now (not keyframed values)"
         )
 
-    wanted_frames = {float(f) for f in frames}
+    comp_shift, comp_notes = _comp_time_shift(comp, item)
+    warnings += comp_notes
+    comp_confirmed = comp_shift is not None and not comp_notes
+    comp_shift = comp_shift or 0
+    times = [f + comp_shift for f in frames]  # the comp times the keys go at
+    wanted_frames = {float(t) for t in times}
+
+    def point_at_time(t: float) -> tuple[float, float]:
+        return point(int(round(t)) - comp_shift)
+
     if fa._has_expression(inp):
         raise InvalidAddress(
             f"{tool_name}.{input_name} has an expression; clear it first "
@@ -1377,6 +1562,7 @@ def attach_joint(
             "its keys) and write the path, or choose another input"
         )
     replaced = 0
+    orphans: list[str] = []
     route = "xypath"
     progress = {"written": 0}
     started = time.monotonic()
@@ -1385,7 +1571,7 @@ def attach_joint(
             if owner is not None:
                 replaced = _remove_modifier(tool, input_name)
             try:
-                _write_xypath(comp, tool, input_name, frames, point)
+                _write_xypath(comp, tool, input_name, times, point_at_time)
             except Exception as exc:  # noqa: BLE001 - fall back to the slower route, and say so
                 if len(frames) > MAX_KEYS_POLYPATH:
                     raise WriteNotApplied(
@@ -1398,7 +1584,9 @@ def attach_joint(
                     f"the XYPath route failed ({type(exc).__name__}: {exc}); the path was written "
                     "as a PolyPath, one key at a time (slower)"
                 )
-                _write_polypath(comp, tool, input_name, frames, point, progress)
+                _write_polypath(comp, tool, input_name, times, point_at_time, progress)
+            if owner is not None:
+                orphans = _remove_orphan_splines(comp)
     except ResolveError:
         raise
     except Exception as exc:  # noqa: BLE001 - say how far it got and how to undo it
@@ -1423,7 +1611,7 @@ def attach_joint(
     sampled, worst = [], 0.0
     for f in picks:
         want = point(f)
-        got = _point_at(tool, input_name, f)
+        got = _point_at(tool, input_name, f + comp_shift)
         err = max(abs(want[0] - got[0]), abs(want[1] - got[1]))
         worst = max(worst, err)
         sampled.append(
@@ -1431,7 +1619,8 @@ def attach_joint(
         )
     written_back = len([k for k in keys_x if k in wanted_frames])
     same_keys = sorted(keys_x) == sorted(keys_y)
-    verified = written_back == len(frames) and worst <= _KEY_TOLERANCE and same_keys and not extra
+    keys_ok = written_back == len(frames) and worst <= _KEY_TOLERANCE and same_keys and not extra
+    verified = keys_ok and comp_confirmed
     result = {
         "tool": tool_name,
         "input": input_name,
@@ -1444,11 +1633,13 @@ def attach_joint(
             "last": frames[-1],
             "keys_written": len(frames),
             "every_n": every_n_frames,
+            "comp_time_shift": comp_shift,
         },
         "source": {"kind": data["source"]["kind"], "shift_frames": shift},
         "hidden": hidden,
         "replaced_keys": replaced,
         "replaced_modifier": old_kind if owner is not None else None,
+        "orphan_splines_removed": orphans,
         "readback": {
             "keys_on_input": len(keys_x),
             "keys_in_range": written_back,
@@ -1463,7 +1654,7 @@ def attach_joint(
         "item_transform": transform,
         "warnings": warnings,
     }
-    if not verified:
+    if not keys_ok:
         result["warnings"].append(
             "the keys did not read back as written (see readback); do not trust the effect until "
             "the exported frames confirm it"
@@ -1480,6 +1671,14 @@ def attach_joint(
             probe_colour=probe_colour,
             output_dir=output_dir,
         )
+        if result["frame_check"]["within_12px"] is False:
+            # the keys read back as written but the picture disagrees: the geometry is wrong
+            result["verified"] = False
+            result["warnings"].append(
+                "the effect is not where the joint is in the exported frames (frame_check "
+                "within_12px is False): the keys are on the wrong frames or the wrong place; undo "
+                "them (Edit > Undo on the Fusion page) and do not use this result"
+            )
     return result
 
 
@@ -1592,7 +1791,7 @@ def cutmaster_attach_joint(
     joint's position on each frame, in one undo step. Position is normalised to the comp image (the
     source frame: x from the left, y from the bottom, so ``Center`` of a Glow, Ellipse mask or Transform
     works as is). The path is an XYPath modifier whose X and Y are BezierSplines filled in one call
-    each (measured: 4000 keys in about 1.5 s; Fusion makes the tangents, so frames between keys
+    each (measured: 4000 keys in 1.6 to 2.4 s; Fusion makes the tangents, so frames between keys
     move smoothly); if that fails it falls back to a PolyPath written key by key (at most 1000 keys,
     far slower) and the result says so (``route``). Needs the item's own comp, not the Fusion page.
 
@@ -1601,11 +1800,14 @@ def cutmaster_attach_joint(
     call (use ``every_n_frames``); an input that already has a path (``replace=True`` removes the old
     XYPath or PolyPath with its splines, all its keys, and reports how many it held) or any other
     modifier or an expression (disconnect it first). A pose made before the item was re-trimmed is
-    shifted to the same picture and the result says so. A joint hidden for a while (off screen,
+    shifted to the same picture and the result says so. The keys go at the comp time each frame
+    shows, read from the comp (it is anchored to the clip's in-point when the comp was made, so a
+    head-trimmed item's comp time is not its frame number: ``frames.comp_time_shift``). A joint hidden for a while (off screen,
     behind the body, the person lost) is reported as ``hidden`` with its frame spans; those keys are
     guesses unless ``skip_hidden=True``, which keys only where the joint is seen.
 
-    Reads back the key frames of both splines and seven sampled values (``verified``), then exports
+    Reads back the key frames of both splines and seven sampled values (``verified``, which is also False when the comp time cannot be read or the frame
+    check puts the effect off the joint), then exports
     the first, middle and last keyed frames and draws a yellow ring where the joint is
     (``frame_check``). With ``probe_colour`` ``[r, g, b]`` (the effect's colour, e.g. a red dot) it
     also finds the effect in the exported frame and reports the distance in pixels (``within_12px``;
@@ -1622,11 +1824,11 @@ def cutmaster_attach_joint(
         tool_name: Name of the tool in the comp (e.g. ``Ell`` or ``Glow1``).
         input_name: A Point input of that tool (default ``Center``).
         comp_index: 1-based Fusion comp index on the item.
-        every_n_frames: Key every Nth frame (the last frame is always keyed); 1 = every frame (at most 4000 keys).
+        every_n_frames: Key every Nth frame (the last frame is always keyed); 1 = every frame (at most 4000 keys). More than 1 interpolates between keys and sat 9 to 54 px off fast motion in testing: keep 1 where the motion is fast.
         first_frame: First item frame to key (-1 = where the pose starts).
         last_frame: Last item frame to key (-1 = where the pose ends).
         offset_px: ``[dx, dy]`` in source pixels added to the joint (to sit above the wrist, e.g. ``[0, -60]``).
-        replace: Remove the input's existing XYPath or PolyPath first (all of its keys).
+        replace: Remove the input's existing XYPath or PolyPath first (all of its keys, and any unconnected XYPath splines Undo left in the comp).
         skip_hidden: Key only the frames where the joint is seen (the path interpolates across the rest).
         check_frames: Export and mark frames (set False to skip the three exports).
         probe_colour: ``[r, g, b]`` of the effect, to measure it in the exported frames.

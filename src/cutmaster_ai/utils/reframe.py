@@ -750,10 +750,15 @@ def iter_frames(
     w, h = size
     fps = info["fps"]
     start = max(0.0, (first - 0.5) / fps) if first > 0 else 0.0
+    # How many analysis frames ``count`` file frames make. The window below is a little longer than
+    # the range (the fps filter's rounding put the last frame outside a tight one), so the count is
+    # fixed here: ``-frames:v`` stops the decoder, and without it a range starting at frame 0 came out
+    # one frame long (the last frame twice).
+    n = max(1, math.ceil(count * analysis_fps / fps - 1e-6))
     cmd = proc.ffmpeg_cmd(
-        "-ss", f"{start:.6f}", "-i", path, "-t", f"{count / fps + 0.5 / fps:.6f}", "-an", "-sn",
-        "-vf", f"fps={analysis_fps:g},scale={w}:{h}:flags=bicubic",
-        "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        "-ss", f"{start:.6f}", "-i", path, "-t", f"{count / fps + 0.5 / fps + 1 / analysis_fps:.6f}",
+        "-an", "-sn", "-vf", f"fps={analysis_fps:g},scale={w}:{h}:flags=bicubic",
+        "-frames:v", str(n), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
         ffmpeg=ffmpeg,
     )  # fmt: skip
     per = w * h * 3
