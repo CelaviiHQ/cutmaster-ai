@@ -778,6 +778,28 @@ def format_machine(report: dict) -> str:
             lines += [f"      ! {w}" for w in r["warnings"]]
             if key != "comfortable" and r["remote_better"]:
                 remote.append(r["feature"])
+    choices = models.get("choices") or []
+    if choices:
+        lines.append("  choices (never picked for you):")
+    for c in choices:
+        have = {True: "weights downloaded", False: "weights not downloaded", None: ""}[
+            c["downloaded"]
+        ]
+        flags = ", ".join(
+            x
+            for x in (
+                c["licence"],
+                "gated: accept the terms and `hf auth login`" if c["gated"] else "",
+                have,
+                "" if c["installed"] else f"extra [{c['extra']}] not installed",
+            )
+            if x
+        )
+        # the unknown-tier note above already says why nothing is judged; don't repeat it per row
+        verdict = "not judged" if m["tier"] == "unknown" else f"{c['verdict']}, {c['reason']}"
+        lines.append(f"    {c['feature']} -> {c['id']} ({flags}): {verdict}")
+        if c["fetch"] and c["downloaded"] is False:
+            lines.append(f"      download: {c['fetch']} ({c['size_gb']:g} GB)")
     for key, label in (
         ("comfortable", "install"),
         ("with_warnings", "install, with the warnings above"),

@@ -84,6 +84,9 @@ class FakeSam3:
             a.see(i, logit_box(2, 10, 2, 8), 0.9, (10, 10, 40, 60))
             if i >= FakeSam3.absent_until:
                 b.see(i, logit_box(12, 20, 14, 22), 0.5, (70, 50, 100, 90))
+        guard = getattr(self, "guard", None)
+        if guard:  # the real predictor calls it after every frame with the instances seen so far
+            guard(2)
         return {7: a, 9: b}
 
     def segment_prompts(self, frames, ref, points, labels, box):
@@ -286,7 +289,12 @@ def test_the_start_response_says_what_sam3_is_and_how_long_it_takes(
     )  # it imports torch; the start must not call it
     started = run_sam3(seg_shot)
     assert started["licence_note"] and started["revision"] == sam3.REVISION
-    assert started["estimate_s"] == round(10 * (2.5 + 0.6 * 1), 1)
+    # eight instances are assumed for a phrase ("person" is not one person); one and a crowd bracket it
+    assert started["assumed_instances"] == 8
+    assert started["estimate_s"] == round(10 * (2.8 + 0.3 * 8), 1)
+    low, high = started["estimate_range_s"]
+    assert low == round(10 * (2.8 + 0.3), 1) and high == round(10 * (2.8 + 0.3 * 25), 1)
+    assert low < started["estimate_s"] < high
     assert "models fetch sam3" in started["note"] and "never touches Resolve" in started["note"]
     assert wait_for(started["job_id"])["state"] == "done"  # never leave a job to outlive its fakes
 
@@ -902,19 +910,100 @@ def test_two_matte_overlap_is_removed_in_the_result(seg_shot, fake_sam3, monkeyp
     assert not ((first > 0.5) & (second > 0.5)).any()
 
 
-def test_a_long_range_is_refused_by_tier(monkeypatch):
-    sam3.check_frame_cap(120, profile("mps", 16))  # standard: 120
-    with pytest.raises(InvalidAddress, match=r"121 frames is over the 120-frame cap.*standard"):
-        sam3.check_frame_cap(121, profile("mps", 16))
-    sam3.check_frame_cap(300, profile("mps", 48))  # heavy: 300
-    with pytest.raises(InvalidAddress, match=r"over the 300-frame cap.*heavy"):
-        sam3.check_frame_cap(301, profile("mps", 48))
+def test_the_time_estimate_follows_the_instances_found_not_the_phrases():
+    # what the tester measured on an M4 Pro: 25 people over 120 frames took 1163 s, 8 over 60 took 333 s
+    assert sam3.estimate_seconds(120, 25, "mps") == pytest.approx(1163, rel=0.12)
+    assert sam3.estimate_seconds(60, 8, "mps") == pytest.approx(333, rel=0.12)
+    one = sam3.estimate_seconds(120, 1, "mps")
+    assert one < sam3.estimate_seconds(120, 8, "mps") < sam3.estimate_seconds(120, 25, "mps")
+    assert 3 <= sam3.estimate_seconds(120, 25, "mps") / sam3.estimate_seconds(120, 1, "mps") < 5
+    assert sam3.estimate_seconds(120, 25, "cpu") is None  # only the Apple GPU was measured
+
+
+def test_the_memory_estimate_matches_every_measured_peak_and_errs_high():
+    measured = [(2, 24, 3.23), (10, 30, 5.07), (9, 60, 7.1), (8, 60, 7.66), (25, 120, 16.64)]
+    for instances, frames, peak in measured:
+        got = sam3.estimate_gpu_gb(instances, frames)
+        assert peak - 0.2 <= got <= peak + 1.6, (instances, frames, peak, got)
+    # it grows with the range as well as with the crowd
+    assert sam3.estimate_gpu_gb(8, 120) > sam3.estimate_gpu_gb(8, 60) > sam3.estimate_gpu_gb(8, 24)
+    assert sam3.estimate_gpu_gb(25, 60) > sam3.estimate_gpu_gb(8, 60)
+
+
+def test_a_16_gb_machine_plans_on_40_percent_and_a_long_crowd_is_refused():
+    small, big = profile("mps", 16), profile("mps", 48)
+    assert sam3.gpu_budget_gb(small) == 6.4 and sam3.gpu_budget_gb(big) == 19.2
+    assert sam3.estimate_gpu_gb(25, 120) > sam3.gpu_budget_gb(small)  # the 16.6 GB case: too much
+    assert (
+        sam3.max_frames(1, small) == 57 and sam3.max_frames(1, big) == 120
+    )  # 120 = longest measured
+    assert sam3.max_frames(8, small) < sam3.max_frames(1, small)
+    assert sam3.max_instances(120, big) >= 25 and sam3.max_instances(120, small) == 0
+    assert sam3.estimate_gpu_gb(8, sam3.max_frames(8, small)) <= sam3.gpu_budget_gb(small)
+    sam3.check_frame_cap(57, small)
+    with pytest.raises(InvalidAddress, match=r"58 frames is over the 57-frame limit.*16 GB"):
+        sam3.check_frame_cap(58, small)
+    sam3.check_frame_cap(120, big)
+    with pytest.raises(InvalidAddress, match="121 frames is over the 120-frame limit"):
+        sam3.check_frame_cap(121, big)
+
+
+def test_cuda_plans_on_video_memory():
+    card = profile("cuda", 64, gpu_memory_gb=24)
+    assert sam3.gpu_budget_gb(card) == 19.2
+
+
+def test_more_instances_than_the_range_can_hold_stop_the_run():
+    small = profile("mps", 16)
+    sam3.check_instances(5, 30, small)
+    with pytest.raises(InvalidAddress, match=r"tracking 40 instances over 30 frames.*stopped"):
+        sam3.check_instances(40, 30, small)
+
+
+@needs_ffmpeg
+def test_the_run_is_stopped_from_inside_when_the_crowd_is_too_big(seg_shot, fake_sam3, monkeypatch):
+    monkeypatch.setattr(sam3, "max_instances", lambda frames, profile=None: 1)
+    snap = wait_for(run_sam3(seg_shot)["job_id"])
+    assert snap["state"] == "failed"
+    assert "tracking 2 instances over 10 frames" in repr(snap)
+    assert fake_sam3.loads == [("cpu", "fp32")]  # a typed stop is not retried on another device
+
+
+@needs_ffmpeg
+def test_the_start_response_gives_memory_figures_that_follow_the_range(seg_shot, fake_sam3):
+    started = run_sam3(seg_shot)
+    wait_for(started["job_id"])
+    mem = started["memory_gb"]
+    assert mem["peak_one_instance"] < mem["peak_typical"] < mem["peak_crowd"]
+    assert mem["peak_typical"] == sam3.estimate_gpu_gb(8, 10) and mem["budget"] == 19.2
+    assert mem["most_instances_for_this_range"] == sam3.max_instances(10)
+    assert "gpu_peak" not in mem  # the old constant is gone
+    assert started["warnings"] == []  # 8 instances over 10 frames fit a 48 GB machine
+
+
+@needs_ffmpeg
+def test_a_range_that_may_not_fit_is_warned_about_at_the_start(seg_shot, fake_sam3, monkeypatch):
+    monkeypatch.setattr(sam3, "machine_profile", lambda: profile("mps", 16))
+    started = run_sam3(seg_shot)
+    wait_for(started["job_id"])
+    assert started["memory_gb"]["budget"] == 6.4
+    monkeypatch.setattr(sam3, "estimate_gpu_gb", lambda instances, frames: 9.0)
+    again = run_sam3(seg_shot)
+    wait_for(again["job_id"])
+    assert any("needs about 9 GB" in w and "plans on 6.4 GB" in w for w in again["warnings"])
+
+
+def test_the_register_row_carries_the_measured_peak():
+    row = model_register.get_model("sam3")
+    assert row.peak_ram_gb == 16.6
+    assert "25 over 120" in row.note and "0.092 GB per frame" in row.note
 
 
 def test_the_cap_is_checked_before_a_job_starts(seg_shot, fake_sam3, monkeypatch):
-    monkeypatch.setattr(sam3, "MAX_FRAMES_BY_TIER", {"standard": 5, "heavy": 5})
+    monkeypatch.setattr(sam3, "machine_profile", lambda: profile("mps", 16))
+    monkeypatch.setattr(sam3, "max_frames", lambda instances, profile=None: 5)
     before = len(jobs.list_jobs())
-    with pytest.raises(InvalidAddress, match="5-frame cap"):
+    with pytest.raises(InvalidAddress, match="5-frame limit"):
         run_sam3(seg_shot)
     assert len(jobs.list_jobs()) == before
 
@@ -983,6 +1072,145 @@ def test_expected_device_needs_no_torch_and_follows_the_machine():
     assert sam3.expected_device("auto", profile("mps", 48)) == "mps"
     assert sam3.expected_device("auto", profile("cpu", 48)) == "cpu"
     assert sam3.expected_device("cuda", profile("mps", 48)) == "cuda"
+
+
+@needs_ffmpeg
+def test_a_queued_run_reports_the_waiting_stage_while_it_waits(seg_shot, fake_sam3):
+    import threading
+
+    stages = []
+    sam3.RUN_LOCK.acquire()  # a cutout (or another SAM 3 run) holds the model
+    threading.Timer(0.3, sam3.RUN_LOCK.release).start()
+    sam3.segment_video_sam3(
+        seg_shot.video,
+        0,
+        10,
+        [("people", "person")],
+        [],
+        progress=lambda done, total, stage=None: stages.append((done, total, stage)),
+    )
+    assert stages[0] == (0, 10, "waiting for another model to finish")
+    assert stages[1] == (0, 10, "loading the model")
+    # without a wait the first thing said is that it is loading
+    stages.clear()
+    sam3.segment_video_sam3(
+        seg_shot.video,
+        0,
+        10,
+        [("people", "person")],
+        [],
+        progress=lambda done, total, stage=None: stages.append((done, total, stage)),
+    )
+    assert stages[0] == (0, 10, "loading the model")
+    assert not sam3.RUN_LOCK.locked()
+
+
+@needs_ffmpeg
+def test_a_queued_job_shows_the_stage_in_its_status_while_a_cutout_runs(seg_shot, fake_sam3):
+    import threading
+    import time
+
+    sam3.RUN_LOCK.acquire()
+    started = run_sam3(seg_shot)
+    deadline = time.time() + 5
+    stage = None
+    while time.time() < deadline and stage is None:
+        progress = jobs.job_status(started["job_id"]).get("progress") or {}
+        stage = progress.get("stage")
+        time.sleep(0.02)
+    assert stage == "waiting for another model to finish"
+    threading.Timer(0.1, sam3.RUN_LOCK.release).start()
+    snap = wait_for(started["job_id"])
+    assert snap["state"] == "done" and snap["result"]["waited_for_another_model"] >= 0.05
+
+
+@needs_ffmpeg
+def test_cutout_and_sam3_name_the_wait_the_same_way(seg_shot, monkeypatch):
+    from test_l7_birefnet import fake_cutout, run_cutout  # noqa: F401 - the cutout job's fakes
+
+    monkeypatch.setattr(sam3, "load_predictor", lambda d, t: FakeSam3(d, t))
+    res = wait_for(run_cutout(seg_shot)["job_id"])["result"]
+    assert res["waited_for_another_model"] == 0.0
+    assert res["seconds"]["waited_for_another_cutout"] == 0.0  # the old name, kept for one release
+
+
+def test_the_cutout_result_has_the_wait_under_the_shared_name(seg_shot):
+    source = (ROOT / "src/cutmaster_ai/workflows/matting.py").read_text()
+    assert source.count('"waited_for_another_model": round(run.wait_seconds, 2)') == 2
+    assert source.count("waited_for_another_cutout") == 1  # only the alias
+
+
+# ---------------------------------------------------------------------------
+# Debug-sheet tints, doctor and the models list
+# ---------------------------------------------------------------------------
+
+
+def test_twenty_five_instances_get_twenty_five_distinct_tints():
+    import itertools
+
+    tints = [sam.overlay_colour(k) for k in range(25)]
+    assert len(set(tints)) == 25 and tints[:5] == list(sam._OVERLAY_COLOURS)
+    assert all(0 <= c <= 255 for t in tints for c in t)
+    nearest = min(
+        sum((a - b) ** 2 for a, b in zip(x, y, strict=True)) ** 0.5
+        for x, y in itertools.combinations(tints, 2)
+    )
+    assert nearest >= 60  # five tints repeating made ids 6 to 25 look like ids 1 to 5
+
+
+@needs_ffmpeg
+def test_the_debug_sheet_tints_every_instance_differently(tmp_path):
+    h, w = 40, 400
+    frames = [np.full((h, w, 3), 30, np.uint8)]
+    masks = {}
+    for k in range(25):  # 25 side-by-side stripes, one per instance
+        m = np.zeros((h, w), np.float32)
+        m[:, k * 16 : k * 16 + 12] = 1.0
+        masks[f"p-{k}"] = [m]
+    seg = sam.Segmentation(masks, frames, (w, h), (w, h), "cpu", "facebook/sam3", {}, [])
+    sheet = sam.debug_sheet(seg, str(tmp_path / "s.png"), tiles=1, cols=1, tile_width=w)
+    assert len({tuple(c) for c in sheet["colours"].values()}) == 25
+
+
+def test_doctor_lists_sam3_with_its_gate_and_whether_it_is_downloaded(monkeypatch):
+    from cutmaster_ai import doctor
+
+    prof = profile("mps", 48, extras={"sam3": True})
+    monkeypatch.setattr(model_fetch, "is_downloaded", lambda spec: spec.id == "sam3")
+    report = model_advice.models_report(prof)
+    row = next(c for c in report["choices"] if c["id"] == "sam3")
+    assert row["gated"] is True and row["downloaded"] is True and row["choice_only"] is True
+    assert row["installed"] is True and row["verdict"] == "ok" and row["licence"] == "SAM License"
+    text = doctor.format_machine({"machine": prof.to_dict(), "models": report})
+    line = next(x for x in text.splitlines() if "sam3" in x and "->" in x)
+    assert "gated" in line and "hf auth login" in line and "weights downloaded" in line
+    assert "not downloaded" not in line
+    monkeypatch.setattr(model_fetch, "is_downloaded", lambda spec: False)
+    text = doctor.format_machine(
+        {"machine": prof.to_dict(), "models": model_advice.models_report(prof)}
+    )
+    assert "weights not downloaded" in text and "download: cutmaster-ai models fetch sam3" in text
+    assert "segment -> sam2.1-small" in text  # the pick is still SAM 2.1, never SAM 3
+
+
+def test_models_list_shows_gated_and_downloaded(monkeypatch):
+    import io
+
+    monkeypatch.setattr(model_fetch, "is_downloaded", lambda spec: spec.id == "sam3")
+    out = io.StringIO()
+    assert model_fetch.main(["list"], out=out, err=io.StringIO()) == 0
+    line = next(x for x in out.getvalue().splitlines() if x.strip().startswith("sam3"))
+    assert "gated" in line and "downloaded" in line and "not downloaded" not in line
+    plain = next(x for x in out.getvalue().splitlines() if x.strip().startswith("sam2.1-small"))
+    assert "gated" not in plain and "not downloaded" in plain
+
+
+def test_is_downloaded_follows_the_required_files(monkeypatch):
+    spec = model_register.get_model("sam3")
+    monkeypatch.setattr(model_fetch, "missing_files", lambda s: [])
+    assert model_fetch.is_downloaded(spec) is True
+    monkeypatch.setattr(model_fetch, "missing_files", lambda s: ["model.safetensors"])
+    assert model_fetch.is_downloaded(spec) is False
 
 
 # ---------------------------------------------------------------------------

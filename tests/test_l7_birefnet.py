@@ -97,6 +97,7 @@ def fake_cutout(monkeypatch):
     # an Apple silicon Mac with both routes installed, whatever machine the suite runs on
     monkeypatch.setattr(birefnet, "_have", lambda module: True)
     monkeypatch.setattr(birefnet, "_profile", lambda: _mac(48))
+    monkeypatch.setattr(birefnet, "weights_downloaded", lambda route: True)
     return FakeBiRefNet
 
 
@@ -166,36 +167,125 @@ def test_without_the_extra_the_error_names_it(seg_shot, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def never_download(monkeypatch, request):
-    """The suite must not be able to fetch weights, whatever HF_HUB_OFFLINE was at import time."""
+    """A tool call never touches the network: ``hf_hub_download`` may only be asked to look at the cache
+    (``local_files_only=True``); an attempt to download fails the test at its end."""
     if "real_models" in request.keywords:  # the gated tests fetch the real weights on purpose
+        yield
         return
     huggingface_hub = pytest.importorskip("huggingface_hub")
+    tried = []
 
-    def refuse(*args, **kwargs):
-        raise AssertionError("the offline suite tried to download a model")
+    def cache_only(*args, **kwargs):
+        if kwargs.get("local_files_only") is not True:
+            tried.append((args, kwargs))
+        raise FileNotFoundError("not in the cache (the offline suite has none)")
 
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", refuse)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", cache_only)
+    yield
+    assert not tried, f"the offline suite tried to download a model: {tried}"
 
 
-def test_offline_with_no_cached_weights_the_real_predictor_says_so(monkeypatch):
+def test_a_missing_model_is_refused_with_the_fetch_command_of_the_route_that_was_chosen(
+    machine_with,
+):
+    """No weights in the cache: each route names its own ``models fetch`` id; nothing is downloaded,
+    and the default route does not fall back to a twin that is not downloaded either."""
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("torch")
+    pytest.importorskip("torchvision")
+    pytest.importorskip("safetensors")
+    machine_with("mps")
+    for model, device, fetch_id, runtime in (
+        ("auto", "auto", "birefnet-lite", "torch"),
+        ("lite", "auto", "birefnet-lite", "torch"),
+        ("birefnet", "auto", "birefnet", "torch"),
+        ("lite-onnx", "auto", "birefnet-lite-onnx", "onnxruntime"),
+        ("birefnet-onnx", "auto", "birefnet-onnx", "onnxruntime"),
+        ("auto", "cpu", "birefnet-lite-onnx", "onnxruntime"),
+    ):
+        with pytest.raises(birefnet.CutoutNotDownloaded) as err:
+            birefnet.load_predictor(model, device)
+        text = str(err.value)
+        assert f"`cutmaster-ai models fetch {fetch_id}`" in text, (model, device, text)
+        assert "a run never downloads" in text and "first use downloads" not in text
+        assert fetch_id in err.value.remediation and err.value.code == "CUTOUT_UNAVAILABLE"
+        route = birefnet.pick_route(model, device)
+        assert route.runtime == runtime
+
+
+def test_a_hugging_face_id_that_is_not_cached_is_refused_without_a_register_command(machine_with):
+    pytest.importorskip("onnxruntime")
+    machine_with("mps")
+    with pytest.raises(
+        birefnet.CutoutNotDownloaded, match=r"someone/x-onnx.*hf download someone/x-onnx"
+    ):
+        birefnet.load_predictor("someone/x-onnx")
+
+
+def test_the_weights_are_looked_up_in_the_cache_only(monkeypatch):
     pytest.importorskip("onnxruntime")
     huggingface_hub = pytest.importorskip("huggingface_hub")
     asked = []
 
-    def offline(repo, filename, **kwargs):
-        asked.append((repo, filename, kwargs.get("revision")))
-        raise OSError("offline: nothing in the cache")
+    def cache_only(repo, filename, **kwargs):
+        asked.append((repo, filename, kwargs.get("revision"), kwargs.get("local_files_only")))
+        raise FileNotFoundError("not in the cache")
 
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", offline)
-    with pytest.raises(birefnet.CutoutUnavailable, match="could not load"):
-        birefnet.Predictor("birefnet")
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", cache_only)
+    with pytest.raises(birefnet.CutoutNotDownloaded):
+        birefnet.Predictor("birefnet")  # a torch name takes its ONNX twin
     assert asked == [
         (
             "onnx-community/BiRefNet-ONNX",
             "onnx/model.onnx",
             birefnet.MODELS["birefnet-onnx"]["revision"],
+            True,
         )
     ]
+
+
+def test_the_cache_check_reads_the_disk_and_follows_the_register(
+    monkeypatch, tmp_path, machine_with
+):
+    from cutmaster_ai.utils import model_fetch
+
+    machine_with("mps")
+    monkeypatch.setenv("CUTMASTER_MODEL_CACHE", str(tmp_path / "empty"))
+    assert birefnet.weights_downloaded(birefnet.pick_route("auto")) is False
+    assert birefnet.weights_downloaded(birefnet.pick_route("someone/x-onnx")) is False
+    monkeypatch.setattr(model_fetch, "is_downloaded", lambda spec: True)
+    assert birefnet.weights_downloaded(birefnet.pick_route("auto")) is True
+    birefnet.require_weights(birefnet.pick_route("auto"))  # present: no refusal
+
+
+def test_a_start_is_refused_before_a_job_when_the_weights_are_missing(
+    seg_shot, fake_cutout, monkeypatch
+):
+    monkeypatch.setattr(birefnet, "weights_downloaded", lambda route: False)
+    before = len(jobs.list_jobs())
+    with pytest.raises(birefnet.CutoutNotDownloaded, match="models fetch birefnet-lite`"):
+        run_cutout(seg_shot)
+    with pytest.raises(birefnet.CutoutNotDownloaded, match="models fetch birefnet`"):
+        run_cutout(seg_shot, model="birefnet")
+    assert len(jobs.list_jobs()) == before and fake_cutout.instances == []
+    # a machine whose cache cannot be read is not refused (None = cannot tell)
+    monkeypatch.setattr(birefnet, "weights_downloaded", lambda route: None)
+    assert wait_for(run_cutout(seg_shot)["job_id"])["state"] == "done"
+
+
+def test_the_register_rows_fetch_only_the_files_the_loader_reads():
+    from cutmaster_ai.utils import model_fetch, model_register
+
+    for model_id in ("birefnet-lite", "birefnet"):
+        row = model_register.get_model(model_id)
+        assert row.required_files == ("model.safetensors",) and "*.py" in row.ignore_patterns
+    for model_id in ("birefnet-lite-onnx", "birefnet-onnx"):
+        row = model_register.get_model(model_id)
+        assert row.required_files == ("onnx/model.onnx",)
+        assert "onnx/model_fp16.onnx" in row.ignore_patterns
+    assert model_fetch.fetch_command("birefnet-lite") == "cutmaster-ai models fetch birefnet-lite"
+    fetchable = model_fetch.fetchable()
+    assert all(model_register.get_model(m["id"]) in fetchable for m in birefnet.MODELS.values())
 
 
 def test_the_session_runs_without_the_arena_pattern_planning_or_graph_rewrites():
@@ -377,6 +467,59 @@ def test_the_torch_cpu_route_quotes_its_own_peak_and_warns_from_it(machine_with)
     assert birefnet.estimate("auto", 10, profile=box)["seconds_per_frame"] == 5.25
 
 
+@pytest.mark.parametrize(
+    "device, ram, vram",
+    [
+        ("mps", 8, None),
+        ("mps", 16, None),
+        ("cpu", 8, None),
+        ("cpu", 11, None),
+        ("cpu", 16, None),
+        ("cuda", 32, 24),
+        ("cuda", 32, 2),
+        ("cuda", 8, 1),
+    ],
+)
+def test_the_run_refuses_where_the_doctor_says_none_and_only_there(machine_with, device, ram, vram):
+    from cutmaster_ai.utils import model_advice
+
+    machine_with(device)
+    box = _mac(ram, device=device, gpu_memory_gb=vram, os="linux" if device != "mps" else "macos")
+    rec = model_advice.recommend(box, "cutout")
+    route = birefnet.pick_route("auto", profile=box)
+    if rec["use"] is None:
+        with pytest.raises(
+            birefnet.CutoutUnavailable, match=rf"{vram or ram} GB.*cutmaster_segment_object"
+        ):
+            birefnet.refuse_if_unfit(route, box)
+    else:
+        birefnet.refuse_if_unfit(route, box)  # comfortable, or allowed with a warning
+
+
+def test_a_cpu_only_8gb_machine_is_refused_with_the_reason_at_start(
+    seg_shot, fake_cutout, monkeypatch
+):
+    monkeypatch.setattr(birefnet, "_profile", lambda: _mac(8, device="cpu", os="linux"))
+    before = len(jobs.list_jobs())
+    with pytest.raises(birefnet.CutoutUnavailable) as err:
+        run_cutout(seg_shot)
+    text = str(err.value)
+    assert "BiRefNet lite (ONNX) peaks at about 10.4 GB" in text and "8 GB" in text
+    assert "cutmaster_segment_object" in text and "memory" in err.value.remediation
+    assert len(jobs.list_jobs()) == before and fake_cutout.instances == []
+    # the same machine with 16 GB runs; so does an 8 GB Mac, through the GPU, with a warning
+    monkeypatch.setattr(birefnet, "_profile", lambda: _mac(16, device="cpu", os="linux"))
+    assert wait_for(run_cutout(seg_shot)["job_id"])["state"] == "done"
+    monkeypatch.setattr(birefnet, "_profile", lambda: _mac(8))
+    started = run_cutout(seg_shot)
+    assert started["memory"]["warning"] and wait_for(started["job_id"])["state"] == "done"
+    # a machine that will not say how much memory it has is not judged; the torch CPU fallback is not either
+    monkeypatch.setattr(birefnet, "_profile", lambda: _mac(0, device="cpu", os="linux"))
+    assert wait_for(run_cutout(seg_shot)["job_id"])["state"] == "done"
+    torch_cpu = birefnet.Route("lite", "torch", "cpu", "float32")
+    birefnet.refuse_if_unfit(torch_cpu, _mac(4, device="cpu", os="linux"))
+
+
 def test_the_licence_notices_of_the_vendored_code_are_in_full():
     root = Path(birefnet.__file__).parents[3]
     for path in (
@@ -479,6 +622,7 @@ def fake_torch_model(monkeypatch, tmp_path):
         nan_off_cpu = False
         fail_after = 0
         calls = 0
+        cpu_calls = 0
         onnx_on = False
         refs: list = []
         alive_when_cpu_built: list = []
@@ -487,6 +631,8 @@ def fake_torch_model(monkeypatch, tmp_path):
 
         def forward(self, x):
             Tiny.calls += 1
+            if self.where == "cpu":
+                Tiny.cpu_calls += 1
             off = self.where != "cpu" and Tiny.calls > Tiny.fail_after
             if off and Tiny.fail_off_cpu:
                 raise RuntimeError("MPS backend out of memory")
@@ -524,6 +670,7 @@ def fake_torch_model(monkeypatch, tmp_path):
         0,
         0,
     )
+    Tiny.cpu_calls = 0
     Tiny.onnx_on = False
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_download)
     monkeypatch.setattr(birefnet, "_verify_sha256", lambda path, expected: None)
@@ -649,20 +796,6 @@ def test_a_failure_on_the_cpu_is_not_hidden(fake_torch_model):
         pred.predict([np.zeros((8, 8, 3), np.uint8)])
 
 
-def test_offline_with_no_cached_weights_the_torch_predictor_says_so(monkeypatch):
-    pytest.importorskip("torch")
-    pytest.importorskip("torchvision")
-    pytest.importorskip("safetensors")
-    huggingface_hub = pytest.importorskip("huggingface_hub")
-
-    def offline(repo, filename, **kwargs):
-        raise OSError("offline: nothing in the cache")
-
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", offline)
-    with pytest.raises(birefnet.CutoutUnavailable, match="could not load ZhengPeng7/BiRefNet_lite"):
-        birefnet.TorchPredictor("lite")
-
-
 def test_a_weights_file_that_is_not_the_pinned_one_is_refused(tmp_path):
     path = tmp_path / "model.safetensors"
     path.write_bytes(b"tampered")
@@ -742,7 +875,7 @@ def test_a_run_that_fell_back_to_the_cpu_is_refused_when_the_range_is_over_the_c
         birefnet, "load_predictor", lambda model, device="auto", profile=None: Fallen(model, device)
     )
     run = birefnet.CutoutRun(path, 0, 6, max_dimension=64)  # auto cap: a GPU route's 2400
-    with pytest.raises(InvalidAddress, match=r"fell back to the cpu.*over the 4-frame cap"):
+    with pytest.raises(InvalidAddress, match=r"fell back to the CPU.*over the 4-frame cap"):
         list(run.iter_matte_frames(128, 96))
     # a cap the caller chose is theirs: the same range runs
     run = birefnet.CutoutRun(path, 0, 6, max_dimension=64, max_frames=6)
@@ -770,9 +903,13 @@ def test_a_gpu_failure_after_the_first_chunk_is_refused_when_the_rest_is_over_th
     with pytest.raises(InvalidAddress) as err:
         list(run.iter_matte_frames(64, 48))
     text = str(err.value)
-    assert "fell back to the cpu at file frame 4" in text and "8 frames still to run" in text
-    assert "over the 4-frame cap" in text and "max_frames=0" in text
-    assert run.device == "cpu" and run.info["name"] == ("lite-onnx" if onnx_on else "lite")
+    # the failed chunk starts at frame 4: the message names that frame, and counts the frames from it
+    assert "fell back to the CPU at file frame 4" in text
+    assert "the 12 frames from there on are over the 4-frame cap" in text
+    assert "first_frame 4 on has the rest" in text and "max_frames=0" in text
+    # and it was refused BEFORE anything ran on the CPU: no CPU forward, no ONNX twin loaded
+    assert fake_torch_model.cpu_calls == 0 and fake_torch_model.onnx_built == []
+    assert run.model_seconds >= 0 and len(run.stats.area) == 4  # only the first, good chunk was cut
     assert fake_torch_model.cache_emptied  # the accelerator's memory went back
     # 8 frames: what is left (4) fits under the cap, so the same failure is only noted
     fake_torch_model.calls = 0
@@ -1187,7 +1324,11 @@ def test_an_unknown_licence_is_named_in_the_result(seg_shot, fake_cutout):
         ({"first_frame": 5, "last_frame": 3}, InvalidAddress, "outside"),
         ({"last_frame": 10}, InvalidAddress, "outside"),
         ({"first_frame": 1.5}, InvalidAddress, "whole number"),
-        ({"max_frames": 5}, InvalidAddress, r"10 frames would take about 1 minutes.*max_frames=0"),
+        (
+            {"max_frames": 5},
+            InvalidAddress,
+            r"10 frames would take about 1 minute at.*max_frames=0",
+        ),
         ({"max_frames": -2}, InvalidAddress, "max_frames"),
         ({"device": "tpu"}, InvalidAddress, "device must be one of"),
         ({"model": "lite-onnx", "device": "mps"}, InvalidAddress, "ONNX Runtime on the CPU only"),
@@ -1256,7 +1397,7 @@ def test_the_start_response_states_the_peak_memory_and_warns_from_the_register_v
     assert not hasattr(birefnet, "MIN_RAM_GB") and not hasattr(birefnet, "_machine_gb")
 
 
-def test_a_half_transparent_subject_and_a_jumping_edge_are_warned_about(seg_shot, fake_cutout):
+def test_a_half_transparent_subject_and_a_jumping_matte_are_warned_about(seg_shot, fake_cutout):
     fake_cutout.mode = "semi"
     res = wait_for(run_cutout(seg_shot)["job_id"])["result"]
     assert any("semi-transparent" in w and "lite" in w for w in res["warnings"])
@@ -1264,11 +1405,61 @@ def test_a_half_transparent_subject_and_a_jumping_edge_are_warned_about(seg_shot
     fake_cutout.mode = "jump"
     res = wait_for(run_cutout(seg_shot)["job_id"])["result"]
     assert any(
-        "from frame to frame" in w and "cutmaster_segment_object" in w for w in res["warnings"]
+        "changes almost completely between neighbouring frames" in w
+        and "cutmaster_segment_object" in w
+        for w in res["warnings"]
     )
+    assert res["matte"]["jump_frames"] == 9 and res["matte"]["min_overlap"] < 0.5
     fake_cutout.mode = "box"
     res = wait_for(run_cutout(seg_shot)["job_id"])["result"]
     assert res["warnings"] == [] and res["matte"]["soft_area"] < birefnet.SOFT_AREA_WARN
+    assert res["matte"]["jump_frames"] == 0 and res["matte"]["min_overlap"] > 0.7
+
+
+def _soft_box(left, width=40, top=20, bottom=80, size=(100, 100), soft=3):
+    """A subject: a box with a soft edge (a ramp of ``soft`` pixels), as a uint8 matte."""
+    m = np.zeros(size, np.float32)
+    m[top:bottom, left : left + width] = 1.0
+    for k in range(soft):
+        a = (k + 1) / (soft + 1)
+        m[top:bottom, max(0, left - soft + k)] = np.maximum(
+            m[top:bottom, max(0, left - soft + k)], a
+        )
+        m[top:bottom, left + width + k] = np.maximum(m[top:bottom, left + width + k], 1 - a)
+    return (m * 255).astype(np.uint8)
+
+
+def test_a_subject_that_moves_is_not_a_flicker_whatever_its_edge_change(tmp_path):
+    """The edge band changes a lot when a subject moves (that is what motion is), so the edge number
+    alone is not an alarm: real clips (fast dancer, portrait, busy hair) read 0.2 to 0.45 on it with
+    no flicker at all. What matters is how much of the subject survives from one frame to the next."""
+    walk = stats([_soft_box(10 + 3 * i) for i in range(14)])  # 3 px a frame across a 40 px subject
+    e = walk.edge_stats()
+    assert e["edge_change"] > 0.10  # the old threshold fired here
+    assert e["min_overlap"] > 0.8 and e["jump_frames"] == 0 and walk.quality_warnings() == []
+    still = stats([_soft_box(30)] * 6)
+    assert still.edge_stats()["min_overlap"] == 1.0 and still.quality_warnings() == []
+
+
+def test_a_subject_that_pops_in_and_out_is_warned_about_with_its_first_frame():
+    gone = np.zeros((100, 100), np.uint8)
+    pops = stats([_soft_box(30), _soft_box(30), gone, _soft_box(30), _soft_box(30), gone])
+    e = pops.edge_stats()
+    assert e["jump_frames"] == 3 and e["min_overlap"] == 0.0  # out at 2, back at 3, out at 5
+    (warning,) = [w for w in pops.quality_warnings() if "neighbouring frames" in w]
+    assert (
+        "on 3 frame(s), the first at range frame 2" in warning and "A cut in the range" in warning
+    )
+    # part of the subject dropped on one frame (an arm gone): half the subject, still a jump
+    half = _soft_box(30, width=40).copy()
+    half[:, 50:] = 0
+    drop = stats([_soft_box(30), half, _soft_box(30)])
+    assert drop.edge_stats()["jump_frames"] == 0  # keeping 0.5 of it is not yet a jump
+    quarter = _soft_box(30).copy()
+    quarter[:, 40:] = 0
+    assert stats([_soft_box(30), quarter, _soft_box(30)]).edge_stats()["jump_frames"] == 2
+    # nothing in either frame is a still, not a division by zero
+    assert stats([gone, gone]).edge_stats()["min_overlap"] == 1.0
 
 
 def test_a_queued_cutout_reports_its_wait_apart_from_its_own_time(seg_shot, fake_cutout):

@@ -40,6 +40,7 @@ from . import machine, model_register
 
 __all__ = [
     "ModelFetchError",
+    "is_downloaded",
     "gated_help",
     "is_gate_error",
     "scrub_secrets",
@@ -432,11 +433,45 @@ def _bar(stream) -> Progress:
     return report
 
 
+def is_downloaded(spec: model_register.ModelSpec) -> bool | None:
+    """True when the weights are on this machine, False when not, None when it cannot be told without
+    the network or the Hub library. Reads the disk only."""
+    if spec.url:
+        return is_fetched(spec)
+    if not spec.repo:
+        return None
+    if spec.required_files:
+        return not missing_files(spec)
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError:
+        return None
+    value = os.environ.get("CUTMASTER_MODEL_CACHE")
+    try:
+        snapshot_download(
+            spec.repo,
+            revision=spec.revision,
+            cache_dir=os.path.expanduser(value) if value else None,
+            ignore_patterns=list(spec.ignore_patterns) or None,
+            local_files_only=True,
+        )
+    except Exception:  # noqa: BLE001 - not in the cache
+        return False
+    return True
+
+
 def _listing() -> str:
-    rows = [
-        f"  {m.id:<28} {m.size_gb:>5.2f} GB  {'url' if m.url else 'Hugging Face'}"
-        for m in fetchable()
-    ]
+    rows = []
+    for m in fetchable():
+        have = is_downloaded(m)
+        marks = [
+            "gated (accept the terms, `hf auth login`)" if m.gated else "",
+            {True: "downloaded", False: "not downloaded", None: ""}[have],
+        ]
+        rows.append(
+            f"  {m.id:<28} {m.size_gb:>5.2f} GB  {'url' if m.url else 'Hugging Face':<13}"
+            + "  ".join(x for x in marks if x)
+        )
     return "\n".join(["Models that can be downloaded:", *rows])
 
 

@@ -261,6 +261,36 @@ def _speed_text(speed: dict | None) -> str | None:
     return f"about {speed['value']:g} {speed['unit']}, {speed['basis']} on {speed['on']}"
 
 
+def choices_report(profile: MachineProfile) -> list[dict]:
+    """The models that are only ever an explicit choice or need an account to download (``choice_only``
+    or ``gated``), with whether each runs here, is gated and has its weights on disk. Reads the disk
+    only: ``doctor`` shows these because ``recommend`` never puts them forward."""
+    rows = []
+    for feature in FEATURES:
+        for m in feature_models(feature):
+            if not (m.choice_only or m.gated):
+                continue
+            v = verdict_for(profile, m)
+            rows.append(
+                {
+                    "id": m.id,
+                    "feature": feature,
+                    "label": m.label,
+                    "licence": m.licence,
+                    "gated": m.gated,
+                    "choice_only": m.choice_only,
+                    "downloaded": model_fetch.is_downloaded(m),
+                    "fetch": model_fetch.fetch_command(m.id) if m.downloads else None,
+                    "extra": m.extra,
+                    "installed": profile.extras.get(m.extra, False) if m.extra else True,
+                    "verdict": v["verdict"],
+                    "reason": v["reason"],
+                    "size_gb": m.size_gb,
+                }
+            )
+    return rows
+
+
 def models_report(profile: MachineProfile) -> dict:
     """Every feature sorted into comfortable, with warnings and not recommended, plus the install lines.
 
@@ -304,6 +334,7 @@ def models_report(profile: MachineProfile) -> dict:
         "with_warnings": warned,
         "not_recommended": avoided,
         "unjudged": unjudged,
+        "choices": choices_report(profile),
         "install": {
             "kind": kind,
             "comfortable": install_command(missing(comfortable), kind),

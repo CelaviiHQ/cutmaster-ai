@@ -56,7 +56,7 @@ from collections.abc import Callable, Iterator
 from typing import NamedTuple
 
 from ..errors import InvalidAddress, ResolveError
-from . import jobs, model_lock, sam
+from . import jobs, model_fetch, model_lock, model_register, sam
 from .lazy_numpy import np
 
 __all__ = [
@@ -179,8 +179,12 @@ _TOO_BIG = 0.9
 #: A matte whose partial-coverage pixels are more than this share of its non-empty pixels has part
 #: of the subject semi-transparent (hair and a soft edge make 4 to 8% on real clips).
 SOFT_AREA_WARN = 0.15
-#: A mean edge change above this is an edge that jumps from frame to frame (0.02 on a steady clip).
-EDGE_CHANGE_WARN = 0.10
+#: Two consecutive mattes that overlap (soft intersection over union) by less than this are a matte that
+#: popped in or out, or dropped part of the subject: a subject does not move more than about half its
+#: own size in one frame. Measured on real clips (a fast dancer, a portrait, busy hair, 48 frames each)
+#: the lowest overlap was 0.7 or more, where ``edge_change`` read 0.2 to 0.45 on all of them because
+#: it also counts the subject's own motion. A cut in the source range does this too.
+JUMP_OVERLAP = 0.5
 #: One heavy model run at a time, shared with SAM 3 (``utils.model_lock``): two jobs would each use every core (or the whole GPU) and both run slower.
 _RUN_LOCK = model_lock.RUN_LOCK
 
@@ -201,6 +205,94 @@ class CutoutUnavailable(ResolveError):
         "The weights download once on first use. Resolve Studio's own Magic Mask and "
         "cutmaster_segment_object need no such install."
     )
+
+
+class CutoutNotDownloaded(CutoutUnavailable):
+    """The weights are not in the model cache: a run never downloads, ``models fetch`` does."""
+
+
+def _not_downloaded(info: dict) -> CutoutNotDownloaded:
+    """The refusal for weights that are missing: names the command that fetches exactly these."""
+    label = info["repo"]
+    if info["id"]:
+        spec = model_register.get_model(info["id"])
+        command = model_fetch.fetch_command(info["id"])
+        how = f"Run `{command}` (about {spec.size_gb:g} GB, once)" if spec else f"Run `{command}`"
+        remediation = f"run `{command}`, then try again"
+    else:  # a Hugging Face id of the caller's own: nothing in the register to fetch it by
+        how = (
+            f"Download it once yourself (`hf download {info['repo']} {info['file']}`, after reading "
+            "its model card: its licence is yours to check)"
+        )
+        remediation = f"download {info['repo']} once, then try again"
+    return CutoutNotDownloaded(
+        f"{label} is not downloaded, and a run never downloads. {how}, then try again.",
+        remediation=remediation,
+    )
+
+
+def _local_file(info: dict, hf_hub_download) -> str:
+    """The cached weights file of ``info`` (the pinned revision), or ``CutoutNotDownloaded``. Never the network."""
+    cache = sam._cache_dir()
+    try:
+        return hf_hub_download(
+            info["repo"],
+            info["file"],
+            revision=info["revision"],
+            local_files_only=True,
+            **({"cache_dir": cache} if cache else {}),
+        )
+    except Exception:  # noqa: BLE001 - not in the cache, in whatever words the Hub library uses
+        raise _not_downloaded(info) from None
+
+
+def weights_downloaded(route: Route) -> bool | None:
+    """True when the weights ``route`` runs are in the model cache, False when not, None when it cannot be told."""
+    info = model_info(route.key)
+    spec = model_register.get_model(info["id"]) if info["id"] else None
+    if spec is not None:
+        return model_fetch.is_downloaded(spec)
+    try:
+        from huggingface_hub import try_to_load_from_cache
+    except ImportError:
+        return None
+    cache = sam._cache_dir()
+    return isinstance(
+        try_to_load_from_cache(
+            info["repo"], info["file"], cache_dir=cache, revision=info["revision"]
+        ),
+        str,
+    )
+
+
+def require_weights(route: Route) -> None:
+    """Refuse, before a job starts, when the route's weights are not downloaded (a run never downloads)."""
+    if weights_downloaded(route) is False:
+        raise _not_downloaded(model_info(route.key))
+
+
+def refuse_if_unfit(route: Route, profile) -> None:
+    """Refuse a run the register says this machine cannot do at all (less memory than it needs).
+
+    The same verdict the doctor prints (``utils.model_advice``): where the doctor says "none", the run
+    says why instead of swapping or being killed. A machine whose memory could not be read is not
+    judged, and neither is PyTorch on the CPU (only a fallback, with its own memory warning).
+    """
+    from . import model_advice
+
+    if route.runtime == "torch" and route.device == "cpu":
+        return
+    info = model_info(route.key)
+    row = model_register.get_model(info["id"] or "birefnet-onnx")
+    if row is None:
+        return
+    verdict = model_advice.verdict_for(profile, row)
+    if verdict["verdict"] == "avoid":
+        raise CutoutUnavailable(
+            f"{verdict['reason']} Use cutmaster_segment_object, which needs far less, or run the "
+            "cutout on a machine with more memory.",
+            remediation="use cutmaster_segment_object, or a machine with more memory",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -408,7 +500,7 @@ def _onnx_fits_better(info: dict, twin: str, profile) -> bool:
     comparison ``utils.model_advice.recommend`` makes (comfortable before warned before refused, a tie
     going to the PyTorch model), so the doctor and the run name the same model. A card with less video
     memory than the model needs is the common case."""
-    from . import model_advice, model_register
+    from . import model_advice
 
     gpu_row = model_register.get_model(info["id"])
     cpu_row = model_register.get_model(MODELS[twin]["id"])
@@ -452,7 +544,7 @@ def memory(model: str, device: str = "auto", profile=None) -> dict:
     the model fits comfortably. The PyTorch route on the CPU (only when onnxruntime is missing) has no
     register row, so it is judged by its own peak plus 4 GB for Resolve and the system.
     """
-    from . import model_advice, model_register
+    from . import model_advice
 
     profile = profile or _profile()
     route = pick_route(model, device, profile)
@@ -499,6 +591,11 @@ def _cap(route: Route, max_frames: int) -> int | None:
     return MAX_FRAMES_BY_RUNTIME[route.cap_key] if max_frames == -1 else max_frames
 
 
+def _minutes(seconds: float) -> str:
+    n = max(1, round(seconds / 60))
+    return f"{n} minute" + ("" if n == 1 else "s")
+
+
 def check_frame_cap(
     model: str, count: int, max_frames: int, device: str = "auto", profile=None
 ) -> None:
@@ -513,7 +610,7 @@ def check_frame_cap(
     if cap is not None and count > cap:
         per, basis = _speed(route)
         raise InvalidAddress(
-            f"{count} frames would take about {max(1, round(per * count / 60))} minutes at about "
+            f"{count} frames would take about {_minutes(per * count)} at about "
             f"{per:g} s a frame ({basis}); the cap is {cap}. "
             "Narrow first_frame and last_frame, or pass max_frames=0 (or a larger number) to run it anyway."
         )
@@ -565,21 +662,18 @@ class Predictor:
         self.info = info
         self.notes: list[str] = []
         self.logits = self.info["logits"]
-        cache = sam._cache_dir()
+        path = _local_file(self.info, hf_hub_download)
         try:
-            path = hf_hub_download(
-                self.info["repo"],
-                self.info["file"],
-                revision=self.info["revision"],
-                **({"cache_dir": cache} if cache else {}),
-            )
             self.session = ort.InferenceSession(
                 path, _session_options(ort), providers=["CPUExecutionProvider"]
             )
-        except Exception as exc:  # noqa: BLE001 - offline, missing file, bad graph: one typed error
+        except Exception as exc:  # noqa: BLE001 - a damaged file or a bad graph: one typed error
             raise CutoutUnavailable(
-                f"could not load {self.info['repo']} (first use downloads it from huggingface.co): "
-                f"{type(exc).__name__}: {exc}"
+                f"could not load {self.info['repo']} ({self.info['file']} in the model cache; "
+                f"delete it and run `{model_fetch.fetch_command(self.info['id'])}` again if it is "
+                f"damaged): {type(exc).__name__}: {exc}"
+                if self.info["id"]
+                else f"could not load {self.info['repo']}: {type(exc).__name__}: {exc}"
             ) from exc
         spec = self.session.get_inputs()[0]
         self.input_name = spec.name
@@ -664,26 +758,15 @@ class TorchPredictor:
         self.info = info
         self.notes: list[str] = []
         self.model = None
+        #: Called, with the accelerator already freed, before any work moves to the CPU: the caller
+        #: raises to refuse a CPU run it cannot afford (``CutoutRun`` checks the CPU frame cap here).
+        self.before_cpu: Callable[[], None] | None = None
         self._fallback = None  # the ONNX twin, once the accelerator is given up
         self._gpu: str | None = None  # the accelerator the model was on, to empty after a fallback
         self._torch, self._model_module = torch, birefnet_model
-        cache = sam._cache_dir()
-        try:
-            self._path = hf_hub_download(
-                info["repo"],
-                info["file"],
-                revision=info["revision"],
-                **({"cache_dir": cache} if cache else {}),
-            )
-            _verify_sha256(self._path, info["sha256"])
-            self._load_file = load_file
-        except CutoutUnavailable:
-            raise
-        except Exception as exc:  # noqa: BLE001 - offline, missing file: one typed error
-            raise CutoutUnavailable(
-                f"could not load {info['repo']} (first use downloads it from huggingface.co): "
-                f"{type(exc).__name__}: {exc}"
-            ) from exc
+        self._path = _local_file(info, hf_hub_download)
+        _verify_sha256(self._path, info["sha256"])
+        self._load_file = load_file
         self.device, self.dtype_obj = self._choose_device(device, wanted)
         if self.device == "cpu" and device != "cpu" and _onnx_available():
             self._use_onnx()
@@ -759,9 +842,11 @@ class TorchPredictor:
         else:
             how = "PyTorch"
         self.notes.append(
-            f"the {gpu} failed on a frame ({why}), so the rest of the range ran on the CPU through "
+            f"the {gpu} failed on a frame ({why}), so the rest of the range moves to the CPU through "
             f"{how}, much slower"
         )
+        if self.before_cpu is not None:
+            self.before_cpu()  # may refuse: nothing has run, and nothing has loaded, on the CPU yet
         if how == "ONNX Runtime":
             self._use_onnx()
         else:
@@ -830,6 +915,8 @@ def load_predictor(model: str, device: str = "auto", profile=None):
         return predictor
     try:
         predictor = TorchPredictor(route.key, device, wanted=route.device)
+    except CutoutNotDownloaded:
+        raise  # the ONNX twin is a different download: the refusal names the model that was chosen
     except CutoutUnavailable as exc:
         named = (model or "auto").strip() not in ("", "auto")
         if named or device != "auto" or not _onnx_available():
@@ -880,8 +967,11 @@ class Stats:
     matte crosses 0.5); ``soft_share`` is the share of that band that is partial coverage (between
     0.02 and 0.98), near zero for a hard cut-out and a third or more for a soft edge, and
     ``edge_change`` is the mean absolute change between consecutive mattes on the band of either
-    frame, the flicker of the edge itself, which ``frame_change`` dilutes with the still areas.
-    ``preview`` draws the sheet from the ``tiles`` evenly spaced frames kept.
+    frame (the edge's own change, which ``frame_change`` dilutes with the still areas; it includes
+    the subject's motion, so it is reported but not a flicker alarm). ``min_overlap`` is the lowest
+    soft intersection over union between two consecutive mattes (1.0 = identical) and ``jump_frames``
+    counts the frames where it fell under ``JUMP_OVERLAP``: that is the alarm for a matte that pops in
+    or out or drops part of the subject. ``preview`` draws the sheet from the ``tiles`` evenly spaced frames kept.
     """
 
     def __init__(self, count: int, *, tiles: int = 8, tile_width: int = 320):
@@ -893,6 +983,8 @@ class Stats:
         self._soft: list[float] = []
         self._soft_area: list[float] = []
         self._edge: list[float] = []
+        self._overlap: list[float] = []
+        self._jumps: list[int] = []
         self._prev = None
         self._prev_band = None
         self._tiles: dict = {}
@@ -907,6 +999,11 @@ class Stats:
             self._soft.append(float(((cur > _SOFT_LOW) & (cur < _SOFT_HIGH))[band].mean()))
         if self._prev is not None:
             self._change += float(np.abs(cur - self._prev).mean())
+            union = float(np.maximum(cur, self._prev).sum())
+            overlap = float(np.minimum(cur, self._prev).sum()) / union if union > 0 else 1.0
+            self._overlap.append(overlap)
+            if overlap < JUMP_OVERLAP:
+                self._jumps.append(index)
             edge = band | self._prev_band
             if edge.any():
                 self._edge.append(float(np.abs(cur - self._prev)[edge].mean()))
@@ -938,10 +1035,12 @@ class Stats:
             "soft_share": round(sum(self._soft) / len(self._soft), 4) if self._soft else 0.0,
             "edge_change": round(sum(self._edge) / len(self._edge), 4) if self._edge else 0.0,
             "soft_area": round(sum(self._soft_area) / len(self._soft_area), 4),
+            "min_overlap": round(min(self._overlap), 4) if self._overlap else 1.0,
+            "jump_frames": len(self._jumps),
         }
 
     def quality_warnings(self) -> list[str]:
-        """Warnings for a matte whose numbers say it is not clean: see ``SOFT_AREA_WARN`` and ``EDGE_CHANGE_WARN``."""
+        """Warnings for a matte whose numbers say it is not clean: see ``SOFT_AREA_WARN`` and ``JUMP_OVERLAP``."""
         out, e = [], self.edge_stats()
         if e["soft_area"] > SOFT_AREA_WARN:
             out.append(
@@ -950,11 +1049,14 @@ class Stats:
                 "which the full model can do with two people in shot. Look at the preview, then "
                 "try model='lite' or cutmaster_segment_object"
             )
-        if e["edge_change"] > EDGE_CHANGE_WARN:
+        if e["jump_frames"]:
+            first = self._jumps[0]
             out.append(
-                f"the edge changes by {e['edge_change']:.2f} from frame to frame on average (a "
-                f"steady clip is about 0.02): the matte jumps, or drops part of the subject on "
-                "some frames. Look at the preview, then try model='lite' or cutmaster_segment_object"
+                f"the matte changes almost completely between neighbouring frames on "
+                f"{e['jump_frames']} frame(s), the first at range frame {first} (the least overlap "
+                f"is {e['min_overlap']:.2f}; a steady subject keeps 0.7 or more): it pops in or out, "
+                "or drops part of the subject. A cut in the range does this too. Look at the "
+                "preview, then try model='birefnet' or cutmaster_segment_object"
             )
         return out
 
@@ -1056,32 +1158,30 @@ class CutoutRun:
         )
         self.notes: list[str] = list(self.route.notes)
 
+    def _refuse_over_cpu_cap(self, notes, remaining: int, at: int) -> None:
+        """Refuse a CPU run of ``remaining`` frames from range frame ``at`` when the route was a GPU's, the
+        cap is the default (``max_frames=-1``: a number the caller chose is theirs) and the CPU cap is
+        exceeded. ``remaining`` counts from ``at``: both name the first frame still to be cut out."""
+        cap = MAX_FRAMES_BY_RUNTIME["cpu"]
+        if self.route.gpu and self.max_frames == -1 and remaining > cap:
+            raise InvalidAddress(
+                f"the cutout fell back to the CPU at file frame {self.first + at} "
+                f"({'; '.join(notes)}), and the {remaining} frames from there on are over the "
+                f"{cap}-frame cap for the CPU. Narrow the range (first_frame {self.first + at} on "
+                "has the rest), or pass max_frames=0 to run it anyway on the CPU. What was cut out "
+                "so far was not kept."
+            )
+
     def _sync(self, predictor, remaining: int, at: int) -> None:
         """Take what the predictor really is now (it may have fallen back), and refuse to go on when it
-        left the GPU with more frames left than the CPU cap allows.
-
-        ``remaining`` frames are still to run and ``at`` is the range frame the check is made at; the
-        refusal applies only to the default cap (``max_frames=-1``): a number the caller chose is theirs.
-        """
+        is on the CPU with more frames left (from range frame ``at``) than the CPU cap allows."""
         self.device = getattr(predictor, "device", self.device)
         self.dtype = getattr(predictor, "dtype", self.dtype)
         self.runtime = getattr(predictor, "runtime", self.runtime)
         self.info = getattr(predictor, "info", self.info)
         self.notes = list(getattr(predictor, "notes", self.notes))
-        cap = MAX_FRAMES_BY_RUNTIME["cpu"]
-        if (
-            self.route.gpu
-            and self.device != self.route.device
-            and self.max_frames == -1
-            and remaining > cap
-        ):
-            raise InvalidAddress(
-                f"the cutout fell back to the {self.device} at file frame {self.first + at} "
-                f"({'; '.join(self.notes)}), and the {remaining} frames still to run are over the "
-                f"{cap}-frame cap for the CPU. Narrow the range (first_frame {self.first + at} on "
-                "has the rest), or pass max_frames=0 to run it anyway on the CPU. What was cut out "
-                "so far was not kept."
-            )
+        if self.device != self.route.device:
+            self._refuse_over_cpu_cap(self.notes, remaining, at)
 
     def iter_matte_frames(self, width: int, height: int) -> Iterator:
         """The mattes, upscaled one at a time to ``width`` x ``height`` (float 0..1), in order."""
@@ -1099,10 +1199,14 @@ class CutoutRun:
                     frames = sam.decode_range(
                         self.path, self.first + done, n, self.video, self.max_dimension
                     )
+                    # a GPU that fails on this chunk is checked against the CPU cap before the CPU runs it
+                    predictor.before_cpu = lambda d=done: self._refuse_over_cpu_cap(
+                        getattr(predictor, "notes", []), self.count - d, d
+                    )
                     t0 = time.monotonic()
                     masks = predictor.predict(frames)
                     self.model_seconds += time.monotonic() - t0
-                    self._sync(predictor, self.count - done - n, done)  # a mid-run fallback
+                    self._sync(predictor, self.count - done, done)  # a predictor with no such hook
                     if len(masks) != n:
                         raise ResolveError(
                             f"the cutout model returned {len(masks)} matte(s) for {n} frame(s)"

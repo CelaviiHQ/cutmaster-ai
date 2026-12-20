@@ -52,9 +52,14 @@ __all__ = [
     "Sam3Unavailable",
     "Track",
     "check_frame_cap",
+    "check_instances",
+    "estimate_gpu_gb",
     "estimate_seconds",
     "expected_device",
+    "gpu_budget_gb",
     "install_cv_utils_stand_in",
+    "max_frames",
+    "max_instances",
     "preflight",
     "sam3_status",
     "segment_video_sam3",
@@ -74,13 +79,25 @@ LICENCE_NOTE = (
 MAX_OBJECTS = 16
 #: SAM 3's native size; frames decoded larger cost decode time and memory, not detail.
 NATIVE_SIZE = 1008
-#: Seconds a frame on Apple mps at 1008 px, bf16: a base plus a share per tracked object (measured
-#: 2.5 s for one person in fp32 and 6.6 s for nine in bf16 on an M4 Pro; see the register row).
-_BASE_S, _PER_OBJECT_S = 2.5, 0.6
-#: The longest range a run accepts, by machine tier. The session holds every frame as float32 at
-#: 1008 x 1008 (12 MB a frame, 3.7 GB for 300) beside the model and Resolve, and a crowd costs
-#: seconds a frame, so a range past this is refused with the way round it.
-MAX_FRAMES_BY_TIER = {"standard": 120, "heavy": 300}
+#: Seconds a frame on Apple mps at 1008 px, bf16: a base plus a share per tracked INSTANCE (not per
+#: phrase: "person" can be one person or twenty-five). Fitted to what was measured on an M4 Pro
+#: (2 instances 2.0 s, 4 instances 4.9 s, 8 instances 5.5 s, 25 instances 9.7 s a frame): the
+#: line is 2.7 + 0.28 an instance, rounded up so an estimate errs long.
+_BASE_S, _PER_INSTANCE_S = 2.8, 0.3
+#: How many instances a phrase is assumed to find when the count is not known yet (it is known only
+#: once SAM 3 has looked), for the estimate in the start response. The result's ``estimate_range_s``
+#: gives one instance and a crowd (``CROWD_INSTANCES``) either side.
+TYPICAL_INSTANCES, CROWD_INSTANCES = 8, 25
+#: Peak GPU memory in GB, fitted to what was measured on an M4 Pro in bf16 (2 instances over 24
+#: frames 3.2 GB, 10 over 30 5.1, 9 over 60 7.1, 8 over 60 7.7, 25 over 120 16.6; every point within
+#: 0.6 GB), plus 0.6 GB on the constant so it errs high: base + per instance + per frame. The frame
+#: term is real: memory grows with the range, not only with the crowd.
+_MEM_BASE_GB, _MEM_PER_INSTANCE_GB, _MEM_PER_FRAME_GB = 0.9, 0.21, 0.092
+#: The share of a machine's memory a SAM 3 run may plan to use (Resolve and the system need the rest):
+#: unified memory or RAM on Apple silicon and the CPU, video memory on CUDA.
+_MEMORY_SHARE, _VRAM_SHARE = 0.4, 0.8
+#: The longest range ever accepted: the longest one measured (120 frames, 25 people, 19 minutes).
+MAX_FRAMES = 120
 RUN_LOCK = (
     model_lock.RUN_LOCK
 )  # one heavy local model at a time (shared with any job that adopts it)
@@ -209,24 +226,67 @@ def expected_device(request: str = "auto", profile=None) -> str | None:
     )["device"]
 
 
-def estimate_seconds(frames: int, text_objects: int, device: str | None) -> float | None:
-    """About how long a run takes: only Apple ``mps`` was measured, so other devices give None."""
+def estimate_seconds(frames: int, instances: int, device: str | None) -> float | None:
+    """About how long a run takes for ``instances`` tracked instances: only Apple ``mps`` was
+    measured, so other devices give None."""
     if device != "mps":
         return None
-    return round(frames * (_BASE_S + _PER_OBJECT_S * max(1, text_objects)), 1)
+    return round(frames * (_BASE_S + _PER_INSTANCE_S * max(1, instances)), 1)
+
+
+def estimate_gpu_gb(instances: int, frames: int) -> float:
+    """Peak GPU memory in GB for ``instances`` tracked over ``frames`` (bf16, 1008 px): see the fit above."""
+    return round(
+        _MEM_BASE_GB + _MEM_PER_INSTANCE_GB * max(1, instances) + _MEM_PER_FRAME_GB * frames, 1
+    )
+
+
+def gpu_budget_gb(profile=None) -> float:
+    """The memory a run may plan to use here: 40% of unified memory or RAM, 80% of CUDA video memory.
+    A machine whose memory could not be read is treated as the smallest standard one (16 GB)."""
+    profile = profile or machine_profile()
+    if profile.device == "cuda" and (profile.gpu_memory_gb or 0) > 0:
+        return round(profile.gpu_memory_gb * _VRAM_SHARE, 1)
+    return round((profile.ram_total_gb or 16.0) * _MEMORY_SHARE, 1)
+
+
+def max_frames(instances: int, profile=None) -> int:
+    """The longest range whose estimated peak for ``instances`` fits the budget (0 when none does)."""
+    room = gpu_budget_gb(profile) - _MEM_BASE_GB - _MEM_PER_INSTANCE_GB * max(1, instances)
+    return max(0, min(MAX_FRAMES, int(room / _MEM_PER_FRAME_GB)))
+
+
+def max_instances(frames: int, profile=None) -> int:
+    """The most instances a ``frames``-frame range can track within the budget (0 when none)."""
+    room = gpu_budget_gb(profile) - _MEM_BASE_GB - _MEM_PER_FRAME_GB * frames
+    return max(0, int(room / _MEM_PER_INSTANCE_GB))
 
 
 def check_frame_cap(count: int, profile=None) -> None:
-    """Refuse a range over this machine's cap, with the time it would take and the way round it."""
+    """Refuse a range that would not fit this machine even for one instance, with the way round it."""
     profile = profile or machine_profile()
-    cap = MAX_FRAMES_BY_TIER.get(profile.tier, MAX_FRAMES_BY_TIER["standard"])
+    cap = max_frames(1, profile)
     if count > cap:
-        minutes = max(1, round(count * (_BASE_S + _PER_OBJECT_S * 4) / 60))
         raise InvalidAddress(
-            f"{count} frames is over the {cap}-frame cap for SAM 3 on a {profile.tier} machine (it "
-            "holds every frame in memory beside the model, and takes several seconds a frame: "
-            f"about {minutes} minutes for four people). Narrow first_frame and last_frame, or use "
-            "model='small' with the same text."
+            f"{count} frames is over the {cap}-frame limit for SAM 3 on this machine "
+            f"({profile.ram_total_gb:g} GB: a run may plan on about {gpu_budget_gb(profile):g} GB, "
+            f"and it needs about {estimate_gpu_gb(1, count):g} GB for one instance over {count} "
+            "frames, more for a crowd). Narrow first_frame and last_frame, or use model='small' "
+            "with the same text."
+        )
+
+
+def check_instances(instances: int, frames: int, profile=None) -> None:
+    """Stop a run that found more instances than its range can hold: raised from inside the run as soon
+    as the count is known, so the machine is not pushed into swap."""
+    limit = max_instances(frames, profile)
+    if instances > limit:
+        raise InvalidAddress(
+            f"SAM 3 is tracking {instances} instances over {frames} frames, which needs about "
+            f"{estimate_gpu_gb(instances, frames):g} GB; a run here may plan on "
+            f"{gpu_budget_gb(profile):g} GB (room for {limit} instances at this length, or "
+            f"{max_frames(instances, profile)} frames at this many). The run was stopped. Narrow "
+            "first_frame and last_frame."
         )
 
 
@@ -420,6 +480,9 @@ class Sam3Predictor:
         self.processor = self.model = None
         self._tracker = None
         self._session = self._session_key = None
+        #: Called with the number of instances seen so far after each frame; raises to stop a run
+        #: that found more than its range can hold (set by ``_run_once``).
+        self.guard = None
 
     def _ensure_text(self) -> None:
         if self.model is not None:
@@ -478,6 +541,8 @@ class Sam3Predictor:
                     track = tracks.setdefault(oid, Track(oid, owner[oid]))
                     logit = out.obj_id_to_mask[oid][0].float().cpu().numpy().astype(np.float16)
                     track.see(out.frame_idx, logit, float(score), box)
+                if self.guard:
+                    self.guard(len(tracks))
                 if progress:
                     progress(out.frame_idx + 1, len(frames))
         return tracks
@@ -681,6 +746,7 @@ def _run_once(device, dtype, frames, texts, prompts, progress):
             predictor = load_predictor(device, dtype)
         except Exception as exc:  # noqa: BLE001
             raise _map_load_error(exc) from None
+        predictor.guard = lambda instances: check_instances(instances, len(frames))
         phrases = [phrase for _name, phrase in texts]
         seconds: dict[str, float] = {}
         tracks: dict[int, Track] = {}
@@ -769,8 +835,14 @@ def segment_video_sam3(
     last_message = ""
     skip_devices: set[str] = set()
     waiting = time.monotonic()
-    with RUN_LOCK:
+    if not RUN_LOCK.acquire(blocking=False):  # another heavy model is running: say so while we wait
+        if progress:
+            progress(0, count, "waiting for another model to finish")
+        RUN_LOCK.acquire()
+    try:
         wait_seconds = time.monotonic() - waiting
+        if progress:
+            progress(0, count, "loading the model")
         for try_device, dtype in _attempts(chosen):
             if try_device in skip_devices:
                 continue
@@ -793,6 +865,8 @@ def segment_video_sam3(
             last_message = failed
             notes.append(f"{failed}; repeated more safely")
             _release(try_device)
+    finally:
+        RUN_LOCK.release()
     if result is None:
         raise ResolveError(
             "SAM 3 failed on every device and precision tried: " + last_message

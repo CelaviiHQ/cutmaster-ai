@@ -25,6 +25,7 @@ torch until a predictor is built, so the rest of the package and the offline tes
 
 from __future__ import annotations
 
+import colorsys
 import json
 import os
 import shutil
@@ -46,6 +47,7 @@ __all__ = [
     "Segmentation",
     "debug_sheet",
     "model_id",
+    "overlay_colour",
     "pick_device",
     "probe_video",
     "sam_status",
@@ -83,6 +85,19 @@ SAM3_ID = "sam3"
 SAM3_REPO = "facebook/sam3"
 
 _OVERLAY_COLOURS = ((0, 200, 90), (230, 40, 40), (60, 120, 255), (255, 190, 0), (200, 60, 220))
+
+
+def overlay_colour(k: int) -> tuple[int, int, int]:
+    """The debug-sheet tint of the k-th object: the five fixed ones, then golden-ratio hues in three
+    saturation and brightness steps, so the first 25 are at least 70 apart in RGB (SAM 3 can track
+    that many instances; five repeating tints made them impossible to tell apart)."""
+    if k < len(_OVERLAY_COLOURS):
+        return _OVERLAY_COLOURS[k]
+    j = k - len(_OVERLAY_COLOURS)
+    hue = (0.07 + j * 0.61803398875) % 1.0
+    sat, val = ((1.0, 1.0), (0.55, 1.0), (1.0, 0.62))[j % 3]
+    r, g, b = colorsys.hsv_to_rgb(hue, sat, val)
+    return (round(r * 255), round(g * 255), round(b * 255))
 
 
 class SamUnavailable(ResolveError):
@@ -619,7 +634,7 @@ def debug_sheet(
     cells = []
     colours = {}
     for k, name in enumerate(seg.masks):
-        colours[name] = _OVERLAY_COLOURS[k % len(_OVERLAY_COLOURS)]
+        colours[name] = overlay_colour(k)
     for i in picks:
         img = seg.frames[i].astype(np.float32)
         for name, colour in colours.items():

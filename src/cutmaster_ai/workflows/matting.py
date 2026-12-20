@@ -722,27 +722,52 @@ def segment_object(
         ),
     }
     if use_sam3:
-        text_count = sum(isinstance(o, TextObject) for o in prompts)
-        estimate = sam3.estimate_seconds(count, text_count, sam3.expected_device(device))
-        spec_row = sam3.model_register.get_model(sam3.REGISTER_ID)
+        text_count = max(1, sum(isinstance(o, TextObject) for o in prompts))
+        typical = (
+            text_count * sam3.TYPICAL_INSTANCES
+        )  # the real count is known only once SAM 3 looks
+        crowd = text_count * sam3.CROWD_INSTANCES
+        device_used = sam3.expected_device(device)
+        estimate = sam3.estimate_seconds(count, typical, device_used)
+        peak = sam3.estimate_gpu_gb(typical, count)
+        budget = sam3.gpu_budget_gb()
         started.update(
             revision=sam3.REVISION,
             licence=sam3.LICENCE,
             licence_note=sam3.LICENCE_NOTE,
             warnings=sam3_warnings,
             estimate_s=estimate,
+            estimate_range_s=[
+                sam3.estimate_seconds(count, text_count, device_used),
+                sam3.estimate_seconds(count, crowd, device_used),
+            ],
+            assumed_instances=typical,
             memory_gb={
-                "gpu_peak": spec_row.peak_ram_gb,
-                "note": "bf16 on Apple mps at about nine objects; fp32 and crowds need more",
+                "peak_one_instance": sam3.estimate_gpu_gb(text_count, count),
+                "peak_typical": peak,
+                "peak_crowd": sam3.estimate_gpu_gb(crowd, count),
+                "budget": budget,
+                "most_instances_for_this_range": sam3.max_instances(count),
+                "note": "bf16 at 1008 px; grows with the instances SAM 3 finds and with the frames",
             },
         )
+        if peak > budget:
+            started["warnings"] = [
+                *sam3_warnings,
+                f"if the range holds {typical} instances it needs about {peak:g} GB and this machine "
+                f"plans on {budget:g} GB: the run stops with an error if more than "
+                f"{sam3.max_instances(count)} appear. Narrow the range to be safe.",
+            ]
         started["note"] = (
             "SAM 3 runs in the background and never touches Resolve. It finds every instance of "
             "each phrase itself (the detector is not used), tracks each with a stable id, and runs "
             "on the Apple GPU in bfloat16. The weights must already be downloaded "
             "(`cutmaster-ai models fetch sam3`): nothing is downloaded inside this call. "
             + (
-                f"Estimated {estimate / 60:.1f} minutes on this machine"
+                f"Estimated {estimate / 60:.1f} minutes on this machine for {typical} instances "
+                f"(each tracked instance adds about 0.3 s a frame; "
+                f"{started['estimate_range_s'][0] / 60:.1f} to {started['estimate_range_s'][1] / 60:.1f} "
+                "minutes for one to a crowd)"
                 + (
                     "; a long range of a crowd takes many minutes, shorten the range. "
                     if estimate > 600
@@ -958,10 +983,11 @@ def _cutout_job(spec: dict) -> dict:
         "decoded_size": list(run.size),
         "model_size": list(run.mask_size),
         "matte_size": [width, height],
+        "waited_for_another_model": round(run.wait_seconds, 2),  # not in ``total``
         "seconds": {
             "model": round(run.model_seconds, 2),
-            "total": round(total, 2),  # without the wait below
-            "waited_for_another_cutout": round(run.wait_seconds, 2),
+            "total": round(total, 2),  # without the wait
+            "waited_for_another_cutout": round(run.wait_seconds, 2),  # the old name, one release
             "model_per_frame": round(run.model_seconds / spec["count"], 3),
         },
         "place_with": {
@@ -1005,6 +1031,8 @@ def cutout_subject(
     route = birefnet.pick_route(
         model, device, profile
     )  # refuse an unknown device, or one this machine lacks
+    birefnet.refuse_if_unfit(route, profile)  # where the doctor says "none", say why
+    birefnet.require_weights(route)  # a run never downloads: `cutmaster-ai models fetch <id>`
     info = birefnet.model_info(route.key)
 
     src, first, last, count, start_tc = _source_range(source, timeline, first_frame, last_frame)
@@ -1087,7 +1115,8 @@ def cutmaster_cutout_subject(
     ``cutmaster_job_status`` for the clip path, a preview sheet (each cutout over flat magenta,
     its matte beneath; look at it first, hair and fingers show there) and the arguments for
     ``cutmaster_place_matte``. The result reports the matte's coverage, ``mean_frame_change`` (the
-    flicker figure, whole frame), ``edge_change`` (flicker on the edge pixels only) and
+    flicker figure, whole frame), ``edge_change`` (the change on the edge pixels, motion included), ``min_overlap`` (how little two
+    neighbouring mattes overlap at worst: under 0.5 is a pop) and
     ``soft_share`` (how much of the edge is partial coverage: near zero is a hard cut-out), and
     the model, licence, ``runtime``, ``device`` and ``dtype`` that ran. It runs about 0.2 s a frame
     on Apple silicon GPUs (a 10-second shot in under a minute), a few seconds a frame on a machine
@@ -1096,9 +1125,10 @@ def cutmaster_cutout_subject(
     machines). BiRefNet's own code is vendored and its safetensors weights are loaded at a pinned
     revision, so no code is fetched or run from the Hugging Face repository (no ``trust_remote_code``).
     Needs ``pip install 'cutmaster-ai[cutout]'`` (torch, torchvision, safetensors, onnxruntime,
-    huggingface-hub, pillow) and ffmpeg. The first run downloads the weights from huggingface.co once
-    (about 0.2 GB for ``lite``, 0.45 GB for ``birefnet``; the Hugging Face cache, or
-    ``CUTMASTER_MODEL_CACHE``). A range over the cap (``max_frames=-1``: 2400 frames on a GPU route,
+    huggingface-hub, pillow) and ffmpeg. A run never downloads: fetch the weights once with
+    ``cutmaster-ai models fetch birefnet-lite`` (about 0.2 GB; ``birefnet`` is 0.45 GB, the ONNX ids
+    ``birefnet-lite-onnx`` and ``birefnet-onnx`` are for the CPU route), into the Hugging Face cache or
+    ``CUTMASTER_MODEL_CACHE``; a missing model is refused with that command. A range over the cap (``max_frames=-1``: 2400 frames on a GPU route,
     240 on the CPU) is refused with an estimate of its time (the model's time plus decoding and
     encoding). Frames stream through in chunks and into the encoder as they are cut out, so a long
     range costs time, not memory or disk; the model itself peaks at about 4.2 GB (``lite``) or 6.5 GB
