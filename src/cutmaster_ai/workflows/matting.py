@@ -10,8 +10,9 @@ An object can be given in words instead of a box or points (L7-O-014): ``{"name"
 prompt frame, the box prompts SAM, and the result reports every detection and saves the prompt-frame
 overlay. A low score, no match, or several matches is reported, not guessed.
 
-``cutmaster_cutout_subject`` (L7-O-015) takes no prompt at all: BiRefNet (ONNX, no remote code) cuts
-the foreground subject out of every frame and the soft mattes go through the same writer.
+``cutmaster_cutout_subject`` (L7-O-015) takes no prompt at all: BiRefNet cuts the foreground subject
+out of every frame (PyTorch on the Apple or NVIDIA GPU, ONNX Runtime on the CPU; no remote code) and
+the soft mattes go through the same writer.
 
 ``cutmaster_estimate_depth`` does the same for a depth clip: Depth Anything V2 Small over a frame
 range in a background job, one range for the whole clip, written through the same writer.
@@ -51,7 +52,7 @@ from ..errors import (
 from ..resolve import _boilerplate, _ser
 from ..tools.media_pool import checked_import
 from ..tools.timeline_mgmt import _append_and_verify, _build_of
-from ..utils import birefnet, depth, detect, jobs, matte, paths, sam
+from ..utils import birefnet, depth, detect, jobs, matte, model_backend, paths, sam, sam3
 from .titles import MEDIA_VIDEO, _check_target, _video_snapshot
 
 DEFAULT_MATTE_DIR = os.path.join(os.path.expanduser("~"), "Documents", "resolve-exports", "mattes")
@@ -241,7 +242,8 @@ def _parse_object(raw, default_frame: int, index: int) -> sam.ObjectPrompt | Tex
 
 def _coverage(masks: list) -> dict:
     """How much of the frame an object's mask covers: the check against 'returned nothing'."""
-    area = [float((m > _IN).mean()) for m in masks]
+    areas = getattr(masks, "areas", None)  # SAM 3's lazy masks read it from the low-res logits
+    area = areas() if areas else [float((m > _IN).mean()) for m in masks]
     return {
         "min": round(min(area), 4),
         "max": round(max(area), 4),
@@ -351,8 +353,150 @@ def _resolve_text(spec: dict) -> tuple[list, list, list, dict | None]:
     return prompts, detections, warnings, detector
 
 
+def _segment_job_sam3(spec: dict) -> dict:
+    """Runs on the job thread (``model="sam3"``): SAM 3 finds, segments and tracks every text object
+    in one pass; box and point objects go to its tracker; then the debug sheet and one matte each."""
+    started = time.monotonic()
+    out_dir, stem = spec["out_dir"], spec["stem"]
+    warnings = list(spec["warnings"])
+    texts = [(o.name, o.text) for o in spec["objects"] if isinstance(o, TextObject)]
+    boxes = [o for o in spec["objects"] if isinstance(o, sam.ObjectPrompt)]
+    for o in spec["objects"]:
+        if isinstance(o, TextObject) and o.frame != 0:
+            warnings.append(
+                f"{o.name}: the prompt frame is not used with sam3; SAM 3 looks for "
+                f"{o.text!r} on every frame of the range"
+            )
+    place_with = {
+        "tool": "cutmaster_place_matte",
+        "source": spec["source_id"],
+        "first_frame": spec["first"],
+    }
+    sam_started = time.monotonic()
+    run = sam3.segment_video_sam3(
+        spec["path"],
+        spec["file_first"] + spec["first"],
+        spec["count"],
+        texts,
+        boxes,
+        matches=spec["matches"],
+        device=spec["device"],
+        max_dimension=spec["max_dimension"],
+        frame_offset=spec["first"],
+    )
+    sam_seconds = time.monotonic() - sam_started - run.wait_seconds
+    seg = run.segmentation
+    warnings += run.warnings + seg.notes
+    detections = []
+    for name, text in texts:
+        rows = run.found[name]
+        used = [r for r in rows if r["used"]]
+        detections.append(
+            {
+                "object": name,
+                "text": text,
+                "status": "found" if rows else "no_match",
+                "ids": [r["object_id"] for r in rows],
+                "used": used,
+                "also_found": [r for r in rows if not r["used"]],
+            }
+        )
+        if spec["matches"] == "best" and len(rows) > 1:
+            warnings.append(
+                f"{name}: SAM 3 tracked {len(rows)} instances of {text!r}; the most visible one "
+                "was used and the others are listed in also_found (matches='all' makes a matte "
+                "for each)"
+            )
+    if not seg.masks:
+        warnings.append("nothing was segmented: SAM 3 found none of the text objects")
+        return {
+            "mattes": [],
+            "debug_sheet": None,
+            "model": sam3.MODEL_ID,
+            "revision": sam3.REVISION,
+            "licence": sam3.LICENCE,
+            "licence_note": sam3.LICENCE_NOTE,
+            "detections": detections,
+            "frames": spec["count"],
+            "seconds": {"total": round(time.monotonic() - started, 2)},
+            "place_with": place_with,
+            "warnings": warnings,
+        }
+    width, height = seg.source_size
+    sheet = sam.debug_sheet(seg, os.path.join(out_dir, f"{stem}-debug.png"), labels=run.labels)
+    mattes = []
+    for name in seg.masks:
+        cover = _coverage(seg.masks[name])
+        track = run.tracks.get(name)
+        if cover["empty_frames"] and track is not None:
+            warnings.append(
+                f"{name}: absent on {cover['empty_frames']} frame(s) (left or hidden), which SAM 3 reports"
+            )
+        elif cover["empty_frames"]:
+            warnings.append(
+                f"{name}: no mask on {cover['empty_frames']} frame(s); move the point onto "
+                "the object and look at the debug sheet"
+            )
+        if cover["max"] > _TOO_BIG:
+            warnings.append(
+                f"{name}: the mask covers over {int(_TOO_BIG * 100)}% of the frame on some "
+                "frame; the prompt probably took more than the object"
+            )
+        written = matte.write_matte(
+            sam.iter_matte_frames(seg, name, width, height),
+            os.path.join(out_dir, f"{stem}-{name}.mov"),
+            fps=spec["fps"],
+            fmt=spec["fmt"],
+            start_timecode=spec["start_tc"],
+            expected_frames=spec["count"],
+        )
+        row = {
+            "object": name,
+            "path": written["path"],
+            "format": written["format"],
+            "frames": written["frames"],
+            "start_timecode": written["start_timecode"],
+            "coverage": cover,
+        }
+        if track is not None:
+            row.update(
+                object_id=track.obj_id,
+                first_frame=track.first + spec["first"],
+                last_frame=track.last + spec["first"],
+                mean_score=round(track.mean_score, 3),
+            )
+        mattes.append(row)
+    total = time.monotonic() - started
+    return {
+        "mattes": mattes,
+        "debug_sheet": sheet,
+        "model": sam3.MODEL_ID,
+        "revision": sam3.REVISION,
+        "licence": sam3.LICENCE,
+        "licence_note": sam3.LICENCE_NOTE,
+        "postprocess": run.postprocess,
+        "device": seg.device,
+        "dtype": run.dtype,
+        "objects_found": {name: len(rows) for name, rows in run.found.items()},
+        "detections": detections,
+        "frames": spec["count"],
+        "decoded_size": list(seg.size),
+        "matte_size": [width, height],
+        "waited_for_another_model": round(run.wait_seconds, 2),
+        "seconds": {
+            "sam": round(sam_seconds, 2),
+            "total": round(total - run.wait_seconds, 2),
+            "sam_per_frame": round(sam_seconds / spec["count"], 3),
+        },
+        "place_with": place_with,
+        "warnings": warnings,
+    }
+
+
 def _segment_job(spec: dict) -> dict:
     """Runs on the job thread: detection of text objects, SAM, the debug sheet, one matte each."""
+    if sam.is_sam3(spec["model"]):
+        return _segment_job_sam3(spec)
     started = time.monotonic()
     prompts, detections, warnings, detector = _resolve_text(spec)
     out_dir = spec["out_dir"]
@@ -465,22 +609,38 @@ def segment_object(
     detector: str = detect.DEFAULT_DETECTOR,
     min_score: float = 0.0,
     matches: str = "best",
+    backend: str = "local",
 ) -> dict:
     """The plain function behind ``cutmaster_segment_object``; starts the job, returns its id."""
+    model_backend.require_backend(backend)  # only local runs; refuses before Resolve is read
     if output not in matte.FORMATS:
         raise InvalidAddress(f"output must be one of {matte.FORMATS}, got {output!r}")
     if not isinstance(objects, list) or not objects:
         raise InvalidAddress(
             "objects must be a non-empty list of {name, text | box, points, frame}"
         )
-    detector_info = detect.check_options(detector, min_score, matches)
+    use_sam3 = sam.is_sam3(model)
+    sam3_warnings: list[str] = []
+    if use_sam3:  # SAM 3 finds the objects itself: the detector and its score are not used
+        if matches not in detect.MATCH_MODES:
+            raise InvalidAddress(f"matches must be one of {detect.MATCH_MODES}, got {matches!r}")
+        detector_info = None
+        if detector != detect.DEFAULT_DETECTOR or min_score:
+            sam3_warnings.append(
+                "detector and min_score are not used with sam3: SAM 3 finds the objects itself"
+            )
+    else:
+        detector_info = detect.check_options(detector, min_score, matches)
     for label, value in (("first_frame", first_frame), ("last_frame", last_frame)):
         if isinstance(value, bool) or not isinstance(value, int):
             raise InvalidAddress(f"{label} must be a whole number, got {value!r}")
-    model_name = sam.model_id(model)  # refuse an unknown size before Resolve is read
-    status = sam.sam_status()
-    if not status["available"]:
-        raise sam.SamUnavailable(f"missing: {', '.join(status['missing'])}")
+    model_name = sam.model_id(model)  # refuse an unknown size (and sam3.1) before Resolve is read
+    if use_sam3:
+        sam3_warnings += sam3.preflight()  # extra installed, machine tier, weights downloaded
+    else:
+        status = sam.sam_status()
+        if not status["available"]:
+            raise sam.SamUnavailable(f"missing: {', '.join(status['missing'])}")
 
     src, first, last, count, start_tc = _source_range(source, timeline, first_frame, last_frame)
     default_prompt = first if prompt_frame < 0 else prompt_frame
@@ -505,6 +665,20 @@ def segment_object(
                     f"clashes with {clash}; rename one"
                 )
     has_text = any(isinstance(o, TextObject) for o in prompts)
+    if use_sam3:
+        phrases = [o.text.lower() for o in prompts if isinstance(o, TextObject)]
+        if len(set(phrases)) != len(phrases):
+            raise InvalidAddress(
+                "two objects use the same text; SAM 3 would give both the same instances. Use one "
+                "object, with matches='all' for a matte per instance"
+            )
+        sam3.check_frame_cap(count)  # the whole range is held in memory: refuse a long one up front
+        for o in prompts:
+            if isinstance(o, TextObject) and o.points:
+                sam3_warnings.append(
+                    f"{o.name}: the points on a text object are not used with sam3 (SAM 3 finds "
+                    "the object from the words alone); give a box or points without text to refine"
+                )
 
     stem_src = Path(src["path"]).stem
     stem = f"{stem_src}_{first}-{last}"
@@ -528,6 +702,7 @@ def segment_object(
         "detector": detector,
         "min_score": float(min_score),
         "matches": matches,
+        "warnings": sam3_warnings,
     }
     job_id = jobs.start_job("segment_object", _segment_job, spec)
     started = {
@@ -546,7 +721,40 @@ def segment_object(
             "matte per object, a debug sheet (look at it first) and the place_with arguments."
         ),
     }
-    if has_text:
+    if use_sam3:
+        text_count = sum(isinstance(o, TextObject) for o in prompts)
+        estimate = sam3.estimate_seconds(count, text_count, sam3.expected_device(device))
+        spec_row = sam3.model_register.get_model(sam3.REGISTER_ID)
+        started.update(
+            revision=sam3.REVISION,
+            licence=sam3.LICENCE,
+            licence_note=sam3.LICENCE_NOTE,
+            warnings=sam3_warnings,
+            estimate_s=estimate,
+            memory_gb={
+                "gpu_peak": spec_row.peak_ram_gb,
+                "note": "bf16 on Apple mps at about nine objects; fp32 and crowds need more",
+            },
+        )
+        started["note"] = (
+            "SAM 3 runs in the background and never touches Resolve. It finds every instance of "
+            "each phrase itself (the detector is not used), tracks each with a stable id, and runs "
+            "on the Apple GPU in bfloat16. The weights must already be downloaded "
+            "(`cutmaster-ai models fetch sam3`): nothing is downloaded inside this call. "
+            + (
+                f"Estimated {estimate / 60:.1f} minutes on this machine"
+                + (
+                    "; a long range of a crowd takes many minutes, shorten the range. "
+                    if estimate > 600
+                    else ". "
+                )
+                if estimate is not None
+                else "Speed on this device was not measured. "
+            )
+            + "The job result lists one matte per tracked instance, a debug sheet with each id "
+            "labelled (look at it first) and the place_with arguments."
+        )
+    if has_text and not use_sam3:
         started["detector"] = {
             "name": detector_info["name"],
             "model": detector_info["model"],
@@ -580,6 +788,7 @@ def cutmaster_segment_object(
     detector: str = "owlv2",
     min_score: float = 0.0,
     matches: str = "best",
+    backend: str = "local",
 ) -> str:
     """Cut an object out of a clip with SAM 2.1 and write a matte clip per object (background job).
 
@@ -612,6 +821,19 @@ def cutmaster_segment_object(
     frame per object on Apple ``mps`` (measured 0.45 to 0.65; 90 frames take about a minute per
     object), plus a few seconds for the detector.
 
+    **SAM 3 (``model="sam3"``, a choice, never automatic).** Every instance of a phrase ("person",
+    "the red car") is found, segmented and tracked with a stable id in one pass, so
+    ``matches="all"`` gives one matte per instance (``people-1``, ``people-2``) and the detector is
+    not used. It is under Meta's SAM License (commercial use allowed, conditions apply; the result
+    carries ``licence`` and ``licence_note``), the weights are gated, and it needs
+    ``pip install 'cutmaster-ai[sam3]'``, a standard or heavy machine (16 GB or more; refused on a
+    light one) and the weights downloaded first: accept Meta's terms at
+    https://huggingface.co/facebook/sam3, run ``hf auth login``, then
+    ``cutmaster-ai models fetch sam3`` (3.4 GB, once; nothing downloads inside a tool call). Slow:
+    about 2.5 s a frame for one person and 6.6 s for nine on an M4 Pro (bfloat16), so a long range
+    of a crowd takes many minutes and the start response gives an estimate; a range over 120
+    frames (standard machine) or 300 (heavy) is refused. SAM 2.1 plus OWLv2 stays the default.
+
     Args:
         source: Unique id of a timeline item (frames are offsets from its first visible frame; it
             must not be retimed and must run at the timeline's rate) or of a media pool clip
@@ -625,8 +847,8 @@ def cutmaster_segment_object(
         first_frame: First frame of the range.
         last_frame: Last frame of the range, inclusive; -1 = to the end of the item or clip.
         prompt_frame: Default prompt frame; -1 = ``first_frame``.
-        model: ``tiny``, ``small`` (the validated default), ``base_plus``, ``large`` or a Hugging
-            Face model id.
+        model: ``tiny``, ``small`` (the validated default), ``base_plus``, ``large``, ``sam3``
+            (SAM 3, see above) or a Hugging Face SAM 2.1 model id.
         output: ``prores4444`` (alpha) or ``gray`` (a grayscale matte clip).
         output_dir: Folder for the mattes; empty = ``~/Documents/resolve-exports/mattes``.
         max_dimension: Longest side SAM sees (0 = the file's own size). Mattes are written at the
@@ -641,6 +863,7 @@ def cutmaster_segment_object(
             for OWLv2, 0.40 for Grounding DINO). Scores differ between detectors.
         matches: ``best`` (default: the top box per ``text`` object) or ``all`` (every distinct
             box becomes its own matte).
+        backend: ``local`` (default). Remote backends are not available yet and are refused.
     """
     return json.dumps(
         _ser(
@@ -659,6 +882,7 @@ def cutmaster_segment_object(
                 detector=detector,
                 min_score=min_score,
                 matches=matches,
+                backend=backend,
             )
         ),
         indent=2,
@@ -680,6 +904,8 @@ def _cutout_job(spec: dict) -> dict:
         model=spec["model"],
         max_dimension=spec["max_dimension"],
         max_frames=spec["max_frames"],
+        device=spec["device"],
+        profile=spec["profile"],
     )
     width, height = run.source_size
     out_dir = spec["out_dir"]
@@ -705,6 +931,7 @@ def _cutout_job(spec: dict) -> dict:
             f"the matte covers over {int(birefnet._TOO_BIG * 100)}% of the frame on "
             f"{cover['full_frames']} frame(s): the whole picture counted as the subject"
         )
+    warnings.extend(run.notes)  # a fallback to the CPU, a missing route: say so
     sheet = stats.preview(os.path.join(out_dir, f"{spec['stem']}-cutout-preview.png"))
     total = time.monotonic() - started - run.wait_seconds
     info = run.info
@@ -720,11 +947,13 @@ def _cutout_job(spec: dict) -> dict:
         },
         "preview": sheet,
         "model": info["repo"],
+        "model_id": info["id"],
         "revision": info["revision"],
         "licence": info["licence"],
         "licence_note": birefnet.licence_note(spec["model"]),
+        "runtime": run.runtime,
         "device": run.device,
-        "runtime": "onnxruntime",
+        "dtype": run.dtype,
         "frames": spec["count"],
         "decoded_size": list(run.size),
         "model_size": list(run.mask_size),
@@ -755,7 +984,8 @@ def cutout_subject(
     output_dir: str = "",
     max_dimension: int = birefnet.DEFAULT_MAX_DIMENSION,
     timeline: str = "",
-    max_frames: int = birefnet.MAX_FRAMES,
+    max_frames: int = birefnet.DEFAULT_MAX_FRAMES,
+    device: str = "auto",
 ) -> dict:
     """The plain function behind ``cutmaster_cutout_subject``; starts the job, returns its id."""
     if output not in matte.FORMATS:
@@ -763,13 +993,24 @@ def cutout_subject(
     for label, value in (("first_frame", first_frame), ("last_frame", last_frame)):
         if isinstance(value, bool) or not isinstance(value, int):
             raise InvalidAddress(f"{label} must be a whole number, got {value!r}")
-    info = birefnet.model_info(model)  # refuse an unknown model before Resolve is read
+    birefnet.model_info(model)  # refuse an unknown model before Resolve is read
     status = birefnet.cutout_status()
     if not status["available"]:
-        raise birefnet.CutoutUnavailable(f"missing: {', '.join(status['missing'])}")
+        missing = status["routes_missing"]
+        raise birefnet.CutoutUnavailable(
+            f"neither route can run: the PyTorch route is missing {', '.join(missing['torch'])}; "
+            f"the ONNX route is missing {', '.join(missing['onnx'])}"
+        )
+    profile = birefnet._profile()  # this machine, read once for the whole call
+    route = birefnet.pick_route(
+        model, device, profile
+    )  # refuse an unknown device, or one this machine lacks
+    info = birefnet.model_info(route.key)
 
     src, first, last, count, start_tc = _source_range(source, timeline, first_frame, last_frame)
-    birefnet.check_frame_cap(model, count, max_frames)  # slow model: refuse a long range up front
+    birefnet.check_frame_cap(
+        model, count, max_frames, device, profile
+    )  # refuse a long range up front
     stem_src = Path(src["path"]).stem
     base = paths.confine_output_path(output_dir or DEFAULT_MATTE_DIR)
     out_dir = os.path.join(base, f"{stem_src}-{int(time.time())}")
@@ -779,6 +1020,8 @@ def cutout_subject(
         "first": first,
         "count": count,
         "model": model,
+        "device": device,
+        "profile": profile,
         "max_frames": max_frames,
         "max_dimension": max_dimension,
         "out_dir": out_dir,
@@ -796,18 +1039,23 @@ def cutout_subject(
         "source": {"kind": src["kind"], "id": src["id"], "name": src["name"], "path": src["path"]},
         "range": {"first_frame": first, "last_frame": last, "frames": count, "fps": src["fps"]},
         "model": info["repo"],
+        "model_id": info["id"],
         "revision": info["revision"],
         "licence": info["licence"],
         "licence_note": birefnet.licence_note(model),
+        "runtime": route.runtime,
+        "device": route.device,
+        "dtype": route.dtype,
+        "notes": list(route.notes),
         "output": output,
         "output_dir": out_dir,
         "start_timecode": start_tc,
-        "estimate": birefnet.estimate(model, count),
-        "memory": birefnet.memory(model),
+        "estimate": birefnet.estimate(model, count, device, profile),
+        "memory": birefnet.memory(model, device, profile),
         "note": (
-            "BiRefNet runs in the background on the CPU and never touches Resolve; one cutout runs "
-            "at a time. The job result gives the matte clip, a preview sheet (look at it first) "
-            "and the place_with arguments."
+            f"BiRefNet runs in the background ({route.runtime} on the {route.device}) and never "
+            "touches Resolve; one cutout runs at a time. The job result gives the matte clip, a "
+            "preview sheet (look at it first) and the place_with arguments."
         ),
     }
 
@@ -818,12 +1066,13 @@ def cutmaster_cutout_subject(
     source: str,
     first_frame: int = 0,
     last_frame: int = -1,
-    model: str = "birefnet",
+    model: str = "auto",
     output: str = "prores4444",
     output_dir: str = "",
     max_dimension: int = 1280,
     timeline: str = "",
-    max_frames: int = 240,
+    max_frames: int = -1,
+    device: str = "auto",
 ) -> str:
     """Cut the foreground subject out of a frame range with BiRefNet and write a matte clip (background job).
 
@@ -840,21 +1089,28 @@ def cutmaster_cutout_subject(
     ``cutmaster_place_matte``. The result reports the matte's coverage, ``mean_frame_change`` (the
     flicker figure, whole frame), ``edge_change`` (flicker on the edge pixels only) and
     ``soft_share`` (how much of the edge is partial coverage: near zero is a hard cut-out), and
-    the licence of the model that ran. The route is the community ONNX export of BiRefNet run
-    through ONNX Runtime on the CPU, not the Hugging Face repository's own code: BiRefNet on the
-    Hub loads only with ``trust_remote_code``, which runs code from the model repository, so
-    this tool does not use it; the ONNX repository revision is pinned. Needs
-    ``pip install 'cutmaster-ai[cutout]'`` (onnxruntime, huggingface-hub, pillow) and ffmpeg. The
-    first run downloads the weights from huggingface.co once (about 1 GB for ``birefnet``; the
-    Hugging Face cache, or ``CUTMASTER_MODEL_CACHE``). It is slow, seconds a frame on the CPU, not
-    frames a second: the start response gives an estimate, a range over ``max_frames`` (240) is
-    refused with that estimate, and the job result gives the measured ``model_per_frame``. Frames
-    stream through in chunks, so a long range costs time, not memory, but the model itself peaks at about
-    11 GB (``lite``) to 13 GB (``birefnet``) of RAM whatever the range: the start response gives the
-    peak in ``memory`` and warns on a machine with under 24 GB. One cutout runs at a time (a second
-    waits; the result reports the wait separately). The result warns when the matte looks wrong:
-    large semi-transparent areas (the full model can do this with two people in shot) or an edge
-    that jumps between frames.
+    the model, licence, ``runtime``, ``device`` and ``dtype`` that ran. It runs about 0.2 s a frame
+    on Apple silicon GPUs (a 10-second shot in under a minute), a few seconds a frame on a machine
+    with no GPU torch can use. The route is chosen from the machine: PyTorch on the Apple (``mps``)
+    or NVIDIA (``cuda``) GPU in half precision, ONNX Runtime on the CPU otherwise (Intel Macs, CPU-only
+    machines). BiRefNet's own code is vendored and its safetensors weights are loaded at a pinned
+    revision, so no code is fetched or run from the Hugging Face repository (no ``trust_remote_code``).
+    Needs ``pip install 'cutmaster-ai[cutout]'`` (torch, torchvision, safetensors, onnxruntime,
+    huggingface-hub, pillow) and ffmpeg. The first run downloads the weights from huggingface.co once
+    (about 0.2 GB for ``lite``, 0.45 GB for ``birefnet``; the Hugging Face cache, or
+    ``CUTMASTER_MODEL_CACHE``). A range over the cap (``max_frames=-1``: 2400 frames on a GPU route,
+    240 on the CPU) is refused with an estimate of its time (the model's time plus decoding and
+    encoding). Frames stream through in chunks and into the encoder as they are cut out, so a long
+    range costs time, not memory or disk; the model itself peaks at about 4.2 GB (``lite``) or 6.5 GB
+    (``birefnet``) on Apple silicon (10.4 and 13.1 GB on the CPU route), the start response gives the
+    peak in ``memory`` and warns when this machine is short of it. One heavy model runs at a time
+    (a second cutout, or a SAM 3 job, waits: ``cutmaster_job_status`` shows ``waiting for another
+    model``, then loading, cutting out with a frame count, and encoding; the result reports the wait
+    separately). The result warns when the matte looks wrong: large semi-transparent areas (the full
+    model can do this with two people in shot) or an edge that jumps between frames, and when the GPU
+    could not be used, or failed partway, and the CPU ran instead. A GPU that fails partway on a
+    long range is not followed onto the CPU past its cap: the job stops, says at which file frame,
+    and keeps nothing; narrow the range from there or pass ``max_frames=0``.
 
     Args:
         source: Unique id of a timeline item (frames are offsets from its first visible frame; it
@@ -862,16 +1118,20 @@ def cutmaster_cutout_subject(
             (offsets from the clip's first frame).
         first_frame: First frame of the range.
         last_frame: Last frame of the range, inclusive; -1 = to the end of the item or clip.
-        model: ``birefnet`` (the full model, MIT, the default), ``lite`` (BiRefNet_lite, MIT,
-            smaller and faster), or a Hugging Face id of a BiRefNet ONNX export with
+        model: ``auto`` (BiRefNet_lite, MIT, the default on every machine), ``birefnet`` (the full
+            model, MIT, bigger and slower), ``lite-onnx`` or ``birefnet-onnx`` (force the ONNX
+            Runtime CPU route), or a Hugging Face id of a BiRefNet ONNX export with
             ``onnx/model.onnx`` (the result says when its licence is not one this package knows).
         output: ``prores4444`` (alpha, the default) or ``gray`` (a grayscale matte clip).
         output_dir: Folder for the clip; empty = ``~/Documents/resolve-exports/mattes``.
         max_dimension: Longest side decoded for the model (0 = the file's own size). The model
             sees 1024 x 1024 either way; the clip is written at the file's size.
         timeline: Timeline id, name or index holding the item; empty = the current timeline.
-        max_frames: The longest range accepted (default 240 frames); 0 = no cap. A longer range is
+        max_frames: The longest range accepted: -1 (default) is the route's own cap (2400 frames
+            on a GPU route, 240 on the CPU), 0 = no cap, a number is that cap. A longer range is
             refused with an estimate of its time, so raising this is a decision.
+        device: ``auto`` (the machine's GPU when torch can use it, else the CPU), ``mps``, ``cuda``
+            or ``cpu`` (forces the CPU, which uses the ONNX route when onnxruntime is installed).
     """
     return json.dumps(
         _ser(
@@ -885,6 +1145,7 @@ def cutmaster_cutout_subject(
                 max_dimension=max_dimension,
                 timeline=timeline,
                 max_frames=max_frames,
+                device=device,
             )
         ),
         indent=2,

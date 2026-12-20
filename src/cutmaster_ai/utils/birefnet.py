@@ -1,68 +1,76 @@
-"""One-call subject cutout with BiRefNet (L7-O-015).
+"""One-call subject cutout with BiRefNet (L7-O-015; PyTorch route on the GPU, L7 swaps feature 10).
 
-The fourth place that runs a model (after ``utils.sam``, ``utils.depth`` and ``utils.detect``), and
-the only one that does not use torch. ``CutoutRun`` decodes a frame range with the ffmpeg helpers
-``utils.sam`` already has, in chunks of 64 frames, runs BiRefNet (Bilateral Reference for
-High-Resolution Dichotomous Image Segmentation, Zheng et al., MIT) over each chunk and streams one
-soft matte per frame to ``utils.matte.write_matte``, the same output contract as the SAM mattes,
-so ``cutmaster_place_matte`` takes it unchanged. Nothing but a chunk of frames, the previous matte
-and a few preview tiles is held in memory, whatever the length of the range.
+``CutoutRun`` decodes a frame range with the ffmpeg helpers ``utils.sam`` already has, in chunks of
+64 frames, runs BiRefNet (Bilateral Reference for High-Resolution Dichotomous Image Segmentation,
+Zheng et al., MIT) over each chunk and streams one soft matte per frame to ``utils.matte.write_matte``,
+the same output contract as the SAM mattes, so ``cutmaster_place_matte`` takes it unchanged. Nothing
+but a chunk of frames, the previous matte and a few preview tiles is held in memory, whatever the
+length of the range.
 
-Model route (L7-O-015, recorded in docs/THIRD_PARTY.md):
+Two ways to run the same network (``pick_route`` chooses; the result says which ran):
 
-* BiRefNet on the Hugging Face Hub (``ZhengPeng7/BiRefNet``) is custom modelling code: it loads
-  only with ``trust_remote_code`` switched on, which runs Python from the model repository on the
-  user's machine, and it needs ``timm``, ``kornia`` and ``einops`` besides. ``transformers`` 5.27
-  has no native BiRefNet class. So this module does **not** use remote code. It runs the community
-  ONNX export of the same weights, ``onnx-community/BiRefNet-ONNX`` (MIT), through ONNX Runtime
-  (MIT), which executes a graph of tensor operations and no repository code. The revision of
-  each ONNX repository is pinned below, so the file that runs is the file that was measured.
-* Input: the frame resized to 1024 x 1024 (squashed, as the model was trained), scaled to 0..1 and
-  normalised with the ImageNet mean and deviation. Output: one logit map, through a sigmoid, then
-  resized to the frame. The matte is soft (hair and fur keep their partial coverage).
-* ``birefnet`` is the full model (about 1 GB of weights); ``lite`` is ``BiRefNet_lite`` (MIT),
-  a smaller backbone. Any other Hugging Face id of an ONNX export with the same input and output
-  (``onnx/model.onnx``) is accepted as given; its licence is yours to check, and the result says
-  so when this package does not know it.
-* Memory: the weights are small (0.5 to 2 GB) but the 1024 x 1024 activations are not, and the
-  peak is the same whatever the range (measured on an M4 Pro, one frame or seventy). With the
-  arena, the memory pattern and graph optimisation off (``_session_options``, measured) it is
-  about 11 GB for ``lite`` (10.5 measured for the whole process) and 13 GB for ``birefnet`` (13.2), down from about 14 GB for both; float16
-  exports, fewer threads and a smaller input did not help (the input is fixed at 1024). The start
-  response states the peak and warns on a machine with less than ``MIN_RAM_GB`` of RAM.
-* CPU only. ONNX Runtime's CoreML provider cannot run this graph on Apple silicon (measured: the
-  default format never finished compiling it, the ML Program format refuses its deformable
-  convolutions), so the run is on ``CPUExecutionProvider`` and says so. It is slow (seconds a
-  frame), so a range is capped (``MAX_FRAMES``) unless the caller raises the cap on purpose, and one
-  cutout runs at a time: a second job waits instead of fighting the first for the cores.
+* **PyTorch** (``TorchPredictor``, the default on Apple silicon and NVIDIA): the network is
+  vendored in ``utils.birefnet_model`` and the weights are loaded into it from the model's
+  ``model.safetensors`` at a pinned revision, checked against a pinned SHA-256. fp16 on ``mps`` or
+  ``cuda``, fp32 on the CPU. **No code from the model repository runs** (no ``trust_remote_code``, no
+  ``from_pretrained``, no ``transformers``): the Hub repository's own ``birefnet.py`` is custom
+  modelling code that ``transformers`` would execute on this machine, so this module never loads it.
+  Measured on an Apple M4 Pro (see the register, ``utils.model_register``): about 0.2 s a frame for
+  ``lite`` and 0.6 s for ``birefnet`` on the GPU, against 2.3 s and 3.6 s through ONNX Runtime on the
+  CPU, with masks that agree with the ONNX ones at an IoU of 0.999.
+* **ONNX Runtime** (``Predictor``, the CPU route): the community ONNX exports of the same weights,
+  ``onnx-community/BiRefNet_lite-ONNX`` and ``onnx-community/BiRefNet-ONNX`` (MIT), run on
+  ``CPUExecutionProvider``. A graph of tensor operations, no repository code. It is the route on
+  machines with no GPU torch can use (Intel Macs, which have no torch wheel; CPU-only Linux and
+  Windows), where it is twice as fast as PyTorch on the CPU, and the route for a Hugging Face id
+  given as ``model`` (an ONNX export with ``onnx/model.onnx``; its licence is yours to check).
+  ONNX Runtime's CoreML provider cannot run this graph on Apple silicon (measured), and its peak
+  memory is high (about 10 GB for ``lite``, 13 GB for ``birefnet``), so it is never preferred when a
+  GPU route exists.
+
+Input: the frame resized to 1024 x 1024 (squashed, as the model was trained), scaled to 0..1 and
+normalised with the ImageNet mean and deviation. Output: one logit map, through a sigmoid, then
+resized to the frame. The matte is soft (hair and fur keep their partial coverage).
+
+``lite`` (``BiRefNet_lite``, MIT) is the default on every machine tier; ``birefnet`` is the full model,
+one parameter away. At load the torch route runs one tiny deformable convolution on the device and
+falls back to the CPU, with a note, when the device has no kernel for it; a failure on the device
+in the middle of a range is repeated on the CPU for the rest of it, and noted. A range is capped
+(2400 frames on a GPU route, 240 on the CPU) unless the caller raises the cap on purpose, and one
+cutout runs at a time: GPU memory as much as cores.
 
 BiRefNet cuts out the salient foreground subject with no prompt: for one named thing among several
 use ``cutmaster_segment_object`` with ``text`` or a box instead.
 
-Install the optional extra: ``pip install 'cutmaster-ai[cutout]'``. Nothing here imports
+Install the optional extra: ``pip install 'cutmaster-ai[cutout]'``. Nothing here imports torch or
 onnxruntime until a predictor is built, so the rest of the package and the offline tests never
-need it.
+need them.
 """
 
 from __future__ import annotations
 
-import threading
+import gc
+import hashlib
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import NamedTuple
 
 from ..errors import InvalidAddress, ResolveError
-from . import sam
+from . import jobs, model_lock, sam
 from .lazy_numpy import np
 
 __all__ = [
     "CHUNK",
     "DEFAULT_MAX_DIMENSION",
+    "DEFAULT_MAX_FRAMES",
     "DEFAULT_MODEL",
-    "MAX_FRAMES",
-    "MIN_RAM_GB",
+    "DEVICES",
+    "MAX_FRAMES_BY_RUNTIME",
     "MODELS",
+    "TORCH_ROUTE_MODULES",
     "CutoutRun",
     "CutoutUnavailable",
+    "Route",
     "Stats",
     "check_frame_cap",
     "cutout_status",
@@ -70,42 +78,91 @@ __all__ = [
     "licence_note",
     "memory",
     "model_info",
+    "pick_route",
 ]
 
-#: Model name -> the ONNX export that runs, the pinned revision of its repository, the licence of
-#: the weights it was exported from (read from each model card, 2026-12-17), and the measured
-#: seconds a frame on an Apple M4 Pro CPU (``birefnet`` 4.0 to 4.9 s, ``lite`` 2.3 s, 2026-12-17) and the measured peak memory in GB (``peak_gb``).
-#: ``logits`` says the graph's output goes through a sigmoid (measured range -80 to 17).
+_M4 = "Apple M4 Pro"
+
+#: Model name -> what runs. ``runtime`` is ``torch`` (the vendored network, safetensors weights at a
+#: pinned ``revision`` and ``sha256``; ``backbone`` picks the architecture) or ``onnxruntime`` (the
+#: community ONNX export at a pinned revision). ``id`` is the row in ``utils.model_register``;
+#: ``licence`` is the weights' (read from each model card, 2026-12-17); ``seconds_per_frame`` is
+#: measured per device on an Apple M4 Pro with a 1024 x 1024 input (the register holds the same
+#: numbers and a test fails when they drift); ``peak_gb`` is the measured peak footprint (GPU plus
+#: process on Apple silicon, process on the CPU; a number, or one per device), the same whatever the range. ``logits`` says an ONNX
+#: graph's output goes through a sigmoid (measured range -80 to 17).
 MODELS = {
+    "lite": {
+        "id": "birefnet-lite",
+        "runtime": "torch",
+        "repo": "ZhengPeng7/BiRefNet_lite",
+        "revision": "aa62cd87eafb9cc43056d08ef3615a14628b831d",
+        "file": "model.safetensors",
+        "sha256": "4417d89795250e698c3cb0ae8df15743810065f646f48a694fdfa7ca052d0815",
+        "backbone": "swin_v1_t",
+        "base": "ZhengPeng7/BiRefNet_lite",
+        "licence": "MIT",
+        "seconds_per_frame": {"mps": 0.2, "cpu": 5.2},
+        "peak_gb": {"mps": 4.2, "cpu": 5.9},
+    },
     "birefnet": {
-        "repo": "onnx-community/BiRefNet-ONNX",
-        "revision": "534d3c82d3bb8b2f0867db6dfbc3a525b8e42f67",
-        "file": "onnx/model.onnx",
+        "id": "birefnet",
+        "runtime": "torch",
+        "repo": "ZhengPeng7/BiRefNet",
+        "revision": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
+        "file": "model.safetensors",
+        "sha256": "9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154",
+        "backbone": "swin_v1_l",
         "base": "ZhengPeng7/BiRefNet",
         "licence": "MIT",
-        "seconds_per_frame": 4.5,
-        "peak_gb": 13,
-        "logits": True,
+        "seconds_per_frame": {"mps": 0.6, "cpu": 6.4},
+        "peak_gb": {"mps": 6.5, "cpu": 9.0},
     },
-    "lite": {
+    "lite-onnx": {
+        "id": "birefnet-lite-onnx",
+        "runtime": "onnxruntime",
         "repo": "onnx-community/BiRefNet_lite-ONNX",
         "revision": "de15b22ba131738a16dff04aab8bdf8dc32e3ac1",
         "file": "onnx/model.onnx",
         "base": "ZhengPeng7/BiRefNet_lite",
         "licence": "MIT",
-        "seconds_per_frame": 2.4,
-        "peak_gb": 11,
+        "seconds_per_frame": {"cpu": 2.3},
+        "peak_gb": 10.4,
+        "logits": True,
+    },
+    "birefnet-onnx": {
+        "id": "birefnet-onnx",
+        "runtime": "onnxruntime",
+        "repo": "onnx-community/BiRefNet-ONNX",
+        "revision": "534d3c82d3bb8b2f0867db6dfbc3a525b8e42f67",
+        "file": "onnx/model.onnx",
+        "base": "ZhengPeng7/BiRefNet",
+        "licence": "MIT",
+        "seconds_per_frame": {"cpu": 3.6},
+        "peak_gb": 13.1,
         "logits": True,
     },
 }
-DEFAULT_MODEL = "birefnet"
+#: ``auto`` is ``lite`` on every tier (decision D4, 2026-12-17); the route (GPU torch or CPU ONNX) is
+#: chosen from the machine. ``"birefnet"`` is the full model.
+DEFAULT_MODEL = "auto"
+DEVICES = ("auto", "mps", "cuda", "cpu")
+#: The ONNX twin of each torch model, for a CPU run.
+_ONNX_TWIN = {"lite": "lite-onnx", "birefnet": "birefnet-onnx"}
 
 #: Longest side the frames are decoded at. The model sees 1024 x 1024 whatever this is, so a
 #: larger number costs decode time and memory, not detail.
 DEFAULT_MAX_DIMENSION = 1280
-#: A range longer than this is refused unless the caller passes a larger cap (about 16 minutes of
-#: the full model on the machine it was measured on).
-MAX_FRAMES = 240
+#: Frames a range may have before it is refused, by route: a GPU route (2400 frames is about 10 minutes
+#: of ``lite`` and 26 of the full model, decoding and encoding included) and the CPU (240 frames is
+#: about 10 minutes of ``lite``, 15 of the full ONNX model). ``max_frames=-1`` (the default) means this
+#: cap, 0 means no cap, a number is that cap.
+MAX_FRAMES_BY_RUNTIME = {"torch-gpu": 2400, "cpu": 240}
+#: Seconds a frame the rest of the pipeline adds to the model's own time: decoding, the edge
+#: statistics, upscaling the matte and encoding it (measured 0.04 at 1280 x 720 on an M4 Pro; a
+#: margin for larger frames). Added to every estimate.
+PIPELINE_SECONDS_PER_FRAME = 0.05
+DEFAULT_MAX_FRAMES = -1
 #: Frames decoded and predicted at a time (about 180 MB of decoded 720p frames).
 CHUNK = 64
 
@@ -119,54 +176,73 @@ _SOFT_LOW, _SOFT_HIGH = 0.02, 0.98
 _EDGE_RADIUS = 3
 #: A subject covering more than this share of the frame on any frame is the whole picture.
 _TOO_BIG = 0.9
-#: Below this much RAM the start response warns: the peak is 11 to 13 GB and the machine has its own work.
-MIN_RAM_GB = 24
 #: A matte whose partial-coverage pixels are more than this share of its non-empty pixels has part
 #: of the subject semi-transparent (hair and a soft edge make 4 to 8% on real clips).
 SOFT_AREA_WARN = 0.15
 #: A mean edge change above this is an edge that jumps from frame to frame (0.02 on a steady clip).
 EDGE_CHANGE_WARN = 0.10
-#: One cutout at a time: two jobs would each use every core and both run at half speed.
-_RUN_LOCK = threading.Lock()
+#: One heavy model run at a time, shared with SAM 3 (``utils.model_lock``): two jobs would each use every core (or the whole GPU) and both run slower.
+_RUN_LOCK = model_lock.RUN_LOCK
+
+#: Modules each route needs (looked up with ``find_spec``; ``cutout_status`` and ``pick_route``). The torch
+#: route is the ``cutout-torch`` extra of ``utils.machine`` and the ONNX route is the ``cutout`` extra.
+_ONNX_MODULES = ("onnxruntime", "huggingface_hub", "PIL")
+TORCH_ROUTE_MODULES = ("torch", "torchvision", "safetensors", "huggingface_hub", "PIL")
 
 
 class CutoutUnavailable(ResolveError):
-    """onnxruntime or the weights are missing, so the cutout model cannot run."""
+    """No route can run the cutout model: a module or the weights are missing."""
 
     code = "CUTOUT_UNAVAILABLE"
     category = "not_applied"
     remediation = (
-        "Install the optional extra: pip install 'cutmaster-ai[cutout]' (onnxruntime, "
-        "huggingface-hub, pillow). The weights download once on first use. Resolve Studio's own "
-        "Magic Mask and cutmaster_segment_object need no such install."
+        "Install the optional extra: pip install 'cutmaster-ai[cutout]' (torch, torchvision, "
+        "safetensors for the GPU route; onnxruntime for the CPU route; huggingface-hub, pillow). "
+        "The weights download once on first use. Resolve Studio's own Magic Mask and "
+        "cutmaster_segment_object need no such install."
     )
 
 
 # ---------------------------------------------------------------------------
-# Environment
+# Environment and the route
 # ---------------------------------------------------------------------------
 
 
+def _canon(model) -> str:
+    """The model name with ``""``, None and ``auto`` read as the default (``lite``)."""
+    if model is not None and not isinstance(model, str):
+        raise InvalidAddress(f"model must be a string, got {model!r}")
+    key = (model or "auto").strip() or "auto"
+    return "lite" if key == "auto" else key
+
+
 def model_info(model: str = DEFAULT_MODEL) -> dict:
-    """``{name, repo, revision, file, base, licence, ...}`` for ``birefnet``, ``lite`` or a Hub id."""
-    key = (model or DEFAULT_MODEL).strip()
+    """``{name, id, runtime, repo, revision, file, base, licence, ...}`` for a model name or a Hub id.
+
+    ``auto`` is ``lite``. A Hugging Face id (org/name) is an ONNX export run as is, with no register
+    row (``id`` None) and an unknown licence.
+    """
+    key = _canon(model)
     if key in MODELS:
         return {"name": key, **MODELS[key]}
     if "/" in key and not key.startswith(("-", "/", ".")):
+        twin = MODELS["birefnet-onnx"]
         return {
             "name": key,
+            "id": None,
+            "runtime": "onnxruntime",
             "repo": key,
             "revision": None,
             "file": "onnx/model.onnx",
             "base": None,
             "licence": "unknown: read the model card on huggingface.co",
-            "seconds_per_frame": MODELS[DEFAULT_MODEL]["seconds_per_frame"],
-            "peak_gb": MODELS[DEFAULT_MODEL]["peak_gb"],
+            "seconds_per_frame": twin["seconds_per_frame"],
+            "peak_gb": twin["peak_gb"],
             "logits": None,  # decided once, on the first frame
         }
     raise InvalidAddress(
-        f"model must be one of {sorted(MODELS)} or a Hugging Face id (org/name) of a BiRefNet ONNX "
-        f"export, got {model!r}"
+        f"model must be auto, one of {sorted(MODELS)} or a Hugging Face id (org/name) of a BiRefNet "
+        f"ONNX export, got {model!r}"
     )
 
 
@@ -180,74 +256,271 @@ def licence_note(model: str) -> str | None:
     )
 
 
-def cutout_status() -> dict:
-    """What is installed, without importing onnxruntime: ``{available, missing}``."""
+def _have(module: str) -> bool:
     import importlib.util
 
-    missing = [
-        name
-        for name in ("onnxruntime", "huggingface_hub", "PIL")
-        if importlib.util.find_spec(name) is None
-    ]
-    return {"available": not missing, "missing": missing}
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
 
 
-def estimate(model: str, count: int) -> dict:
-    """``{seconds_per_frame, seconds, basis}``: a rough time for ``count`` frames, to set the cap against."""
-    per = model_info(model)["seconds_per_frame"]
+def _profile():
+    """This machine (``utils.machine``): read without importing torch. One call reads it fresh."""
+    from . import machine
+
+    return machine.detect_profile()
+
+
+def _default_device(profile=None) -> str:
+    """The accelerator this machine has (``mps``, ``cuda`` or ``cpu``)."""
+    return (profile or _profile()).device
+
+
+def _peak(info: dict, device: str) -> float:
+    """The measured peak memory in GB of ``info`` on ``device`` (a model with one figure has one for all)."""
+    peak = info["peak_gb"]
+    if isinstance(peak, dict):
+        return peak.get(device, peak.get("mps", max(peak.values())))
+    return peak
+
+
+def cutout_status() -> dict:
+    """What is installed, without importing torch or onnxruntime.
+
+    ``{available, routes: {torch, onnx}, missing, routes_missing}``: ``available`` is true when either
+    route can run; ``missing`` lists what is absent only when neither can.
+    """
+    torch_missing = [m for m in TORCH_ROUTE_MODULES if not _have(m)]
+    onnx_missing = [m for m in _ONNX_MODULES if not _have(m)]
+    routes = {"torch": not torch_missing, "onnx": not onnx_missing}
+    available = routes["torch"] or routes["onnx"]
     return {
-        "seconds_per_frame": per,
-        "seconds": round(per * count),
-        "basis": "measured on an Apple M4 Pro CPU; other machines differ",
+        "available": available,
+        "routes": routes,
+        "missing": [] if available else sorted(set(torch_missing) | set(onnx_missing)),
+        "routes_missing": {"torch": torch_missing, "onnx": onnx_missing},
     }
 
 
-def _machine_gb() -> float | None:
-    """Physical RAM in GB (sysconf: macOS and Linux), or None when the system will not say."""
-    import os
+class Route(NamedTuple):
+    """What will run: ``key`` (a ``MODELS`` key or a Hub id), ``runtime`` (``torch`` or
+    ``onnxruntime``), ``device``, ``dtype``, and ``notes`` (why it is not what the caller might expect)."""
 
-    try:
-        return round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9, 1)
-    except (ValueError, OSError, AttributeError):
-        return None
+    key: str
+    runtime: str
+    device: str
+    dtype: str
+    notes: tuple[str, ...] = ()
+
+    @property
+    def gpu(self) -> bool:
+        return self.runtime == "torch" and self.device in ("mps", "cuda")
+
+    @property
+    def cap_key(self) -> str:
+        return "torch-gpu" if self.gpu else "cpu"
 
 
-def memory(model: str) -> dict:
-    """``{peak_gb, machine_gb, warning}``: the model's measured peak against this machine's RAM."""
-    peak = model_info(model)["peak_gb"]
-    have = _machine_gb()
-    warning = None
-    if have is not None and have < MIN_RAM_GB:
-        warning = (
-            f"this cutout peaks at about {peak} GB of memory whatever the range, and this machine "
-            f"has {have:g} GB: it may swap or be killed. Close other apps first, or use "
-            "cutmaster_segment_object, which needs far less."
+def pick_route(model: str = DEFAULT_MODEL, device: str = "auto", profile=None) -> Route:
+    """Choose the runtime, device and dtype for ``model`` here, without importing torch.
+
+    ``auto``, ``lite`` and ``birefnet`` run through PyTorch on the machine's GPU (``mps``, ``cuda``,
+    in fp16) when torch, torchvision and safetensors are installed; on the CPU they run through ONNX
+    Runtime when it is installed (twice as fast as torch on the CPU), else torch in fp32.
+    ``device="cpu"`` forces the CPU. ``lite-onnx``, ``birefnet-onnx`` and a Hub id always run
+    through ONNX Runtime, on the CPU. A GPU named on purpose that cannot be used raises; ``auto``
+    falls back and says so in ``notes``. ``auto`` also takes the CPU route when the register's verdict
+    for the GPU model on this machine is worse than for its ONNX twin (a card with too little video
+    memory: the same rule ``utils.model_advice.recommend`` uses). ``profile`` is the machine as read once by the caller (default: read it here).
+    """
+    if device not in DEVICES:
+        raise InvalidAddress(f"device must be one of {list(DEVICES)}, got {device!r}")
+    info = model_info(model)
+    name = info["name"]
+    status = cutout_status()
+    have_torch, have_onnx = status["routes"]["torch"], status["routes"]["onnx"]
+
+    def unavailable(route: str, what: str):
+        absent = ", ".join(status["routes_missing"][route])
+        return CutoutUnavailable(f"{what} needs {absent}, not installed")
+
+    if info["runtime"] == "onnxruntime":
+        if device not in ("auto", "cpu"):
+            raise InvalidAddress(
+                f"{name} runs through ONNX Runtime on the CPU only, so device={device!r} cannot be used; "
+                "use model='lite' or 'birefnet' for the GPU"
+            )
+        if not have_onnx:
+            raise unavailable("onnx", f"the ONNX route for {name}")
+        return Route(name, "onnxruntime", "cpu", "float32")
+
+    profile = profile or _profile()
+    actual = _default_device(profile)
+    if device in ("mps", "cuda") and device != actual:
+        raise InvalidAddress(
+            f"device={device!r} was asked for, but this machine's accelerator is {actual!r}"
         )
+    wanted = actual if device == "auto" else device
+    twin = _ONNX_TWIN[name]
+    if (
+        wanted != "cpu"
+        and device == "auto"
+        and have_onnx
+        and _onnx_fits_better(info, twin, profile)
+    ):
+        wanted = "cpu"
+    if wanted == "cpu":
+        if have_onnx:
+            return Route(twin, "onnxruntime", "cpu", "float32")
+        if have_torch:
+            return Route(
+                name,
+                "torch",
+                "cpu",
+                "float32",
+                (
+                    "onnxruntime is not installed, so this runs on the CPU through PyTorch, about twice as slow",
+                ),
+            )
+        raise unavailable("torch", "cutout")
+    if have_torch:
+        return Route(name, "torch", wanted, "float16")
+    if device != "auto":
+        raise unavailable("torch", f"device={device!r}")
+    if have_onnx:
+        return Route(
+            twin,
+            "onnxruntime",
+            "cpu",
+            "float32",
+            (
+                f"the PyTorch route is not installed ({', '.join(status['routes_missing']['torch'])} "
+                f"missing), so this runs on the CPU through ONNX Runtime: slow, and about "
+                f"{_peak(MODELS[twin], 'cpu'):g} GB of memory",
+            ),
+        )
+    raise unavailable("torch", "cutout")
+
+
+def _onnx_fits_better(info: dict, twin: str, profile) -> bool:
+    """True when the register says the ONNX twin suits this machine better than the GPU model: the same
+    comparison ``utils.model_advice.recommend`` makes (comfortable before warned before refused, a tie
+    going to the PyTorch model), so the doctor and the run name the same model. A card with less video
+    memory than the model needs is the common case."""
+    from . import model_advice, model_register
+
+    gpu_row = model_register.get_model(info["id"])
+    cpu_row = model_register.get_model(MODELS[twin]["id"])
+    if gpu_row is None or cpu_row is None:
+        return False
+    order = {"ok": 0, "warn": 1, "avoid": 2}
+    gpu = model_advice.verdict_for(profile, gpu_row)["verdict"]
+    cpu = model_advice.verdict_for(profile, cpu_row)["verdict"]
+    return order[cpu] < order[gpu]
+
+
+def _speed(route: Route) -> tuple[float, str]:
+    """``(seconds a frame, basis)`` for the route: the model's measured time on its device plus the
+    pipeline's own (decoding, statistics, encoding)."""
+    speeds = model_info(route.key)["seconds_per_frame"]
+    if route.device in speeds:
+        model_s = speeds[route.device]
+        how = f"measured on an {_M4} ({route.device})"
+    elif "mps" in speeds:  # a device nobody measured: the GPU figure is the nearest guess
+        model_s = speeds["mps"]
+        how = f"estimate: not measured on {route.device}; the {_M4} GPU figure is used"
+    else:
+        model_s = max(speeds.values())
+        how = f"estimate from the {_M4} CPU figures"
+    return round(model_s + PIPELINE_SECONDS_PER_FRAME, 3), (
+        f"{how}, the model's {model_s:g} s plus about {PIPELINE_SECONDS_PER_FRAME:g} s of decoding, "
+        "statistics and encoding; other machines differ"
+    )
+
+
+def estimate(model: str, count: int, device: str = "auto", profile=None) -> dict:
+    """``{seconds_per_frame, seconds, basis}``: a rough time for ``count`` frames, to set the cap against."""
+    per, basis = _speed(pick_route(model, device, profile))
+    return {"seconds_per_frame": per, "seconds": round(per * count), "basis": basis}
+
+
+def memory(model: str, device: str = "auto", profile=None) -> dict:
+    """``{peak_gb, machine_gb, basis, warning}``: the route's measured peak against this machine.
+
+    The warning is the model register's verdict for this machine (``utils.model_advice``): none when
+    the model fits comfortably. The PyTorch route on the CPU (only when onnxruntime is missing) has no
+    register row, so it is judged by its own peak plus 4 GB for Resolve and the system.
+    """
+    from . import model_advice, model_register
+
+    profile = profile or _profile()
+    route = pick_route(model, device, profile)
+    info = model_info(route.key)
+    peak = _peak(info, route.device)
+    warning = None
+    if route.runtime == "torch" and route.device == "cpu":
+        have = profile.ram_total_gb
+        if have and have < peak + 4:
+            warning = (
+                f"BiRefNet on the CPU through PyTorch peaks at about {peak:g} GB of memory; this "
+                f"machine has {have:g} GB, and Resolve needs memory too. Close other apps first, "
+                "or use cutmaster_segment_object, which needs far less."
+            )
+    else:
+        row = model_register.get_model(info["id"] or "birefnet-onnx")
+        if row is not None:
+            verdict = model_advice.verdict_for(profile, row)
+            if verdict["verdict"] != "ok":
+                warning = (
+                    f"{verdict['reason']} The peak is the same whatever the range. Close other apps "
+                    "first, or use cutmaster_segment_object, which needs far less."
+                )
     return {
         "peak_gb": peak,
-        "machine_gb": have,
-        "basis": "measured on an Apple M4 Pro CPU; the peak does not grow with the range",
+        "machine_gb": profile.ram_total_gb or None,
+        "basis": (
+            f"measured on an {_M4}"
+            + (
+                " (GPU memory plus the process; the same memory pool)"
+                if route.gpu and route.device == "mps"
+                else ""
+            )
+            + "; the peak does not grow with the range"
+        ),
         "warning": warning,
     }
 
 
-def check_frame_cap(model: str, count: int, max_frames: int) -> None:
-    """Refuse a range over ``max_frames`` (0 = no cap), with the estimate and the way round it."""
-    if isinstance(max_frames, bool) or not isinstance(max_frames, int) or max_frames < 0:
+def _cap(route: Route, max_frames: int) -> int | None:
+    """The frame cap for ``route``: None for no cap."""
+    if max_frames == 0:
+        return None
+    return MAX_FRAMES_BY_RUNTIME[route.cap_key] if max_frames == -1 else max_frames
+
+
+def check_frame_cap(
+    model: str, count: int, max_frames: int, device: str = "auto", profile=None
+) -> None:
+    """Refuse a range over the cap (``max_frames`` -1 = the route's, 0 = none), with the estimate and the way round it."""
+    if isinstance(max_frames, bool) or not isinstance(max_frames, int) or max_frames < -1:
         raise InvalidAddress(
-            f"max_frames must be a whole number from 0 (0 = no cap), got {max_frames!r}"
+            f"max_frames must be a whole number: -1 (the default, the route's own cap), 0 (no cap) "
+            f"or a limit, got {max_frames!r}"
         )
-    if max_frames and count > max_frames:
-        est = estimate(model, count)
+    route = pick_route(model, device, profile)
+    cap = _cap(route, max_frames)
+    if cap is not None and count > cap:
+        per, basis = _speed(route)
         raise InvalidAddress(
-            f"{count} frames would take about {round(est['seconds'] / 60)} minutes at about "
-            f"{est['seconds_per_frame']:g} s a frame ({est['basis']}); the cap is {max_frames}. "
+            f"{count} frames would take about {max(1, round(per * count / 60))} minutes at about "
+            f"{per:g} s a frame ({basis}); the cap is {cap}. "
             "Narrow first_frame and last_frame, or pass max_frames=0 (or a larger number) to run it anyway."
         )
 
 
 # ---------------------------------------------------------------------------
-# Predictor (the only onnxruntime code)
+# Predictors (the only torch and onnxruntime code)
 # ---------------------------------------------------------------------------
 
 
@@ -262,10 +535,23 @@ def _session_options(ort):
     return opts
 
 
+def _preprocess(frame, size):
+    """A frame as the model sees it: resized to ``size`` (w, h), 0..1, ImageNet-normalised, NCHW float32."""
+    from PIL import Image
+
+    img = Image.fromarray(frame).resize(size, Image.BILINEAR)
+    x = (np.asarray(img, dtype=np.float32) / 255.0 - np.array(_MEAN, np.float32)) / np.array(
+        _STD, np.float32
+    )
+    return np.ascontiguousarray(x.transpose(2, 0, 1)[None], dtype=np.float32)
+
+
 class Predictor:
-    """BiRefNet through ONNX Runtime. ``predict`` returns one uint8 0..255 matte per frame."""
+    """BiRefNet through ONNX Runtime on the CPU. ``predict`` returns one uint8 0..255 matte per frame."""
 
     device = "cpu"
+    dtype = "float32"
+    runtime = "onnxruntime"
 
     def __init__(self, model: str):
         try:
@@ -273,7 +559,11 @@ class Predictor:
             from huggingface_hub import hf_hub_download
         except ImportError as exc:
             raise CutoutUnavailable(f"{exc.name or exc} is not installed") from exc
-        self.info = model_info(model)
+        info = model_info(model)
+        if info["runtime"] != "onnxruntime":  # a torch model name: its ONNX twin
+            info = model_info(_ONNX_TWIN[info["name"]])
+        self.info = info
+        self.notes: list[str] = []
         self.logits = self.info["logits"]
         cache = sam._cache_dir()
         try:
@@ -301,15 +591,9 @@ class Predictor:
         )
 
     def predict(self, frames) -> list:
-        from PIL import Image
-
-        mean = np.array(_MEAN, np.float32)
-        std = np.array(_STD, np.float32)
         out = []
         for frame in frames:
-            img = Image.fromarray(frame).resize(self.size, Image.BILINEAR)
-            x = (np.asarray(img, dtype=np.float32) / 255.0 - mean) / std
-            x = np.ascontiguousarray(x.transpose(2, 0, 1)[None], dtype=np.float32)
+            x = _preprocess(frame, self.size)
             raw = np.asarray(self.session.run(None, {self.input_name: x})[0], dtype=np.float32)
             m = raw.reshape(raw.shape[-2], raw.shape[-1])
             if self.logits is None:  # an export this package does not know: decide once
@@ -323,9 +607,240 @@ class Predictor:
         self.session = None
 
 
-def load_predictor(model: str) -> Predictor:
-    """Build the real predictor. Tests replace this to run without onnxruntime."""
-    return Predictor(model)
+#: Paths whose SHA-256 was already checked in this process (hashing 444 MB takes a fraction of a second, not zero).
+_VERIFIED: dict[str, str] = {}
+
+
+def _verify_sha256(path: str, expected: str) -> None:
+    if _VERIFIED.get(path) == expected:
+        return
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 22), b""):
+            digest.update(block)
+    if digest.hexdigest() != expected:
+        raise CutoutUnavailable(
+            f"{path} does not match the pinned SHA-256 {expected}: delete it from the model cache "
+            "and run again to download it afresh"
+        )
+    _VERIFIED[path] = expected
+
+
+def _onnx_available() -> bool:
+    return cutout_status()["routes"]["onnx"]
+
+
+class TorchPredictor:
+    """BiRefNet through PyTorch with the vendored network and safetensors weights.
+
+    ``requested`` is the device the caller named (``auto`` to take ``wanted``, the device
+    ``pick_route`` chose, or what the machine has). The model is built on that device (fp16 on
+    ``mps``/``cuda``, fp32 on the CPU) after a probe of the deformable convolution there. A device
+    without the kernel, or an ``auto`` device torch cannot use, means the CPU, with a note in
+    ``notes``; a failure on the device while predicting (an error, or output that is not finite) moves
+    the rest of the range to the CPU too, and says so. Either way the CPU run is the ONNX twin when
+    onnxruntime is installed (twice as fast as PyTorch on the CPU), else PyTorch in fp32; ``runtime``,
+    ``device``, ``dtype`` and ``info`` always describe what is running now. The accelerator's memory
+    is released after a fallback and at ``close``.
+    """
+
+    runtime = "torch"
+    #: Frames run through the network at once. Measured on the M4 Pro: batch 4 was no faster and
+    #: used three times the memory (see the register note).
+    BATCH = 1
+
+    def __init__(self, model: str, device: str = "auto", *, wanted: str | None = None):
+        try:
+            import torch
+            from huggingface_hub import hf_hub_download
+            from safetensors.torch import load_file
+
+            from . import birefnet_model
+        except ImportError as exc:
+            raise CutoutUnavailable(f"{exc.name or exc} is not installed") from exc
+        info = model_info(model)
+        if info["runtime"] != "torch":
+            raise CutoutUnavailable(f"{info['name']} is not a PyTorch model")
+        self.info = info
+        self.notes: list[str] = []
+        self.model = None
+        self._fallback = None  # the ONNX twin, once the accelerator is given up
+        self._gpu: str | None = None  # the accelerator the model was on, to empty after a fallback
+        self._torch, self._model_module = torch, birefnet_model
+        cache = sam._cache_dir()
+        try:
+            self._path = hf_hub_download(
+                info["repo"],
+                info["file"],
+                revision=info["revision"],
+                **({"cache_dir": cache} if cache else {}),
+            )
+            _verify_sha256(self._path, info["sha256"])
+            self._load_file = load_file
+        except CutoutUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - offline, missing file: one typed error
+            raise CutoutUnavailable(
+                f"could not load {info['repo']} (first use downloads it from huggingface.co): "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        self.device, self.dtype_obj = self._choose_device(device, wanted)
+        if self.device == "cpu" and device != "cpu" and _onnx_available():
+            self._use_onnx()
+        else:
+            self.model = self._build(self.device, self.dtype_obj)
+            if self.device != "cpu":
+                self._gpu = self.device
+
+    @property
+    def dtype(self) -> str:
+        if self._fallback is not None:
+            return self._fallback.dtype
+        return str(self.dtype_obj).removeprefix("torch.")
+
+    def _choose_device(self, requested: str, wanted: str | None = None):
+        torch = self._torch
+        want = requested
+        if want == "auto":
+            want = wanted or _default_device()
+        usable = {
+            "mps": lambda: bool(
+                getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()
+            ),
+            "cuda": lambda: torch.cuda.is_available(),
+            "cpu": lambda: True,
+        }.get(want, lambda: False)()
+        if not usable:
+            if requested != "auto":
+                raise CutoutUnavailable(
+                    f"device={requested!r} was asked for, but this PyTorch build cannot use it"
+                )
+            self.notes.append(
+                f"{want} is not available to this PyTorch build, so the cutout runs on the CPU"
+            )
+            want = "cpu"
+        if want != "cpu":
+            try:
+                self._model_module.deform_conv_probe(want, torch.float16)
+            except (NotImplementedError, RuntimeError) as exc:
+                self.notes.append(
+                    f"this torchvision has no deformable convolution for {want} "
+                    f"({type(exc).__name__}), so the cutout runs on the CPU"
+                )
+                want = "cpu"
+        return want, (torch.float32 if want == "cpu" else torch.float16)
+
+    def _build(self, device, dtype):
+        try:
+            state = self._load_file(self._path)
+            model = self._model_module.load_weights(
+                self._model_module.build(self.info["backbone"]), state, device, dtype
+            )
+        except Exception as exc:  # noqa: BLE001 - a bad file or a device that cannot hold it
+            raise CutoutUnavailable(
+                f"could not build {self.info['repo']} on {device}: {type(exc).__name__}: {exc}"
+            ) from exc
+        return model
+
+    def _use_onnx(self) -> None:
+        """Run the ONNX twin on the CPU from now on (it is what ``info`` and ``runtime`` then say)."""
+        twin = Predictor(_ONNX_TWIN[self.info["name"]])
+        self._fallback, self.info, self.runtime = twin, twin.info, twin.runtime
+        self.device, self.dtype_obj, self.model = "cpu", None, None
+
+    def _leave_gpu(self, why: str) -> None:
+        """After a failure on the accelerator: free its memory, then carry on on the CPU."""
+        gpu = self.device
+        self.model = None
+        gc.collect()
+        self._empty_cache()
+        if _onnx_available():
+            how = "ONNX Runtime"
+        else:
+            how = "PyTorch"
+        self.notes.append(
+            f"the {gpu} failed on a frame ({why}), so the rest of the range ran on the CPU through "
+            f"{how}, much slower"
+        )
+        if how == "ONNX Runtime":
+            self._use_onnx()
+        else:
+            self.device, self.dtype_obj = "cpu", self._torch.float32
+            self.model = self._build("cpu", self._torch.float32)
+
+    def _run(self, frames) -> list:
+        torch = self._torch
+        out = []
+        with torch.inference_mode():
+            for start in range(0, len(frames), self.BATCH):
+                batch = np.concatenate(
+                    [
+                        _preprocess(f, (_INPUT_SIZE, _INPUT_SIZE))
+                        for f in frames[start : start + self.BATCH]
+                    ]
+                )
+                x = torch.from_numpy(batch).to(device=self.device, dtype=self.dtype_obj)
+                logits = self.model(x).float()
+                if not bool(torch.isfinite(logits).all()):
+                    raise RuntimeError("the model produced NaN or infinite values")
+                for p in logits.sigmoid().cpu().numpy():
+                    out.append((np.clip(p[0], 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8))
+        return out
+
+    def predict(self, frames) -> list:
+        if self._fallback is not None:
+            return self._fallback.predict(frames)
+        why = None
+        try:
+            return self._run(frames)
+        except (RuntimeError, NotImplementedError) as exc:
+            if self.device == "cpu":
+                raise
+            why = f"{type(exc).__name__}: {str(exc)[:120]}"
+        # Outside the except block: its traceback holds the accelerator's tensors, which must go
+        # before the CPU copy of the weights is built.
+        self._leave_gpu(why)
+        return self._fallback.predict(frames) if self._fallback is not None else self._run(frames)
+
+    def _empty_cache(self) -> None:
+        torch = self._torch
+        if self._gpu == "mps":
+            torch.mps.empty_cache()
+        elif self._gpu == "cuda":
+            torch.cuda.empty_cache()
+
+    def close(self) -> None:
+        self.model = None
+        gc.collect()
+        self._empty_cache()
+        if self._fallback is not None:
+            self._fallback.close()
+
+
+def load_predictor(model: str, device: str = "auto", profile=None):
+    """Build the real predictor for the route ``pick_route`` chose. Tests replace this to run without a model.
+
+    A torch model whose weights cannot be loaded falls back to the ONNX twin on the CPU, with a
+    note, only when the caller did not name a model (``auto``): a named one is an error.
+    """
+    route = pick_route(model, device, profile)
+    if route.runtime == "onnxruntime":
+        predictor = Predictor(route.key)
+        predictor.notes.extend(route.notes)
+        return predictor
+    try:
+        predictor = TorchPredictor(route.key, device, wanted=route.device)
+    except CutoutUnavailable as exc:
+        named = (model or "auto").strip() not in ("", "auto")
+        if named or device != "auto" or not _onnx_available():
+            raise
+        predictor = Predictor(_ONNX_TWIN[route.key])
+        predictor.notes.append(
+            f"the PyTorch route could not load ({exc}), so this ran on the CPU through ONNX Runtime"
+        )
+        return predictor
+    predictor.notes[:0] = route.notes
+    return predictor
 
 
 # ---------------------------------------------------------------------------
@@ -486,10 +1001,14 @@ class Stats:
 class CutoutRun:
     """A cutout of ``count`` frames from file frame ``first_frame``, streamed.
 
-    Build it (this checks the range, the model name and the cap, and probes the file but loads
-    nothing), then hand ``iter_matte_frames(width, height)`` to ``matte.write_matte``. While it
+    Build it (this checks the range, the model name, the route and the cap, and probes the file but
+    loads nothing), then hand ``iter_matte_frames(width, height)`` to ``matte.write_matte``. While it
     streams, ``stats`` fills in and, after the last frame, ``size``, ``mask_size``,
-    ``model_seconds`` (time in the model, not in the writer) and ``device`` are set.
+    ``model_seconds`` (time in the model, not in the writer), ``device``, ``dtype``, ``runtime``,
+    ``info`` (the model that is really running: it changes if the run falls back) and ``notes`` (what
+    the predictor did that the caller should know) are set. ``progress(done, total, stage)`` is told
+    where the run is (``jobs.report_progress`` by default: a no-op outside a job): waiting for another
+    model, loading, cutting out, and encoding when the last frame has gone to the writer.
     """
 
     def __init__(
@@ -500,12 +1019,19 @@ class CutoutRun:
         *,
         model: str = DEFAULT_MODEL,
         max_dimension: int = DEFAULT_MAX_DIMENSION,
-        max_frames: int = MAX_FRAMES,
+        max_frames: int = DEFAULT_MAX_FRAMES,
+        device: str = "auto",
+        profile=None,
+        progress: Callable[[int, int, str], None] | None = None,
     ):
         if count < 1 or first_frame < 0:
             raise InvalidAddress("first_frame must be >= 0 and the range at least one frame")
-        self.info = model_info(model)  # refuse an unknown model before any decoding
-        check_frame_cap(model, count, max_frames)
+        self.profile = profile or _profile()
+        self.route = pick_route(
+            model, device, self.profile
+        )  # refuse an unknown model or device before any decoding
+        self.info = model_info(self.route.key)
+        check_frame_cap(model, count, max_frames, device, self.profile)
         self.video = sam.probe_video(path)
         have = self.video["frames"]
         if have is not None and first_frame + count > have:
@@ -514,23 +1040,59 @@ class CutoutRun:
                 f"{first_frame}; {count} were asked for"
             )
         self.path, self.first, self.count = path, first_frame, count
-        self.model, self.max_dimension = model, max_dimension
+        self.model, self.max_dimension, self.requested_device = model, max_dimension, device
+        self.max_frames = max_frames
+        self.progress = progress or jobs.report_progress
         self.source_size = (self.video["width"], self.video["height"])
         self.stats = Stats(count)
         self.size: tuple[int, int] | None = None
         self.mask_size: tuple[int, int] | None = None
         self.model_seconds = 0.0
         self.wait_seconds = 0.0  # time spent waiting for another cutout to finish
-        self.device = "cpu"
+        self.device, self.dtype, self.runtime = (
+            self.route.device,
+            self.route.dtype,
+            self.route.runtime,
+        )
+        self.notes: list[str] = list(self.route.notes)
+
+    def _sync(self, predictor, remaining: int, at: int) -> None:
+        """Take what the predictor really is now (it may have fallen back), and refuse to go on when it
+        left the GPU with more frames left than the CPU cap allows.
+
+        ``remaining`` frames are still to run and ``at`` is the range frame the check is made at; the
+        refusal applies only to the default cap (``max_frames=-1``): a number the caller chose is theirs.
+        """
+        self.device = getattr(predictor, "device", self.device)
+        self.dtype = getattr(predictor, "dtype", self.dtype)
+        self.runtime = getattr(predictor, "runtime", self.runtime)
+        self.info = getattr(predictor, "info", self.info)
+        self.notes = list(getattr(predictor, "notes", self.notes))
+        cap = MAX_FRAMES_BY_RUNTIME["cpu"]
+        if (
+            self.route.gpu
+            and self.device != self.route.device
+            and self.max_frames == -1
+            and remaining > cap
+        ):
+            raise InvalidAddress(
+                f"the cutout fell back to the {self.device} at file frame {self.first + at} "
+                f"({'; '.join(self.notes)}), and the {remaining} frames still to run are over the "
+                f"{cap}-frame cap for the CPU. Narrow the range (first_frame {self.first + at} on "
+                "has the rest), or pass max_frames=0 to run it anyway on the CPU. What was cut out "
+                "so far was not kept."
+            )
 
     def iter_matte_frames(self, width: int, height: int) -> Iterator:
         """The mattes, upscaled one at a time to ``width`` x ``height`` (float 0..1), in order."""
+        self.progress(0, self.count, "waiting for another model to finish")
         waiting = time.monotonic()
         with _RUN_LOCK:
             self.wait_seconds = time.monotonic() - waiting
-            predictor = load_predictor(self.model)
+            self.progress(0, self.count, "loading the model")
+            predictor = load_predictor(self.model, self.requested_device, self.profile)
             try:
-                self.device = getattr(predictor, "device", "cpu")
+                self._sync(predictor, self.count, 0)
                 done = 0
                 while done < self.count:
                     n = min(CHUNK, self.count - done)
@@ -540,6 +1102,7 @@ class CutoutRun:
                     t0 = time.monotonic()
                     masks = predictor.predict(frames)
                     self.model_seconds += time.monotonic() - t0
+                    self._sync(predictor, self.count - done - n, done)  # a mid-run fallback
                     if len(masks) != n:
                         raise ResolveError(
                             f"the cutout model returned {len(masks)} matte(s) for {n} frame(s)"
@@ -555,5 +1118,7 @@ class CutoutRun:
                         self.stats.add(done + k, frame, mask)
                         yield sam.upscale_mask(_f(mask), width, height)
                     done += n
+                    self.progress(done, self.count, "cutting out")
+                self.progress(self.count, self.count, "encoding")
             finally:
                 predictor.close()
