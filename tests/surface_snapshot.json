@@ -29099,7 +29099,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Track every person's 2D body pose (17 joints) over a clip range and write an overlay clip (background job).\n\nFinds and tracks the people (RF-DETR, ByteTrack; the tracker restarts at every shot cut, so a\nperson who returns after a cut is a new track), estimates 17 COCO keypoints per person per frame\nwith ViTPose on crops of a decode up to 1920 px, smooths each joint (one-euro, forward and\nbackward so it does not lag; a hidden joint is interpolated and keeps a low score) and writes,\nunder ``output_dir`` (default ``~/Documents/resolve-exports/pose``): one pose file per track (a\nJSON header and an ``.npz`` of arrays), an overlay clip with alpha (ProRes 4444, Rec.709) at the\nsource's size, frame rate and start timecode, and a contact sheet of 12 frames with each person\nnumbered. Returns a ``job_id`` at once; poll ``cutmaster_job_status`` for the paths, ``quality``\n(mean keypoint score, jitter before and after smoothing, frames with nobody), each track's\n``coverage``, ``warm_up_frames``, ``gaps`` (where the tracker lost the person: no pose is drawn\nor keyed there) and ``suspected_id_swaps``, gesture-peak ``markers`` candidates and the\n``place_with`` arguments for ``cutmaster_place_matte``. Open the contact sheet before saying\nanything: ids are numbered there.\n\n``overlay`` is ``skeleton`` (bones and joints), ``glow:<joints>`` or ``trail:<joints>`` (a glowing\ndot, with a fading trail, on the named joints, e.g. ``glow:right_wrist,left_wrist``) or ``none``\n(pose files and sheet only). Then ``cutmaster_attach_joint`` makes a Fusion tool follow one joint.\nJoints are the COCO 17: nose, left_eye, right_eye, left_ear, right_ear, left_shoulder,\nright_shoulder, left_elbow, right_elbow, left_wrist, right_wrist, left_hip, right_hip, left_knee,\nright_knee, left_ankle, right_ankle (left and right are the person's own).\n\nA timeline item gets ``place_with`` for ``cutmaster_place_matte``; a media pool clip does not (a\nclip has no place on the timeline: put it on one and place the overlay against that item). The\noverlay is placed above the source and does not inherit its Inspector transform: the start\nresponse warns when the item has one. At most 4000 frames a run; the overlay's disk size is\nchecked first. Needs ``pip install 'cutmaster-ai[body]'`` and ffmpeg. A file stored rotated\n(a phone portrait clip with a rotation tag) is refused: rotate it upright first. Weights are\ndownloaded once by an explicit command, never inside a call: ``cutmaster-ai models fetch\nvitpose-base``, ``rfdetr-nano`` (or ``rfdetr-small``) and ``yunet`` (the error lists what is\nmissing). Licences: ViTPose, RF-DETR and ByteTrack Apache-2.0, YuNet MIT (``licence`` and\n``licence_note`` in the response). Nothing leaves the machine. About 0.06 s a frame for the\ndetector and decodes plus 0.06 s per person (on a 720p source) and 0.03 s a frame to write a\n720p overlay, on an M4 Pro.",
+      "description": "Track every person's 2D body pose (17 joints) over a clip range and write an overlay clip (background job).\n\nFinds and tracks the people (RF-DETR, ByteTrack; the tracker restarts at every shot cut, so a\nperson who returns after a cut is a new track), estimates 17 COCO keypoints per person per frame\nwith ViTPose on crops of a decode up to 1920 px, smooths each joint (one-euro, forward and\nbackward so it does not lag; a hidden joint is interpolated and keeps a low score) and writes,\nunder ``output_dir`` (default ``~/Documents/resolve-exports/pose``): one pose file per track (a\nJSON header and an ``.npz`` of arrays), an overlay clip with alpha (ProRes 4444, Rec.709) at the\nsource's size, frame rate and start timecode, and a contact sheet of 12 frames with each person\nnumbered. Returns a ``job_id`` at once; poll ``cutmaster_job_status`` for the paths, ``quality``\n(mean keypoint score, jitter before and after smoothing, frames with nobody), each track's\n``coverage``, ``warm_up_frames``, ``gaps`` (where the tracker lost the person: no pose is drawn\nor keyed there) and ``suspected_id_swaps``, gesture-peak ``markers`` candidates and the\n``place_with`` arguments for ``cutmaster_place_matte``. Open the contact sheet before saying\nanything: ids are numbered there.\n\n``overlay`` is ``skeleton`` (bones and joints), ``glow:<joints>`` or ``trail:<joints>`` (a glowing\ndot, with a fading trail, on the named joints, e.g. ``glow:right_wrist,left_wrist``) or ``none``\n(pose files and sheet only). Then ``cutmaster_attach_joint`` makes a Fusion tool follow one joint.\nJoints are the COCO 17: nose, left_eye, right_eye, left_ear, right_ear, left_shoulder,\nright_shoulder, left_elbow, right_elbow, left_wrist, right_wrist, left_hip, right_hip, left_knee,\nright_knee, left_ankle, right_ankle (left and right are the person's own).\n\nA timeline item gets ``place_with`` for ``cutmaster_place_matte``; a media pool clip does not (a\nclip has no place on the timeline: put it on one and place the overlay against that item). The\noverlay is placed above the source and does not inherit its Inspector transform: the start\nresponse warns when the item has one. At most 4000 frames a run; the overlay's disk size is\nchecked first. Needs ``pip install 'cutmaster-ai[body]'`` and ffmpeg. A file stored rotated\n(a phone portrait clip with a rotation tag) is refused: rotate it upright first. Weights are\ndownloaded once by an explicit command, never inside a call: ``cutmaster-ai models fetch\nvitpose-base``, ``rfdetr-nano`` (or ``rfdetr-small``) and ``yunet`` (the error lists what is\nmissing). Licences: ViTPose, RF-DETR and ByteTrack Apache-2.0, YuNet MIT (``licence`` and\n``licence_note`` in the response). Nothing leaves the machine. About 0.06 s a frame for the\ndetector and decodes plus 0.06 s per person (on a 720p source) and 0.03 s a frame to write a\n720p overlay, on an M4 Pro.\n\n``model=\"sam-3d-body\"`` fits a 3D body (SAM 3D Body on the MHR rig; a choice, never the default:\ngated weights, SAM License, ``licence`` and ``licence_note`` in every result) to each tracked person\nand renders ``passes`` at the source's size, frame rate and timecode, as clips with alpha for\n``cutmaster_place_matte``: ``double`` (a grey mesh over the actor, the review view), ``shadow``\n(the body's shadow on a ground plane fitted from the feet, lit by ``light``) and ``holdout`` (the\nbody silhouette, as a matte for a title that should pass behind the person). The camera is\nassumed static. ``body3d`` in the result holds the camera, the ground plane, per person\n``reprojection_px`` (the fit against the 2D pose), ``jitter_mm_per_frame`` before and after\nsmoothing, ``contact_share`` (frames with a foot on the plane), failed frames, one ``place_with`` per\npass, the per-person fit files and a digital-double contact sheet (the mesh and shadow over the\nplate, the light written on each cell). Three-quarter and full-body shots fit best; with the feet out\nof frame the floor and the shadow are guesses and the result says so. The 2D ``overlay`` is off\nin this mode unless asked for. At most 300 frames a run; start with 2 to 3 seconds. Extra\n``pip install 'cutmaster-ai[body3d]'``; weights once, after accepting Meta's terms on Hugging Face (manual approval): ``cutmaster-ai models fetch sam-3d-body``, then\n``cutmaster-ai models fetch sam-3d-body-code``.",
       "name": "cutmaster_track_body",
       "output_schema": {
         "properties": {
@@ -29141,10 +29141,28 @@
             "description": "First frame of the range (offset as above).",
             "type": "integer"
           },
+          "hands": {
+            "default": false,
+            "description": "3D only: also run SAM 3D Body's hand decoders (slower; only for hand work).",
+            "type": "boolean"
+          },
           "last_frame": {
             "default": -1,
             "description": "Last frame, inclusive; -1 = to the end. Run a short range first.",
             "type": "integer"
+          },
+          "light": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "3D only: ``{\"azimuth\": degrees, \"elevation\": degrees, \"opacity\": 0.05 to 1}`` for the\nshadow. Azimuth runs clockwise seen from above: 0 a lamp on the camera's side (shadow\nbehind the person), 90 on the frame's right (shadow to the left), 180 behind the person\n(shadow towards the camera). Elevation 90 is overhead, 10 a low sun. Default 30, 50, 0.6.\nMatch it to the plate's light; the value used is written on the contact sheet."
           },
           "max_cost_usd": {
             "default": 0.0,
@@ -29153,7 +29171,7 @@
           },
           "model": {
             "default": "auto",
-            "description": "``auto`` (``vitpose-base``, Apache-2.0), ``vitpose-plus-small`` or ``vitpose-plus-base``.",
+            "description": "``auto`` (``vitpose-base``, Apache-2.0), ``vitpose-plus-small`` or ``vitpose-plus-base``\nfor 2D pose; ``sam-3d-body`` for the 3D fit (still tracks with ViTPose).",
             "type": "string"
           },
           "output_dir": {
@@ -29162,9 +29180,24 @@
             "type": "string"
           },
           "overlay": {
-            "default": "skeleton",
-            "description": "``skeleton``, ``glow:<joints>``, ``trail:<joints>`` or ``none``.",
+            "default": "",
+            "description": "``skeleton``, ``glow:<joints>``, ``trail:<joints>`` or ``none``. Empty = ``skeleton``\nfor 2D, ``none`` for ``model=\"sam-3d-body\"``, which refuses any other value (the overlay\nclip would want the track the shadow pass takes).",
             "type": "string"
+          },
+          "passes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "3D only: any of ``double``, ``shadow``, ``holdout``; empty = all three. Each is placed\non its own track above the source (``body3d.passes.<name>.place_with``)."
           },
           "people": {
             "default": "all",

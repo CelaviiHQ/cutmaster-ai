@@ -862,6 +862,7 @@ def test_intel_mac_cannot_install_the_torch_extras_and_they_stay_out_of_the_inst
         "diarize",
         "reframe",
         "body",
+        "body3d",
     }
     rec = model_advice.recommend(p, "segment")
     assert rec["use"] is None and "Intel Mac" in rec["models"][0]["reason"]
@@ -1121,6 +1122,7 @@ def test_rosetta_is_treated_like_an_intel_mac():
         "diarize",
         "reframe",
         "body",
+        "body3d",
     }
     assert "Rosetta" in p.extras_unavailable["sam"] and any("arm64 Python" in n for n in p.notes)
     install = model_advice.models_report(p)["install"]["comfortable"] or ""

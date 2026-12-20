@@ -45,7 +45,7 @@ class Speed:
     """How fast a model ran: ``value`` in ``unit`` on ``on``. ``basis`` is measured or estimate."""
 
     value: float
-    unit: str  # "s/frame" (seconds a frame), "frames/s" or "x realtime"
+    unit: str  # "s/frame" (seconds a frame), "s/person-frame" (a person on a frame), "frames/s" or "x realtime"
     basis: str  # "measured" | "estimate"
     on: str  # the hardware it was measured on, e.g. "Apple M4 Pro"
 
@@ -131,7 +131,7 @@ class ModelSpec:
 #: Features whose tool default is not a local model (``diarize``: the Deepgram transcript's labels), so
 #: every row of theirs is an explicit choice, none is a ``default``, and ``recommend`` has no local
 #: model to put forward (``use`` is None); ``models_report`` leaves them out.
-NO_LOCAL_DEFAULT = frozenset({"diarize"})
+NO_LOCAL_DEFAULT = frozenset({"diarize", "body3d"})
 
 #: feature id -> (what it does, the tool that runs it).
 FEATURES: dict[str, tuple[str, str]] = {
@@ -185,6 +185,10 @@ FEATURES: dict[str, tuple[str, str]] = {
     "pose": (
         "2D body pose of every person in a shot, for overlays and joint-driven effects (ViTPose)",
         "cutmaster_track_body, cutmaster_attach_joint",
+    ),
+    "body3d": (
+        "3D body fit per person for digital doubles, shadows and holdouts (SAM 3D Body, by choice)",
+        "cutmaster_track_body (model=sam-3d-body)",
     ),
 }
 
@@ -1017,6 +1021,68 @@ MODELS: tuple[ModelSpec, ...] = (
         note=(
             "a choice: no better than vitpose-base on the test clips and slower; the same dataset caveat as "
             "ViTPose++ small"
+        ),
+    ),
+    # --- 3D body fit: utils.body3d. SAM 3D Body (ViT-H checkpoint) on the MHR rig. Gated on Hugging Face
+    # (manual approval), SAM License, a choice only. The model's code has no package, so a pinned GitHub
+    # archive is a second row that `models fetch` downloads and checks. The DINOv3 checkpoint is not offered:
+    # its backbone is loaded with torch.hub from GitHub at run time. ---
+    ModelSpec(
+        id="sam-3d-body",
+        feature="body3d",
+        label="SAM 3D Body (ViT-H, MHR rig)",
+        extra="body3d",
+        licence="SAM License",
+        choice_only=True,
+        licence_note=(
+            "SAM 3D Body is under Meta's SAM License: commercial use is allowed, with conditions "
+            "(redistribution carries the licence; no military, weapons, ITAR or espionage use). The MHR "
+            "body rig it fits is Apache-2.0."
+        ),
+        repo="facebook/sam-3d-body-vith",
+        revision="f7f4ba4f67739e297f291639afb7c59041745367",
+        gated=True,
+        required_files=("model.ckpt", "model_config.yaml", "assets/mhr_model.pt"),
+        size_gb=2.39,
+        peak_ram_gb=7.3,  # process memory, mps, body decoder only; 2.5 GB of it the GPU's driver memory
+        min_ram_gb=16,
+        rec_ram_gb=32,
+        min_vram_gb=8,
+        rec_vram_gb=16,
+        devices=_T,
+        min_tier="standard",
+        speed={"mps": Speed(0.5, "s/person-frame", "measured", _M4)},
+        estimated=("min_ram_gb", "rec_ram_gb", "min_vram_gb", "rec_vram_gb"),
+        note=(
+            "gated on Hugging Face with manual approval: request access on the model page and log in "
+            "(hf auth login), then `cutmaster-ai models fetch sam-3d-body`, then `cutmaster-ai models fetch sam-3d-body-code`. The speed is "
+            "measured on an M4 Pro on mps (fp32, body decoder only): 0.23 to 0.5 s per person per frame, 1.2 s "
+            "with hands=True; 16 s on the CPU, which is only for a few frames. Peak memory about 7.3 GB. "
+            "Per person per frame."
+        ),
+    ),
+    ModelSpec(
+        id="sam-3d-body-code",
+        feature="body3d",
+        label="SAM 3D Body source code (pinned commit)",
+        extra="body3d",
+        licence="SAM License",
+        choice_only=True,
+        licence_note="Meta's SAM License, the same terms as the weights.",
+        url=(
+            "https://github.com/facebookresearch/sam-3d-body/archive/"
+            "b5c765a0d89d789985e186d396315e7590887b94.zip"
+        ),
+        sha256="58886285808df91b36f27216a58f76af7fc4770e1f94a3be612334ca69d64ef1",
+        size_gb=0.0235,
+        min_ram_gb=1,
+        rec_ram_gb=2,
+        devices=_T,
+        min_tier="standard",
+        estimated=("min_ram_gb", "rec_ram_gb"),
+        note=(
+            "Meta's inference code, which has no pip package: unpacked from the cache for a run, never "
+            "fetched during one. A GitHub archive can change bytes; a hash mismatch refuses the download."
         ),
     ),
 )

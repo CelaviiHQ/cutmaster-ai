@@ -806,6 +806,9 @@ def test_bad_arguments_are_refused_before_resolve_is_read(monkeypatch):
 
 
 def test_missing_weights_say_which_fetch_commands_to_run(monkeypatch):
+    monkeypatch.setattr(
+        body_track, "_source_range", lambda *a: ({}, 0, 4, 5, "01:00:00:00")
+    )  # the range check runs first
     monkeypatch.setattr(body_track.pose, "pose_status", lambda: {"available": True, "missing": []})
     monkeypatch.setattr(body_track, "_pose_cached", lambda m: False)
     monkeypatch.setattr(
@@ -820,6 +823,9 @@ def test_missing_weights_say_which_fetch_commands_to_run(monkeypatch):
 
 
 def test_a_missing_extra_names_what_is_missing(monkeypatch):
+    monkeypatch.setattr(
+        body_track, "_source_range", lambda *a: ({}, 0, 4, 5, "01:00:00:00")
+    )  # the range check runs first
     monkeypatch.setattr(
         body_track.pose, "pose_status", lambda: {"available": False, "missing": ["rfdetr"]}
     )
@@ -1116,6 +1122,9 @@ def test_the_warm_up_is_a_stage_of_its_own(tmp_path, out_dirs, monkeypatch):
 
 
 def test_a_missing_extra_and_missing_weights_name_the_models_that_were_picked(monkeypatch):
+    monkeypatch.setattr(
+        body_track, "_source_range", lambda *a: ({}, 0, 4, 5, "01:00:00:00")
+    )  # the range check runs first
     monkeypatch.setattr(
         body_track.pose, "pose_status", lambda: {"available": False, "missing": ["torch"]}
     )

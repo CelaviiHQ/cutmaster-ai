@@ -152,6 +152,22 @@ body = [
     "pillow>=10.0",
     "huggingface-hub>=0.25",
 ]
+body3d = [
+    "cutmaster-ai[body]",  # the person boxes and 2D pose the 3D fit is checked against
+    "numpy>=1.26",
+    "torch>=2.4",
+    "scipy>=1.11",  # zero-phase smoothing of the fit (utils/bodyfit.py)
+    "moderngl>=5.12",  # headless OpenGL 3.3 renderer for the passes (MIT; utils/bodyrender.py)
+    "opencv-python>=4.10",
+    # SAM 3D Body's own imports (utils/body3d.py); Meta's code has no package, see utils/body3d.py
+    "yacs>=0.1.8",
+    "roma>=1.5",
+    "einops>=0.8",
+    "timm>=1.0",
+    "omegaconf>=2.3",
+    "pytorch-lightning>=2.5",
+    "braceexpand>=0.1.7",  # imported by Meta's data/utils/io.py (MIT)
+]
 all = [
     "cutmaster-ai[ai,interchange,panel,qc]",
 ]

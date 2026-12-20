@@ -206,6 +206,21 @@ EXTRA_REQUIREMENTS: dict[str, tuple[tuple[str, str, str | None], ...]] = {
         ("PIL", "pillow", "10.0"),
         ("numpy", "numpy", "1.26"),
     ),
+    # 3D body fit: SAM 3D Body's own code on top of the body extra, and a headless OpenGL renderer
+    "body3d": (
+        ("torch", "torch", "2.4"),
+        ("scipy", "scipy", "1.11"),
+        ("moderngl", "moderngl", "5.12"),
+        ("cv2", "opencv-python", None),
+        ("yacs", "yacs", "0.1.8"),
+        ("roma", "roma", "1.5"),
+        ("einops", "einops", "0.8"),
+        ("timm", "timm", "1.0"),
+        ("omegaconf", "omegaconf", "2.3"),
+        ("pytorch_lightning", "pytorch-lightning", "2.5"),
+        ("braceexpand", "braceexpand", "0.1.7"),
+        ("numpy", "numpy", "1.26"),
+    ),
 }
 EXTRA_MODULES: dict[str, tuple[str, ...]] = {
     extra: tuple(module for module, _, _ in reqs) for extra, reqs in EXTRA_REQUIREMENTS.items()
@@ -224,6 +239,7 @@ _TORCH_EXTRAS = (
     "diarize",
     "reframe",
     "body",
+    "body3d",
 )
 
 _GB = 1024**3

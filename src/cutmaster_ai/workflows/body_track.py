@@ -40,6 +40,9 @@ from ..resolve import _boilerplate, _ser
 from ..tools import fusion as fu
 from ..tools import fusion_anim as fa
 from ..utils import (
+    body3d,
+    bodyfit,
+    bodypasses,
     jobs,
     machine,
     matte,
@@ -78,6 +81,45 @@ _TYPICAL_PEOPLE = 2
 MAX_FRAMES = 4000
 #: Bytes a ProRes 4444 overlay frame takes per pixel (163 KB for 1280x720, measured), for the disk check.
 _OVERLAY_BYTES_PER_PIXEL = 0.18
+#: Bytes a person's 3D fit takes per frame on disk (vertices as float16, compressed), for the disk check.
+_FIT_BYTES_PER_FRAME = 250_000
+#: The most frames a 3D run takes (a fit is about half a second a person a frame, and each frame's mesh is held in memory
+#: until the track is smoothed).
+MAX_FRAMES_3D = 300
+#: Seconds a frame costs with SAM 3D Body, a person, on an M4 Pro on mps, body decoder only: measured 0.23 to
+#: 0.51 over five clips (1.2 with ``hands=True``); the estimate takes the top of that range.
+_BODY3D_S_PER_PERSON = 0.5
+#: Measured on the same clips: the fit is about 32 times slower on the CPU (16 s a person-frame) and 2.4 times
+#: slower with the hand decoder on (1.2 s a person-frame on mps).
+_BODY3D_CPU_FACTOR, _BODY3D_HANDS_FACTOR = 32.0, 2.4
+
+
+def _body3d_s_per_person(device: str, hands: bool) -> float:
+    """Seconds one person-frame of the 3D fit takes on ``device``, with or without the hand decoder."""
+    return (
+        _BODY3D_S_PER_PERSON
+        * (_BODY3D_CPU_FACTOR if device == "cpu" else 1.0)
+        * (_BODY3D_HANDS_FACTOR if hands else 1.0)
+    )
+
+
+def _place_with(spec: dict, matte_path: str, **extra) -> dict:
+    """The arguments for ``cutmaster_place_matte``. It names the timeline the job ran on, so the call
+    still finds the item when another timeline has become the current one."""
+    out = {
+        "tool": "cutmaster_place_matte",
+        "matte_clip": matte_path,
+        "source": spec["source_id"],
+        "first_frame": spec["first"],
+        **extra,
+    }
+    if spec.get("timeline_id"):
+        out["timeline"] = spec["timeline_id"]
+    return out
+
+
+#: Seconds a frame of 1280x720 costs per rendered pass (measured on the proxy mesh: the shadow 12 taps).
+_PASS_S_PER_PIXEL = 4.0e-8
 #: ViTPose reads crops of the person from a decode up to this long side (the detector sees at most
 #: ``reframe.DECODE_MAX``): a person 100 px tall in the detector's frame is 200 px tall here.
 POSE_DECODE_MAX = 1920
@@ -89,6 +131,8 @@ LICENCES = {
     "tracker": "Apache-2.0",
     "faces": "MIT",
 }
+LICENCES_3D = {"body3d": body3d.LICENCE, "body_rig": body3d.MHR_LICENCE, "renderer": "MIT"}
+LICENCE_NOTE_3D = body3d.LICENCE_NOTE
 LICENCE_NOTE = (
     "ViTPose (the checkpoints and code) is Apache-2.0, RF-DETR and ByteTrack are Apache-2.0, YuNet "
     "is MIT. ViTPose base was trained on COCO (CC BY 4.0 annotations); the ViTPose++ choices also "
@@ -127,7 +171,9 @@ _PROGRESS_UNITS = 1000
 _OVERLAY_SHARE = 0.30
 
 
-def _analysis_end(with_overlay: bool) -> float:
+def _analysis_end(with_overlay: bool, with_3d: bool = False) -> float:
+    if with_3d:  # the fit dominates the analysis; the passes and the sheet take the rest
+        return 0.40 if with_overlay else 0.55
     return 0.63 if with_overlay else 0.88
 
 
@@ -328,6 +374,34 @@ def _load_models(spec: dict):
         return load_models(spec["detector"], "cpu"), make_pose(spec["model"], "cpu"), "cpu", notes
 
 
+def _load_body3d(spec: dict, device: str, notes: list[str]):
+    """The SAM 3D Body estimator (``spec['body3d']['load']`` in tests), or None for a 2D run. An Apple
+    GPU failure retries on the CPU and says so."""
+    cfg = spec.get("body3d")
+    if not cfg:
+        return None
+    make = cfg.get("load") or body3d.Body3DEstimator
+    try:
+        return make(device, hands=cfg["hands"])
+    except (
+        body3d.Body3DDeviceError
+    ) as exc:  # the estimator says "not on this device": retry on the CPU
+        if device == "cpu":
+            raise
+        notes.append(f"{body3d.scrub(exc)}; ran on cpu")
+        return make("cpu", hands=cfg["hands"])
+    except ResolveError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a loader that raises a bare error is retried on the CPU too
+        if device == "cpu":
+            raise
+        notes.append(
+            f"SAM 3D Body failed on {device} ({type(exc).__name__}: {body3d.scrub(exc)[:120]}); "
+            "ran on cpu"
+        )
+        return make("cpu", hands=cfg["hands"])
+
+
 def _find_cuts(spec: dict, warnings: list[str]) -> tuple[list[int], int]:
     """``(cuts, pre_roll)``: the shot-cut file frames inside the range, and how many file frames before
     the range can be tracked as warm-up (up to ``PREROLL_FRAMES`` analysis frames, none from before the
@@ -374,12 +448,14 @@ def _run_models(spec: dict, cuts: list[int], pre: int, warnings: list[str]) -> d
     total = max(1, -(-count // step))
     pre_k = pre // step
     picks = _sheet_offsets(total)
-    end = _analysis_end(spec["overlay"]["style"] != "none")
+    end = _analysis_end(spec["overlay"]["style"] != "none", bool(spec.get("body3d")))
 
     by_key: dict[tuple[int, int], pose.BodyTrack] = {}
+    fits: dict[tuple[int, int], bodyfit.FitSeries] = {}
     thumbs: dict[int, object] = {}
     analysed = empty = persons = 0
-    t_pose = 0.0
+    t_pose = t_3d = 0.0
+    est3d = None
     waiting = time.monotonic()
     _stage(0.0, "waiting for another model to finish")
     with model_lock.RUN_LOCK:
@@ -389,6 +465,7 @@ def _run_models(spec: dict, cuts: list[int], pre: int, warnings: list[str]) -> d
         warnings += notes
         hi_frames = None
         try:
+            est3d = _load_body3d(spec, device, warnings)
             if use_hi:
                 hi_frames = reframe.iter_frames(
                     spec["path"], first_file - pre, count + pre, info, afps, hi
@@ -451,6 +528,21 @@ def _run_models(spec: dict, cuts: list[int], pre: int, warnings: list[str]) -> d
                                 )
                             ]
                         )
+                    if est3d is not None:
+                        t0 = time.monotonic()
+                        bodies = est3d.estimate(pose_rgb, boxes)
+                        t_3d += time.monotonic() - t0
+                        for tid, body in zip(ids, bodies, strict=True):
+                            series = fits.setdefault((fr.shot, tid), bodyfit.FitSeries())
+                            series.add(
+                                offset,
+                                body["verts"],
+                                body["cam_t"],
+                                body["focal"] * to_src[0],
+                                body["kp3d"],
+                                np.asarray(body["kp2d"]) * np.asarray(to_src),
+                                by_key[(fr.shot, tid)].boxes[-1],
+                            )
                 _stage(
                     end * (pre_k + min(analysed, total)) / (total + pre_k),
                     "finding people and joints",
@@ -461,8 +553,15 @@ def _run_models(spec: dict, cuts: list[int], pre: int, warnings: list[str]) -> d
             close = getattr(estimator, "close", None)
             if close is not None:
                 close()
+            if est3d is not None:
+                warnings += list(getattr(est3d, "notes", []))  # a mid-run move to the CPU
+                if getattr(est3d, "close", None):
+                    est3d.close()
     return {
         "by_key": by_key,
+        "fits": fits,
+        "t_3d": t_3d,
+        "body3d_faces": getattr(est3d, "faces", None),
         "thumbs": thumbs,
         "analysed": analysed,
         "empty": empty,
@@ -551,6 +650,346 @@ def _write_track(tr: pose.BodyTrack, spec: dict, pose_dir: str, report: dict) ->
     return path
 
 
+def _write_fit(fit: bodyfit.BodyFit, spec: dict, fit_dir: str, faces) -> str:
+    """One person's smoothed 3D fit as ``<stem>-fit-track-N.json`` beside ``.npz`` (vertices as float16)."""
+    base = f"{spec['stem']}-fit-track-{fit.number}"
+    np.savez_compressed(
+        os.path.join(fit_dir, f"{base}.npz"),
+        verts=np.asarray(fit.verts, np.float16),
+        cam_t=np.asarray(fit.cam_t, np.float32),
+        focal=np.asarray(fit.focal, np.float32),
+        kp3d=np.asarray(fit.kp3d, np.float32),
+        kp2d=np.asarray(fit.kp2d, np.float32),
+        ok=np.asarray(fit.ok, bool),
+        contacts=np.asarray(fit.contacts if fit.contacts is not None else [], bool),
+        snap=np.asarray(fit.snap if fit.snap is not None else [], np.float32),
+        faces=np.asarray(faces, np.int32),
+    )
+    path = os.path.join(fit_dir, f"{base}.json")
+    _write_json(
+        path,
+        {
+            "version": 1,
+            "kind": "cutmaster-body-fit",
+            "rig": "MHR (Momentum Human Rig), 70 keypoints, LOD 1 mesh",
+            "coords": "camera system (x right, y down, z forward), metres; vertex = verts + cam_t; "
+            "pixel = focal * X / Z + frame centre; arrays hold one row per frame of span",
+            "arrays": f"{base}.npz",
+            "model": body3d.REGISTER_ID,
+            "licence": body3d.LICENCE,
+            "source": {
+                "path": spec["path"],
+                "id": spec["source_id"],
+                "file_first": spec["file_first"],
+                "fps": spec["fps"],
+                "width": spec["info"]["width"],
+                "height": spec["info"]["height"],
+            },
+            "range": {"first_frame": spec["first"], "frames": spec["count"]},
+            "track": fit.number,
+            "span": list(fit.span),
+            "failed_frames": fit.failed,
+            "bridged_frames": fit.filled,
+            "ground": fit.ground,
+            "metrics": fit.metrics,
+        },
+    )
+    return path
+
+
+#: A floor resting on at least this many foot points is a good plane, whatever the person does.
+_WELL_SUPPORTED_POINTS = 50
+
+
+def _contact_warning(label: str, share: float | None, ground: dict | None) -> str | None:
+    """The warning for a person whose foot is rarely on the floor, or None. A person who is airborne
+    (a cartwheel) has few contacts on a floor that is itself well fitted; that is not a bad floor."""
+    if share is None or share >= 0.2:
+        return None
+    if (
+        ground
+        and ground.get("source") in ("feet", "shared")
+        and int(ground.get("support", 0)) >= _WELL_SUPPORTED_POINTS
+    ):
+        return None
+    return (
+        f"{label}: a foot is on the ground plane on only {share:.0%} of frames and the plane rests on "
+        "few foot points, so the plane and the shadow are a guess (feet out of frame, or a camera that "
+        "moves); look at the sheet before using the shadow"
+    )
+
+
+def _ground_by_shot(fits, shots, fps: float, size) -> dict:
+    """Fit a floor for each shot (a cut can change the camera) and share it only inside its shot.
+
+    Inside a shot the best-supported person (feet in the picture first, then most supporting foot points)
+    gives the floor's direction and height; everyone else keeps that direction and gets their own height.
+    Returns ``{shot: the fit whose floor the shot uses, or None}``.
+    """
+    best = {}
+    for shot in sorted(set(shots)):
+        group = [f for f, sh in zip(fits, shots, strict=True) if sh == shot]
+        for fit in group:
+            bodyfit.fit_ground(fit, fps, frame_size=size)
+        chosen = max(
+            (f for f in group if f.ground),
+            key=lambda f: (f.ground["source"] == "feet", f.ground["support"], int(f.ok.sum())),
+            default=None,
+        )
+        for fit in group:
+            if fit is not chosen and chosen is not None:
+                bodyfit.fit_ground(fit, fps, plane=chosen.ground, frame_size=size)
+        best[shot] = chosen
+    return best
+
+
+def _fit_and_render(spec: dict, run: dict, kept, warnings: list[str], a_end: float) -> dict:
+    """Smooth each kept person's raw 3D fits, ground them, write the fit files, render the passes and
+    the digital-double sheet. Returns the ``body3d`` result block. When a step fails, every file this
+    call wrote (fit files, pass clips) is removed before the error is raised."""
+    written: list[str] = []
+    try:
+        return _fit_and_render_inner(spec, run, kept, warnings, a_end, written)
+    except BaseException:
+        for path in written:
+            with contextlib.suppress(OSError):
+                os.remove(path)
+        raise
+
+
+def _fit_and_render_inner(
+    spec: dict, run: dict, kept, warnings: list[str], a_end: float, written: list[str]
+) -> dict:
+    cfg = spec["body3d"]
+    info, fps, count = spec["info"], spec["fps"], spec["count"]
+    _stage(a_end, "smoothing the 3D fits")
+    fits: list[bodyfit.BodyFit] = []
+    shots: list[int] = []
+    size = (info["width"], info["height"])
+    for tr in kept:
+        series = run["fits"].get((tr.shot, tr.local_id))
+        if series is None or not series.frames:
+            warnings.append(f"track {tr.number}: SAM 3D Body gave no fit on any frame")
+            continue
+        fit = bodyfit.smooth_fit(
+            tr.number,
+            series,
+            fps,
+            step=spec["step"],
+            pose_xy=tr.xy,
+            pose_conf=tr.conf,
+            pose_span=tr.span,
+            frame_size=size,
+            end=count - 1,
+        )
+        if not fit.ok.any():
+            reasons = sorted(set(fit.metrics.get("reasons", {}).values()))
+            warnings.append(
+                f"track {tr.number}: no 3D fit survived ({'; '.join(reasons[:3]) or 'all failed'})"
+            )
+            continue
+        fits.append(fit)
+        shots.append(tr.shot)
+    best_by_shot = _ground_by_shot(fits, shots, fps, size)
+    best = next((b for _, b in sorted(best_by_shot.items()) if b is not None), None)
+    faces = run["body3d_faces"]
+    fit_dir = os.path.join(spec["out_dir"], "fit")
+    os.makedirs(fit_dir, exist_ok=True)
+    rows = []
+    for fit, shot in zip(fits, shots, strict=True):
+        rows.append(
+            {
+                "track": fit.number,
+                "first_frame": spec["first"] + fit.span[0],
+                "last_frame": spec["first"] + fit.span[1],
+                "fitted_frames": int(fit.ok.sum()),
+                "failed_frames": [spec["first"] + f for f in fit.failed],
+                "bridged_frames": [spec["first"] + f for f in fit.filled],
+                "held_tail_frames": fit.metrics.get("held_tail_frames", 0),
+                "smoothing": fit.metrics.get("smoothing"),
+                "reprojection_px": fit.metrics.get("reprojection_px"),
+                "jitter_mm_per_frame": fit.metrics["jitter_mm_per_frame"],
+                "contact_share": fit.metrics.get("contact_share"),
+                "feet_seen_share": fit.metrics.get("feet_seen_share"),
+                "ground": fit.ground,
+                "shot": shot,
+                "fit_json": _write_fit(fit, spec, fit_dir, faces),
+            }
+        )
+        written += [rows[-1]["fit_json"], rows[-1]["fit_json"][: -len(".json")] + ".npz"]
+    for row in rows:
+        label = f"track {row['track']}"
+        if row["failed_frames"]:
+            shown = row["failed_frames"][:6]
+            warnings.append(
+                f"{label}: no usable 3D fit on {len(row['failed_frames'])} frame(s) {shown}"
+                + (" ..." if len(row["failed_frames"]) > 6 else "")
+                + ": nothing is drawn there"
+            )
+        if row["bridged_frames"]:
+            shown = row["bridged_frames"][:6]
+            warnings.append(
+                f"{label}: no usable 3D fit on {len(row['bridged_frames'])} frame(s) {shown}"
+                + (" ..." if len(row["bridged_frames"]) > 6 else "")
+                + ": bridged from the frames either side, so the double is drawn there"
+            )
+        if row["held_tail_frames"]:
+            warnings.append(
+                f"{label}: the last {row['held_tail_frames']} frame(s) of the range come after the last "
+                "analysed frame (analysis_fps is below the frame rate): the last fit is held to the end"
+            )
+        if row["smoothing"]:
+            warnings.append(
+                f"{label}: smoothing was {row['smoothing']}; its jitter figure is the raw one"
+            )
+        note = _contact_warning(label, row["contact_share"], row["ground"])
+        if note:
+            warnings.append(note)
+    seen_share = [f.metrics.get("feet_seen_share", 0.0) for f in fits]
+    if fits and sum(seen_share) / len(seen_share) < 0.5:
+        warnings.append(
+            "the feet are out of frame on most frames (waist-up or closer): SAM 3D Body still puts a "
+            "whole body there, but the floor, the shadow and the lower body are guesses"
+            + (
+                " (the floor was taken from the body mesh itself, not from any foot in the picture)"
+                if best is not None and best.ground["source"] != "feet"
+                else ""
+            )
+            + "; the upper body is what the fit sees"
+        )
+
+    out: dict = {
+        "model": body3d.REGISTER_ID,
+        "licence": body3d.LICENCE,
+        "rig_licence": body3d.MHR_LICENCE,
+        "licence_note": body3d.LICENCE_NOTE,
+        "camera": {
+            "mode": "static",
+            "focal_px": round(float(np.median([float(np.median(f.focal[f.ok])) for f in fits])), 1)
+            if fits
+            else None,
+            "note": "the camera is assumed locked off, with the lens the model assumes (focal "
+            "length from the picture's diagonal); a moving camera makes the double and the shadow "
+            "drift, and the sheet shows it",
+        },
+        "ground": best.ground if best else None,  # the first shot's; "grounds" has every shot's
+        "grounds": [
+            {"shot": shot, **b.ground} for shot, b in sorted(best_by_shot.items()) if b is not None
+        ],
+        "light": cfg["light"],
+        "hands": cfg["hands"],
+        "tracks": rows,
+        "passes": {},
+        "contact_sheet": None,
+        "quality": None,
+    }
+    if fits:
+        weights = [int(f.ok.sum()) for f in fits]
+
+        def mean_of(values):
+            pairs = [(v, w) for v, w in zip(values, weights, strict=True) if v is not None]
+            return (
+                round(sum(v * w for v, w in pairs) / sum(w for _, w in pairs), 2) if pairs else None
+            )
+
+        out["quality"] = {
+            "reprojection_px": mean_of([r["reprojection_px"] for r in rows]),
+            "jitter_mm_per_frame": {
+                "before": mean_of([r["jitter_mm_per_frame"]["before"] for r in rows]),
+                "after": mean_of([r["jitter_mm_per_frame"]["after"] for r in rows]),
+                "unit": "mean 3D joint speed, mm per frame",
+            },
+            "contact_share": mean_of([r["contact_share"] for r in rows]),
+            "fitted_frames": sum(weights),
+            "failed_frames": sum(len(r["failed_frames"]) for r in rows),
+            "bridged_frames": sum(len(r["bridged_frames"]) for r in rows),
+        }
+        heights = [b[3] - b[1] for t in kept for b in t.boxes if len(b) == 4]
+        rp = out["quality"]["reprojection_px"]
+        if rp is not None and heights and rp > 0.08 * float(np.median(heights)):
+            warnings.append(
+                f"the fitted joints lie {rp} px from the 2D pose on average (over 8% of the person's "
+                "height): the double may not sit on the person; check the sheet"
+            )
+    passes = spec["body3d"]["passes"]
+    if fits and "shadow" in passes:
+        for shot_no, b in sorted(best_by_shot.items()):
+            if b is not None and not bodyfit.floor_usable(b.ground):
+                warnings.append(
+                    f"shot {shot_no}: the floor plane passes {b.ground['camera_height_m']} m from the "
+                    "camera (under "
+                    f"{bodyfit.MIN_CAMERA_HEIGHT_M} m), which is a bad fit and not a floor (an airborne "
+                    "person or too few foot points); no shadow is cast for that shot"
+                )
+    if fits and passes:
+        usable = any(bodyfit.floor_usable(f.ground) for f in fits)
+        names = [n for n in passes if n != "shadow" or usable]
+        if len(names) != len(passes):
+            warnings.append(
+                "no floor could be fitted (fewer than 3 usable frames on every person), so the "
+                "shadow pass was not rendered"
+                if best is None
+                else "the shadow pass was not rendered: the floor plane passes too close to the camera "
+                "to be a floor on every shot (see the warnings above)"
+            )
+        elif "shadow" in names:
+            for shot_no, b in sorted(best_by_shot.items()):
+                height = (b.ground or {}).get("camera_height_m") if b is not None else None
+                if height is not None and height < bodyfit.LOW_CAMERA_M:
+                    warnings.append(
+                        f"shot {shot_no}: the camera is only {height} m above the floor, so the floor is "
+                        "seen almost edge-on and the cast shadow will be a thin sliver at the bottom of "
+                        "the frame; look at the sheet, or light it from the side (light azimuth near "
+                        "90 or 270)"
+                    )
+        share = 0.9 - a_end - (_OVERLAY_SHARE if spec["overlay"]["style"] != "none" else 0.0)
+        base = a_end + (_OVERLAY_SHARE if spec["overlay"]["style"] != "none" else 0.0)
+        clips = bodypasses.render_clips(
+            fits,
+            width=info["width"],
+            height=info["height"],
+            faces=faces,
+            fps=fps,
+            count=count,
+            start_tc=spec["start_tc"],
+            out_dir=spec["out_dir"],
+            stem=spec["stem"],
+            passes=names,
+            light=cfg["light"],
+            progress=lambda frac, stage: _stage(base + share * frac, stage),
+        )
+        written += [c["path"] for c in clips.values()]
+        track_base = spec.get("track_base")
+        for n, name in enumerate(clips):
+            place = None
+            if spec["source_kind"] == "item":
+                place = _place_with(
+                    spec,
+                    clips[name]["path"],
+                    **({"track_index": track_base + n} if track_base else {}),
+                )
+            clips[name]["place_with"] = place
+        out["passes"] = clips
+        if spec["source_kind"] != "item":
+            warnings.append(
+                "the source is a media pool clip, not a timeline item: there is nothing to place the "
+                "passes above. Put the clip on a timeline, then place each pass with "
+                "cutmaster_place_matte against that item"
+            )
+    if fits and run["thumbs"]:
+        _stage(0.92, "making the digital-double sheet")
+        out["contact_sheet"] = bodypasses.double_sheet(
+            run["thumbs"],
+            fits,
+            run["scale"],
+            os.path.join(spec["out_dir"], f"{spec['stem']}-body3d-sheet.jpg"),
+            faces=faces,
+            source_size=(info["width"], info["height"]),
+            light=cfg["light"],
+        )
+    return out
+
+
 def _track_job(spec: dict) -> dict:
     """Runs on the job thread: detect, track, pose, smooth, then write the files. No Resolve call."""
     started = time.monotonic()
@@ -562,7 +1001,7 @@ def _track_job(spec: dict) -> dict:
     first_file = spec["file_first"] + spec["first"]
     shot_starts = [0, *(c - first_file for c in cuts)]
     ov = spec["overlay"]
-    a_end = _analysis_end(ov["style"] != "none")
+    a_end = _analysis_end(ov["style"] != "none", bool(spec.get("body3d")))
     _stage(a_end, "smoothing the joints")
     kx, ky = run["scale"]
     analysed, empty, persons = run["analysed"], run["empty"], run["persons"]
@@ -658,14 +1097,7 @@ def _track_job(spec: dict) -> dict:
             "colour": "Rec.709, limited range, tagged",
             "alpha_mode": "straight (Resolve reads it back as 'Alpha mode: Straight' when imported)",
             "readback": written["readback"],
-            "place_with": {
-                "tool": "cutmaster_place_matte",
-                "matte_clip": written["path"],
-                "source": spec["source_id"],
-                "first_frame": spec["first"],
-            }
-            if place_ok
-            else None,
+            "place_with": _place_with(spec, written["path"]) if place_ok else None,
         }
         if not place_ok:
             warnings.append(
@@ -697,6 +1129,12 @@ def _track_job(spec: dict) -> dict:
     markers = [m for t in kept for m in pose.gesture_peaks(t, fps)]
     for m in markers:
         m["frame"] = spec["first"] + m["frame"]
+    body3d_out = None
+    if spec.get("body3d") and kept:
+        body3d_out = _fit_and_render(spec, run, kept, warnings, a_end)
+        sheet_at = max(
+            sheet_at, 0.93
+        )  # the passes and the double sheet took the share after the analysis
     index = {
         "version": 2,
         "kind": "cutmaster-body-pose-index",
@@ -708,6 +1146,7 @@ def _track_job(spec: dict) -> dict:
     _stage(sheet_at + 0.04, "writing the pose index")
     _write_json(index_path, index)
     total_s = time.monotonic() - started - run["waited"]
+    is3d = bool(spec.get("body3d"))
     return {
         "tracks": files,
         "pose_index": index_path,
@@ -723,8 +1162,9 @@ def _track_job(spec: dict) -> dict:
             "tracker": "bytetrack",
             "device": run["device"],
         },
-        "licence": LICENCES,
-        "licence_note": LICENCE_NOTE,
+        "licence": {**LICENCES, **LICENCES_3D} if is3d else LICENCES,
+        "licence_note": f"{LICENCE_NOTE} {LICENCE_NOTE_3D}" if is3d else LICENCE_NOTE,
+        "body3d": body3d_out,
         "frames": count,
         "analysed_frames": analysed,
         "waited_for_another_model": round(run["waited"], 2),
@@ -734,11 +1174,21 @@ def _track_job(spec: dict) -> dict:
             "pose_per_person": round(run["t_pose"] / persons, 4) if persons else None,
             "overlay": round(overlay_s, 2),
             "overlay_per_frame": round(overlay_s / count, 4) if overlay_s else None,
+            "fit_3d": round(run["t_3d"], 2) if is3d else None,
+            "fit_3d_per_person": round(run["t_3d"] / persons, 3) if is3d and persons else None,
         },
         "place_with": overlay_out["place_with"] if overlay_out else None,
         "warnings": warnings,
         "next": (
-            "look at contact_sheet first (each person is numbered), then place the overlay with "
+            "look at body3d.contact_sheet first (the grey double over the plate, each person "
+            "numbered, the light written on it), read body3d.quality, then place each pass with "
+            "cutmaster_place_matte (body3d.passes.<name>.place_with)"
+            if body3d_out and body3d_out["passes"] and spec["source_kind"] == "item"
+            else "look at body3d.contact_sheet first, read body3d.quality, then put the clip on a "
+            "timeline and place each pass with cutmaster_place_matte against that item (a media pool "
+            "clip has no place_with)"
+            if body3d_out and body3d_out["passes"]
+            else "look at contact_sheet first (each person is numbered), then place the overlay with "
             "cutmaster_place_matte or drive a Fusion input with cutmaster_attach_joint"
             if sheet
             else "place the overlay with cutmaster_place_matte or drive a Fusion input with "
@@ -769,7 +1219,7 @@ def track_body(
     last_frame: int = -1,
     people: str = "all",
     model: str = "auto",
-    overlay: str = "skeleton",
+    overlay: str = "",
     analysis_fps: float = 0.0,
     detector: str = "auto",
     device: str = "auto",
@@ -777,6 +1227,9 @@ def track_body(
     timeline: str = "",
     backend: str = "local",
     max_cost_usd: float = 0.0,
+    passes: list[str] | None = None,
+    light: dict | None = None,
+    hands: bool = False,
     _job_extras: dict | None = None,
 ) -> dict:
     """The plain function behind ``cutmaster_track_body``; starts the job, returns its id."""
@@ -800,20 +1253,62 @@ def track_body(
             f"last_frame={first_frame}) or leave last_frame at -1 for the end"
         )
     wanted = _parse_people(people)
-    ov = pose_draw.parse_overlay(overlay)
-    model_id = pose.model_id_of(model)
+    is3d = (model or "").strip().lower() == body3d.REGISTER_ID
+    if not is3d and (passes or light or hands):
+        raise InvalidAddress(
+            "passes, light and hands belong to the 3D fit: add model='sam-3d-body' (a choice: gated "
+            "weights, SAM License), or drop them for the 2D pose"
+        )
+    # the 2D overlay is the 2D model's output; a 3D run writes its passes instead. The overlay would also
+    # want the track above the source, which the shadow pass already has, and place_matte refuses an
+    # occupied span, so the two are not offered together.
+    if is3d and (overlay or "none").strip().lower() != "none":
+        raise InvalidAddress(
+            f"overlay={overlay!r} is the 2D model's clip; a 3D run writes its passes (shadow, double, "
+            "holdout) instead. Run once with model='auto' for the skeleton, glow or trail overlay, or "
+            "leave overlay empty here"
+        )
+    ov = pose_draw.parse_overlay("none" if is3d else (overlay or "skeleton"))
+    model_id = (
+        pose.DEFAULT_MODEL if is3d else pose.model_id_of(model)
+    )  # 3D still tracks with ViTPose
     detector_id = _choose_detector(detector)
     device = reframe.pick_device(device)  # refuses a bad device name now; resolves auto
-    if not _job_extras:  # tests inject loaders; a real run needs the extra and the weights
-        _preflight(model_id, detector_id)
-
+    cfg3d = None
+    if is3d:
+        if not isinstance(hands, bool):
+            raise InvalidAddress(f"hands must be true or false, got {hands!r}")
+        cfg3d = {
+            "passes": bodypasses.parse_passes(passes),
+            "light": bodypasses.parse_light(light),
+            "hands": bool(hands),
+        }
+        if _job_extras and "body3d_load" in _job_extras:
+            cfg3d["load"] = _job_extras["body3d_load"]
+    # the range is the cheap check (one Resolve read): it comes before the model and weights check
     src, first, last, count, start_tc = _source_range(source, timeline, first_frame, last_frame)
+    if is3d and count > MAX_FRAMES_3D:
+        raise InvalidAddress(
+            f"{count} frames is over the {MAX_FRAMES_3D} one 3D run takes (a fit is about half a second a "
+            "person a frame and every mesh is held in memory). Run it in ranges of "
+            f"{MAX_FRAMES_3D} frames or fewer, with first_frame and last_frame; start with 2 to 3 "
+            "seconds"
+        )
     if count > MAX_FRAMES:
         raise InvalidAddress(
             f"{count} frames is over the {MAX_FRAMES} one run takes (the overlay clip, the pose "
             "arrays and the time all grow with the range). Run it in ranges of "
             f"{MAX_FRAMES} frames or fewer, with first_frame and last_frame"
         )
+    if not _job_extras:  # tests inject loaders; a real run needs the extra and the weights
+        _preflight(model_id, detector_id)
+        if is3d:
+            body3d.preflight()
+            from ..utils import bodyrender as _bodyrender
+
+            if not _bodyrender.available():
+                raise _bodyrender.RenderUnavailable("moderngl is not installed")
+
     info = _sam.probe_video(src["path"])  # refuses a rotated or variable-rate file now
     fps = float(src["fps"])
     step = 1 if not analysis_fps else max(1, int(round(fps / min(float(analysis_fps), fps))))
@@ -826,13 +1321,33 @@ def track_body(
         if ov["style"] != "none"
         else 0
     )
+    # the passes are ProRes 4444 clips at the source's size too, and each person's fit is about 0.25 MB a frame
+    pass_bytes = (
+        int(
+            count * info["width"] * info["height"] * _OVERLAY_BYTES_PER_PIXEL * len(cfg3d["passes"])
+            + count * _FIT_BYTES_PER_FRAME
+        )
+        if cfg3d
+        else 0
+    )
     free = _free_bytes(base)
     if overlay_bytes and free < 2 * overlay_bytes:
         raise InvalidAddress(
             f"the overlay clip needs about {overlay_bytes / 1e9:.1f} GB and {base} has "
             f"{free / 1e9:.1f} GB free; free some space, shorten the range or use overlay='none'"
         )
+    if pass_bytes and free < 2 * pass_bytes:
+        raise InvalidAddress(
+            f"the {len(cfg3d['passes'])} pass clip(s) and fit files need about {pass_bytes / 1e9:.1f} GB "
+            f"and {base} has {free / 1e9:.1f} GB free; free some space, shorten the range or ask for "
+            "fewer passes"
+        )
     warnings: list[str] = []
+    track_base = None
+    if is3d and src["kind"] == "item":
+        landed = src["item"].GetTrackTypeAndIndex()
+        if landed and landed[0] == "video":
+            track_base = int(landed[1]) + 1
     par = _pixel_aspect(src["path"])
     if abs(par - 1.0) > 0.01:
         warnings.append(
@@ -863,16 +1378,29 @@ def track_body(
         "source_id": src["id"],
         "source_kind": src["kind"],
         "pixel_aspect": par,
+        "timeline_id": src["timeline"].GetUniqueId() if src["kind"] == "item" else None,
         "warnings": warnings,
-        **(_job_extras or {}),
+        "body3d": cfg3d,
+        "track_base": track_base,
+        **{k: v for k, v in (_job_extras or {}).items() if k != "body3d_load"},
     }
     job_id = jobs.start_job("track_body", _track_job, spec)
     analysed = -(-count // step)
     estimate = round(
-        analysed * (_BASE_S + _PER_PERSON_S * _TYPICAL_PEOPLE)
+        analysed
+        * (
+            _BASE_S
+            + (_PER_PERSON_S + (_body3d_s_per_person(device, cfg3d["hands"]) if is3d else 0.0))
+            * _TYPICAL_PEOPLE
+        )
         + (
             count * info["width"] * info["height"] * _OVERLAY_S_PER_PIXEL
             if ov["style"] != "none"
+            else 0
+        )
+        + (
+            count * len(cfg3d["passes"]) * info["width"] * info["height"] * _PASS_S_PER_PIXEL
+            if cfg3d
             else 0
         ),
         1,
@@ -891,8 +1419,25 @@ def track_body(
         "output_dir": out_dir,
         "estimate_s": estimate,
         "max_frames": MAX_FRAMES,
-        "licence": LICENCES,
-        "licence_note": LICENCE_NOTE,
+        "licence": {**LICENCES, **LICENCES_3D} if is3d else LICENCES,
+        "licence_note": f"{LICENCE_NOTE} {LICENCE_NOTE_3D}" if is3d else LICENCE_NOTE,
+        "body3d": (
+            {
+                "model": body3d.REGISTER_ID,
+                "passes": cfg3d["passes"],
+                "light": cfg3d["light"],
+                "hands": cfg3d["hands"],
+                "camera": "static",
+                "max_frames": MAX_FRAMES_3D,
+                "estimate_basis": "about half a second a person a frame for the fit on mps (0.23 to 0.5 "
+                "measured; 1.2 with hands=True; 16 on the CPU) plus the passes; run 2 to 3 seconds first",
+                "place_on_tracks": (
+                    [track_base + n for n in range(len(cfg3d["passes"]))] if track_base else None
+                ),
+            }
+            if cfg3d
+            else None
+        ),
         "warnings": warnings,
         "note": (
             "ViTPose runs in the background on this machine and never touches Resolve. The result "
@@ -912,7 +1457,7 @@ def cutmaster_track_body(
     last_frame: int = -1,
     people: str = "all",
     model: str = "auto",
-    overlay: str = "skeleton",
+    overlay: str = "",
     analysis_fps: float = 0.0,
     detector: str = "auto",
     device: str = "auto",
@@ -920,6 +1465,9 @@ def cutmaster_track_body(
     timeline: str = "",
     backend: str = "local",
     max_cost_usd: float = 0.0,
+    passes: list[str] | None = None,
+    light: dict | None = None,
+    hands: bool = False,
 ) -> str:
     """Track every person's 2D body pose (17 joints) over a clip range and write an overlay clip (background job).
 
@@ -957,6 +1505,22 @@ def cutmaster_track_body(
     detector and decodes plus 0.06 s per person (on a 720p source) and 0.03 s a frame to write a
     720p overlay, on an M4 Pro.
 
+    ``model="sam-3d-body"`` fits a 3D body (SAM 3D Body on the MHR rig; a choice, never the default:
+    gated weights, SAM License, ``licence`` and ``licence_note`` in every result) to each tracked person
+    and renders ``passes`` at the source's size, frame rate and timecode, as clips with alpha for
+    ``cutmaster_place_matte``: ``double`` (a grey mesh over the actor, the review view), ``shadow``
+    (the body's shadow on a ground plane fitted from the feet, lit by ``light``) and ``holdout`` (the
+    body silhouette, as a matte for a title that should pass behind the person). The camera is
+    assumed static. ``body3d`` in the result holds the camera, the ground plane, per person
+    ``reprojection_px`` (the fit against the 2D pose), ``jitter_mm_per_frame`` before and after
+    smoothing, ``contact_share`` (frames with a foot on the plane), failed frames, one ``place_with`` per
+    pass, the per-person fit files and a digital-double contact sheet (the mesh and shadow over the
+    plate, the light written on each cell). Three-quarter and full-body shots fit best; with the feet out
+    of frame the floor and the shadow are guesses and the result says so. The 2D ``overlay`` is off
+    in this mode unless asked for. At most 300 frames a run; start with 2 to 3 seconds. Extra
+    ``pip install 'cutmaster-ai[body3d]'``; weights once, after accepting Meta's terms on Hugging Face (manual approval): ``cutmaster-ai models fetch sam-3d-body``, then
+    ``cutmaster-ai models fetch sam-3d-body-code``.
+
     Args:
         source: Unique id of a timeline item (frames are offsets from its first visible frame; it
             must not be retimed and must run at the timeline's rate) or of a media pool clip.
@@ -964,8 +1528,11 @@ def cutmaster_track_body(
         last_frame: Last frame, inclusive; -1 = to the end. Run a short range first.
         people: ``all``, or the track numbers to keep, e.g. ``1`` or ``1,3`` (numbers are by first
             appearance and match a run over the same range). Pose is still computed for everyone.
-        model: ``auto`` (``vitpose-base``, Apache-2.0), ``vitpose-plus-small`` or ``vitpose-plus-base``.
-        overlay: ``skeleton``, ``glow:<joints>``, ``trail:<joints>`` or ``none``.
+        model: ``auto`` (``vitpose-base``, Apache-2.0), ``vitpose-plus-small`` or ``vitpose-plus-base``
+            for 2D pose; ``sam-3d-body`` for the 3D fit (still tracks with ViTPose).
+        overlay: ``skeleton``, ``glow:<joints>``, ``trail:<joints>`` or ``none``. Empty = ``skeleton``
+            for 2D, ``none`` for ``model="sam-3d-body"``, which refuses any other value (the overlay
+            clip would want the track the shadow pass takes).
         analysis_fps: 0 = pose on every frame (the default); a lower rate analyses every Nth frame
             and interpolates between analysed frames (never across a gap).
         detector: ``auto`` (the machine's pick), ``rfdetr-nano``, ``rfdetr-small`` or ``rfdetr-medium``.
@@ -974,6 +1541,14 @@ def cutmaster_track_body(
         timeline: Timeline id, name or index holding the item; empty = the current timeline.
         backend: ``local`` (default). Remote backends are not available yet and are refused.
         max_cost_usd: Reserved for remote backends; nothing local costs money.
+        passes: 3D only: any of ``double``, ``shadow``, ``holdout``; empty = all three. Each is placed
+            on its own track above the source (``body3d.passes.<name>.place_with``).
+        light: 3D only: ``{"azimuth": degrees, "elevation": degrees, "opacity": 0.05 to 1}`` for the
+            shadow. Azimuth runs clockwise seen from above: 0 a lamp on the camera's side (shadow
+            behind the person), 90 on the frame's right (shadow to the left), 180 behind the person
+            (shadow towards the camera). Elevation 90 is overhead, 10 a low sun. Default 30, 50, 0.6.
+            Match it to the plate's light; the value used is written on the contact sheet.
+        hands: 3D only: also run SAM 3D Body's hand decoders (slower; only for hand work).
     """
     return json.dumps(
         _ser(
@@ -991,6 +1566,9 @@ def cutmaster_track_body(
                 timeline=timeline,
                 backend=backend,
                 max_cost_usd=max_cost_usd,
+                passes=passes,
+                light=light,
+                hands=hands,
             )
         ),
         indent=2,
