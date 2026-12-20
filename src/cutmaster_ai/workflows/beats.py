@@ -47,12 +47,15 @@ from ..resolve import _boilerplate
 from ..tools import audio_qc
 from ..tools.markers import DEFAULT_MARKER_NAME, _check_color, _markers_of
 from ..tools.timeline_edit import _timeline_scope
-from ..utils import beat_this, beats
+from ..utils import beat_this, beats, model_backend, model_register
+from ..utils import sections as song_sections
 
 #: Written into every marker so the beats can be found, and removed, again.
 MARKER_TAG = "cm-beat"
+#: Written into every section marker (``cutmaster_mark_beats(which="sections")``).
+SECTION_TAG = "cm-section"
 _READ = ("GetMarkers", "GetStartFrame", "GetEndFrame", "GetSettings", "GetItemListInTrack")
-_WHICH = ("beats", "downbeats")
+_WHICH = ("beats", "downbeats", "sections")
 _UNITS = ("auto", "seconds", "frames", "both")
 #: Seconds of audio either side of the window that are analysed and then dropped.
 PAD_S = 4.0
@@ -65,8 +68,11 @@ _MODELS = ("auto", "beat_this", "beat_this_dbn", "librosa")
 MAX_RUN_S = 40.0
 LIBRARY_X_REALTIME, LIBRARY_LOAD_S = 20.0, 2.0
 LIBROSA_ID = "librosa-beats"
+SECTIONS_ID = "ssm-sections"
 #: The most markers one call writes (or lists in a dry run); ``every`` or a range brings it down.
 MAX_MARKERS = 500
+#: A section the window moves by less than this (a file end a few ms short of the decode) is not cut.
+CLIP_TOL_S = 0.05
 
 
 @contextlib.contextmanager
@@ -264,7 +270,23 @@ def _require_for(model: str) -> tuple[str, list[str]]:
     return engine, notes
 
 
-def _guard_run_time(engine: str, span_s: float) -> None:
+def _check_section_model(section_model: str) -> None:
+    """Refuse an unknown ``section_model``, and All-In-One, which has no local run: before anything is decoded."""
+    if section_model not in song_sections.METHODS:
+        raise InvalidAddress(f"section_model must be one of {song_sections.METHODS}")
+    if section_model == "allin1":
+        raise model_backend.BackendUnavailable(
+            "section_model='allin1' is not available: it runs only on Replicate, which has no "
+            "backend yet, and it does not install locally. Use section_model='ssm' (the default; "
+            "local, no weights). For information: "
+            f"{song_sections.ALLIN1_REPLICATE.split(':')[0]}, licence {song_sections.ALLIN1_LICENCE}, "
+            "about $0.05 a song, third-party community code",
+            remediation="Use section_model='ssm' (the default; local, no weights).",
+        )
+    song_sections.require()
+
+
+def _guard_run_time(engine: str, span_s: float, with_sections: bool = False) -> None:
     """Refuse a span the engine could not finish inside a client's timeout (the tools are synchronous).
 
     The speeds are the register's, measured on an Apple M4 Pro, scaled down for a machine with fewer
@@ -277,8 +299,15 @@ def _guard_run_time(engine: str, span_s: float) -> None:
     else:
         speed, load = beat_this.x_realtime(), beat_this.load_seconds()
     estimate = span_s / speed + load
+    if with_sections:  # the sections' constant-Q transform, and numba's compile on a first run
+        sec_speed = song_sections.x_realtime()
+        # the librosa engine's start-up already counts that compile: a second one is not paid
+        sec_load = 0.0 if engine == "librosa" else song_sections.cold_start_s()
+        estimate += span_s / sec_speed + sec_load
     if estimate > MAX_RUN_S:
         longest = max(0.0, (MAX_RUN_S - load) * speed)
+        if with_sections:
+            longest = max(0.0, (MAX_RUN_S - load - sec_load) / (1 / speed + 1 / sec_speed))
         raise InvalidAddress(
             f"{span_s:.0f} s of audio would take about {estimate:.0f} s with {engine} on this "
             f"machine, over the {MAX_RUN_S:.0f} s one call may take: narrow the window to about "
@@ -315,8 +344,13 @@ def _analyse(
     max_bpm: float,
     downbeat_at_s: float | None,
     model: str = "auto",
+    sections: bool = False,
 ) -> dict:
-    """Decode the located window and analyse it; times come back in seconds of the source file."""
+    """Decode the located window and analyse it; times come back in seconds of the source file.
+
+    With ``sections`` the song's sections are found on the same decoded samples and mapped through
+    the same ``shift`` (the MP3 encoder-delay correction applies once, to beats and sections alike).
+    """
     engine, engine_notes = _require_for(model)
     info = audio_qc.probe_media(loc["path"])
     duration = info.get("duration_seconds")
@@ -341,7 +375,7 @@ def _analyse(
             f"the {MAX_SPAN_S:.0f} s limit of one call: give window_start_s and window_end_s "
             "(cutmaster_detect_beats) or from_s and to_s (cutmaster_mark_beats) for a part of it"
         )
-    _guard_run_time(engine, end - start)
+    _guard_run_time(engine, end - start, sections)
     # Four seconds of music either side (where the file has it) keep the tracker's start-up and
     # tail out of the part asked for: measured on a 30 s excerpt, the first beats were off by up
     # to 0.24 s without it and within 5 ms with it.
@@ -378,12 +412,34 @@ def _analyse(
             dbn=engine == "beat_this_dbn",
         )
     result["notes"] = [*engine_notes, *result["notes"]]
+    found = None
+    if sections:  # in decode time, before the shift and the window are applied
+        found = song_sections.segment(
+            samples,
+            beats.SAMPLE_RATE,
+            result["bar_starts_s"],
+            result["beats_s"],
+            beats_per_bar=result["beats_per_bar"],
+        )
 
     def keep(times):
         return [round(t + shift, 4) for t in times if start <= t + shift < end]
 
     result["beats_s"] = keep(result["beats_s"])
     result["bar_starts_s"] = keep(result["bar_starts_s"])
+    if found is not None:
+        result["sections"] = _place_sections(
+            found,
+            shift,
+            start,
+            end,
+            result["bar_starts_s"],
+            f"{engine}:{result['downbeat_source']}",
+        )
+        result["notes"].extend(found["notes"])
+        src = result["sections"]["bars_source"]
+        if src.startswith("librosa:") or src.endswith(":heuristic"):
+            result["notes"].append(_SECTION_BAR_WARNING)
     if probe["note"] and loc["kind"] != "file":
         result["notes"].append(probe["note"])
     elif probe["offset_s"]:
@@ -403,6 +459,92 @@ def _analyse(
     result["steady"] = len(segments) <= 1
     result["window"] = {"start_s": round(start, 3), "end_s": round(end, 3)}
     return result
+
+
+def _place_sections(found: dict, shift: float, start: float, end: float, bars, source: str) -> dict:
+    """Sections in source seconds of the file (Resolve's time): shifted like the beats and cut to the window.
+
+    A section that the window cuts keeps its letter and loses the bars outside; a part under half a
+    bar at an edge of the window is joined to its neighbour, so no section starts in the pad. Bars
+    are recounted for every section that was cut or joined, and the roles are guessed again for
+    what is left (an intro only where the window starts with the song, an outro where it ends with it).
+    """
+    gaps = [b - a for a, b in zip(bars, bars[1:], strict=False)]
+    bar_s = sorted(gaps)[len(gaps) // 2] if gaps else None
+
+    def recount(row: dict) -> None:
+        if bar_s:
+            row["bars"] = max(1, round((row["end_s"] - row["start_s"]) / bar_s))
+
+    rows = []
+    for sec in found["sections"]:
+        a, b = sec["start_s"] + shift, sec["end_s"] + shift
+        lo, hi = max(a, start), min(b, end)
+        if hi - lo <= 0:
+            continue
+        row = {**sec, "start_s": round(lo, 3), "end_s": round(hi, 3)}
+        if lo > a + CLIP_TOL_S or hi < b - CLIP_TOL_S:
+            recount(row)
+        rows.append((row, bar_s is not None and (hi - lo) < 0.5 * bar_s))
+    if len(rows) > 1 and rows[0][1]:
+        rows[1][0]["start_s"] = rows[0][0]["start_s"]
+        recount(rows[1][0])
+        rows.pop(0)
+    if len(rows) > 1 and rows[-1][1]:
+        rows[-2][0]["end_s"] = rows[-1][0]["end_s"]
+        recount(rows[-2][0])
+        rows.pop()
+    out = [r for r, _ in rows]
+    for row in out:
+        row["repeat"] = sum(1 for o in out if o["letter"] == row["letter"])
+    raw = found["sections"]
+    song_sections.guess_roles(
+        out,
+        at_start=bool(raw) and start <= raw[0]["start_s"] + shift + CLIP_TOL_S,
+        at_end=bool(raw) and end >= raw[-1]["end_s"] + shift - CLIP_TOL_S,
+    )
+    return {
+        "sections": out,
+        "k": found["k"],
+        "method": found["method"],
+        "bars_source": source if found["bars_from"] == "bar_starts" else "beats_every_nth",
+        "role_source": found["role_source"],
+    }
+
+
+def _section_frames(sections_: list[dict], loc: dict) -> list[dict]:
+    """The sections with ``start_frame`` and ``end_frame`` (timeline-relative marker frames), cut to the item."""
+
+    def frame_at(t: float) -> int:
+        f = loc["item_start_frame"] + round((t - loc["in_s"]) / loc["speed"] * loc["frame_rate"])
+        return min(max(f, loc["item_start_frame"]), loc["item_end_frame"])
+
+    out = []
+    for sec in sections_:
+        first = frame_at(sec["start_s"])
+        if first >= loc["item_end_frame"]:
+            continue
+        out.append(
+            {
+                **sec,
+                "start_frame": first,
+                "end_frame": min(max(frame_at(sec["end_s"]), first + 1), loc["item_end_frame"]),
+            }
+        )
+    return out
+
+
+def _role_label(sec: dict, info: dict) -> str:
+    """The role a marker shows: ``chorus?`` while it is a guess, ``part`` where there is none."""
+    role = sec.get("role_guess")
+    if not role:
+        return "part"
+    return role + ("?" if info["role_source"] == "heuristic" and role != "silence" else "")
+
+
+def _section_model_fields() -> dict:
+    spec = model_register.get_model(SECTIONS_ID)
+    return {"id": spec.id, "label": spec.label, "licence": spec.licence}
 
 
 def place(times_s, loc: dict) -> tuple[list[tuple[float, int]], int, int]:
@@ -461,6 +603,26 @@ def _report(loc: dict, analysis: dict, units: str) -> dict:
     }
     if analysis["downbeat_source"] == "heuristic" and analysis["model"]["id"] == LIBROSA_ID:
         out["notes"].append(_BAR_WARNING)
+    if "sections" in analysis:
+        found = analysis["sections"]
+        if loc["kind"] == "item":
+            out["sections"] = _section_frames(found["sections"], loc)
+        elif loc.get("frame_rate"):  # a clip: frames from the start of the file, like beat_frames
+            rate = loc["frame_rate"]
+            out["sections"] = [
+                {
+                    **s,
+                    "start_frame": round(s["start_s"] * rate),
+                    "end_frame": round(s["end_s"] * rate),
+                }
+                for s in found["sections"]
+            ]
+        else:
+            out["sections"] = found["sections"]
+        out["section_method"] = found["method"]
+        out["section_model"] = _section_model_fields()
+        out["bars_source"] = found["bars_source"]
+        out["role_source"] = found["role_source"]
     frames = None
     if loc["kind"] == "item":
         beat_rows, collapsed, edge = place(analysis["beats_s"], loc)
@@ -503,6 +665,10 @@ def _report(loc: dict, analysis: dict, units: str) -> dict:
     return out
 
 
+_SECTION_BAR_WARNING = (
+    "the bars these sections sit on are a heuristic (bars_source says whose): the bar phase may be "
+    "off, which moves every section start by a beat or more; check one by ear or use model='beat_this'"
+)
 _BAR_WARNING = (
     "bar starts are a heuristic (librosa has no downbeat tracker; one real track came out one "
     "beat off); check one by ear or pin it with downbeat_at_s"
@@ -522,9 +688,13 @@ def detect_beats(
     downbeat_at_s: float | None = None,
     units: str = "auto",
     model: str = "auto",
+    sections: bool = False,
+    section_model: str = "ssm",
 ) -> dict:
     if units not in _UNITS:
         raise InvalidAddress(f"units must be one of {_UNITS}")
+    if sections:
+        _check_section_model(section_model)
     _require_for(model)  # before Resolve is read or anything decoded
     loc = _locate(source, timeline, window_start_s, window_end_s)
     analysis = _analyse(
@@ -535,6 +705,7 @@ def detect_beats(
         max_bpm=max_bpm,
         downbeat_at_s=downbeat_at_s,
         model=model,
+        sections=sections,
     )
     return _report(loc, analysis, units)
 
@@ -553,6 +724,8 @@ def cutmaster_detect_beats(
     downbeat_at_s: float | None = None,
     units: str = "auto",
     model: str = "auto",
+    sections: bool = False,
+    section_model: str = "ssm",
 ) -> str:
     """Find the tempo, beats and bar starts of a music file, media pool clip or timeline item, and map them to frames.
 
@@ -589,6 +762,17 @@ def cutmaster_detect_beats(
     is a bar start, such as a drop) pins which beat starts a bar. Needs
     ``pip install 'cutmaster-ai[beats]'`` and ffmpeg.
 
+    ``sections=True`` (experimental: exact on a clean synthetic song, not yet scored on real music)
+    also finds the song's sections on the bar grid (no model: self-similarity of the bars, ISC and
+    BSD libraries) and returns ``sections``: ``letter`` (A, B...; a repeated part keeps its letter),
+    ``bars``, ``start_s``/``end_s`` (source seconds; an item or clip also gets
+    ``start_frame``/``end_frame``), ``repeat``, ``loudness_db``, ``confidence`` (a similarity score
+    from 0 to 1, not a probability) and ``role_guess`` (intro, verse, chorus, bridge, outro, by how
+    often a part returns and how loud it is: a guess, ``role_source`` says so; a window cut from the
+    middle of a song gets no intro or outro). Silent bars at either end are one section, letter ``S``.
+    Under 9 bars, or audio with nothing to compare, gives none, and ``notes`` says why;
+    ``bars_source`` says whose bars these are. ``section_model='allin1'`` is Replicate only and refused here.
+
     Args:
         source: Absolute file path, media pool clip id or timeline item id.
         timeline: Timeline name or id for a timeline item; empty = the current timeline.
@@ -602,6 +786,8 @@ def cutmaster_detect_beats(
         downbeat_at_s: A source second that starts a bar; the nearest beat becomes bar 1.
         units: ``auto``, ``seconds``, ``frames`` or ``both``.
         model: ``auto``, ``beat_this``, ``beat_this_dbn`` (needs madmom) or ``librosa``.
+        sections: Also return the song's sections.
+        section_model: ``ssm`` (local) or ``allin1`` (Replicate only; refused now).
     """
     return _dumps(
         detect_beats(
@@ -616,6 +802,8 @@ def cutmaster_detect_beats(
             downbeat_at_s=downbeat_at_s,
             units=units,
             model=model,
+            sections=sections,
+            section_model=section_model,
         )
     )
 
@@ -667,6 +855,7 @@ def cutmaster_mark_beats(
     dry_run: bool = False,
     timeline: str = "",
     model: str = "auto",
+    section_model: str = "ssm",
 ) -> str:
     """Put timeline markers on the beats or bar starts of a music item, and read them back.
 
@@ -691,25 +880,42 @@ def cutmaster_mark_beats(
     download and limits as ``cutmaster_detect_beats`` (Beat This!, MIT; librosa as a choice).
     Remove the markers with ``cutmaster_delete_timeline_markers_by_color`` or by ``cm-beat`` custom data.
 
+    ``which="sections"`` (experimental: not yet scored on real music) writes one duration marker
+    per song section, the sections of ``cutmaster_detect_beats(sections=True)`` (a guess from
+    self-similarity of the bars), named ``<letter> · <role>? (<n> bars)`` (``part`` where no role is
+    guessed; the ``?`` says the role is a guess), spanning the section, with ``cm-section`` custom
+    data. ``every`` must stay 1 and ``downbeat_color`` is ignored. ``from_s`` and ``to_s`` keep the
+    sections that overlap the range and cut them to it. A marker cannot share a frame with another,
+    so where one of this tool's beat or bar markers (``cm-beat``) sits on a section's first frame,
+    the section marker is written one frame later, ends where the section does, and is listed in
+    ``moved_one_frame``; a marker of anyone else's on that frame is left alone and listed in
+    ``skipped_existing``. Same readback (colour and duration) and 500 limit (narrow the range).
+
     Args:
         item: Timeline item id of the music clip.
-        which: ``beats`` or ``downbeats``.
-        every: Keep every Nth chosen beat or bar (1 = all).
+        which: ``beats``, ``downbeats`` or ``sections`` (experimental).
+        every: Keep every Nth chosen beat or bar (1 = all; must be 1 for sections).
         color: Marker colour (see the colours of ``cutmaster_add_timeline_marker``).
-        downbeat_color: Colour for bar starts among the beats; empty = same as ``color``.
+        downbeat_color: Colour for bar starts among the beats; empty = same as ``color``; ignored for sections.
         from_s: Range start, seconds from the timeline start.
-        to_s: Range end (exclusive), seconds from the timeline start.
+        to_s: Range end (exclusive), seconds from the timeline start; sections that overlap the range are cut to it.
         beats_per_bar: Beats in a bar; omit to take the model's (4 for librosa).
         bpm_hint: Pick this tempo's octave (librosa: force the tempo); omit to detect.
         downbeat_at_s: A source second that starts a bar; pins the bar phase.
         dry_run: List what would be written, write nothing.
         timeline: Timeline name or id; empty = the current timeline.
         model: ``auto``, ``beat_this``, ``beat_this_dbn`` (needs madmom) or ``librosa``.
+        section_model: For ``which="sections"``: ``ssm`` (local) or ``allin1`` (Replicate only; refused now).
     """
     if which not in _WHICH:
         raise InvalidAddress(f"which must be one of {_WHICH}")
     if isinstance(every, bool) or not isinstance(every, int) or every < 1:
         raise InvalidAddress("every must be a whole number of 1 or more")
+    sectioned = which == "sections"
+    if sectioned and every != 1:
+        raise InvalidAddress("every must be 1 with which='sections' (one marker per section)")
+    if sectioned:
+        _check_section_model(section_model)
     _check_color(color)
     if downbeat_color:
         _check_color(downbeat_color)
@@ -733,35 +939,82 @@ def cutmaster_mark_beats(
             max_bpm=beats.DEFAULT_MAX_BPM,
             downbeat_at_s=downbeat_at_s,
             model=model,
+            sections=sectioned,
         )
     if not analysis["beats_s"]:
         raise InvalidAddress(f"no beats found in {loc['name']!r}: {'; '.join(analysis['notes'])}")
 
-    bar_frames = {f for _, f in place(analysis["bar_starts_s"], loc)[0]}
-    chosen = analysis["bar_starts_s"] if which == "downbeats" else analysis["beats_s"]
-    if which == "downbeats" and not chosen:
-        raise InvalidAddress("no bar starts could be placed (fewer than two bars of beats)")
-    mapped, collapsed, at_edge = place(chosen, loc)
-    number = {t: n for n, t in enumerate(chosen, 1)}
-    rows = [(t, f, f in bar_frames, number[t]) for t, f in mapped]
-    rows = _pick(rows, every, from_s, to_s, loc["frame_rate"])
+    if sectioned:
+        found = _section_frames(analysis["sections"]["sections"], loc)
+        if not found:
+            raise InvalidAddress(
+                f"no sections found in {loc['name']!r}: {'; '.join(analysis['notes'])}"
+            )
+        collapsed = at_edge = 0
+        fps = loc["frame_rate"]
+        lo = None if from_s is None else round(from_s * fps)
+        hi = None if to_s is None else round(to_s * fps)
+        chosen = []
+        for sec in found:  # a section that overlaps the range stays, cut to it
+            a, b = sec["start_frame"], sec["end_frame"]
+            if (hi is not None and a >= hi) or (lo is not None and b <= lo):
+                continue
+            chosen.append(
+                {
+                    **sec,
+                    "start_frame": a if lo is None else max(a, lo),
+                    "end_frame": b if hi is None else min(b, hi),
+                }
+            )
+        rows = chosen
+    else:
+        bar_frames = {f for _, f in place(analysis["bar_starts_s"], loc)[0]}
+        chosen = analysis["bar_starts_s"] if which == "downbeats" else analysis["beats_s"]
+        if which == "downbeats" and not chosen:
+            raise InvalidAddress("no bar starts could be placed (fewer than two bars of beats)")
+        mapped, collapsed, at_edge = place(chosen, loc)
+        number = {t: n for n, t in enumerate(chosen, 1)}
+        rows = [(t, f, f in bar_frames, number[t]) for t, f in mapped]
+        rows = _pick(rows, every, from_s, to_s, loc["frame_rate"])
     if not rows:
-        raise InvalidAddress("no beat falls inside the range asked for")
+        raise InvalidAddress(
+            f"no {'section' if sectioned else 'beat'} falls inside the range asked for"
+        )
     if len(rows) > MAX_MARKERS:
         raise InvalidAddress(
-            f"{len(rows)} markers is over the {MAX_MARKERS} one call writes: raise every "
-            "(every=2 halves it) or narrow the range with from_s and to_s"
+            f"{len(rows)} markers is over the {MAX_MARKERS} one call writes: "
+            + (
+                "narrow the range with from_s and to_s"
+                if sectioned
+                else "raise every (every=2 halves it) or narrow the range with from_s and to_s"
+            )
         )
 
-    label = "Bar" if which == "downbeats" else "Beat"
-    plan = [
-        {
-            "frame": frame,
-            "color": downbeat_color if (is_bar and downbeat_color) else color,
-            "name": f"{label} {n}" or DEFAULT_MARKER_NAME,
-        }
-        for _, frame, is_bar, n in rows
-    ]
+    if sectioned:
+        found_info = analysis["sections"]
+        note = f"{analysis['tempo_bpm']} BPM; sections: {found_info['method']} (heuristic roles)"
+        plan = [
+            {
+                "frame": sec["start_frame"],
+                "color": color,
+                "name": f"{sec['letter']} · {_role_label(sec, found_info)} ({sec['bars']} bars)",
+                "duration": sec["end_frame"] - sec["start_frame"],
+            }
+            for sec in chosen
+        ]
+    else:
+        label = "Bar" if which == "downbeats" else "Beat"
+        note = f"{analysis['tempo_bpm']} BPM"
+        plan = [
+            {
+                "frame": frame,
+                "color": downbeat_color if (is_bar and downbeat_color) else color,
+                "name": f"{label} {n}" or DEFAULT_MARKER_NAME,
+                "duration": 1,
+            }
+            for _, frame, is_bar, n in rows
+        ]
+    tag = SECTION_TAG if sectioned else MARKER_TAG
     notes = list(analysis["notes"])
     if (
         analysis["downbeat_source"] == "heuristic"
@@ -783,7 +1036,15 @@ def cutmaster_mark_beats(
         "beats_dropped": {"same_frame": collapsed, "at_item_edge": at_edge},
         "notes": notes,
     }
-    note = f"{analysis['tempo_bpm']} BPM"
+    if sectioned:
+        if downbeat_color:
+            notes.append("downbeat_color is ignored for sections")
+        del base["beats_analysed"], base["beats_dropped"], base["every"]
+        base["sections_analysed"] = len(chosen)
+        base["section_method"] = analysis["sections"]["method"]
+        base["section_model"] = _section_model_fields()
+        base["bars_source"] = analysis["sections"]["bars_source"]
+        base["role_source"] = analysis["sections"]["role_source"]
 
     _, project, _ = _boilerplate()
     with _timeline_scope(project, timeline) as tl:
@@ -802,39 +1063,76 @@ def cutmaster_mark_beats(
                 "run it again"
             )
         existing = _markers_of(tl)
-        todo = [p for p in plan if p["frame"] not in existing]
-        skipped = [p["frame"] for p in plan if p["frame"] in existing]
+        todo, skipped, moved = [], [], []
+        for p in plan:
+            if p["frame"] not in existing:
+                todo.append(p)
+                continue
+            nxt = p["frame"] + 1
+            ours = existing[p["frame"]].get("customData") == MARKER_TAG
+            if sectioned and ours and nxt not in existing and p["duration"] > 1:
+                # a frame holds one marker: the section marker starts a frame after our beat marker
+                todo.append(
+                    {
+                        **p,
+                        "frame": nxt,
+                        "duration": p["duration"] - 1,
+                        "note": f"{note}; one frame after the section start, a beat marker is there",
+                    }
+                )
+                moved.append([p["frame"], nxt])
+            else:
+                skipped.append(p["frame"])
+        if moved:
+            notes.append(
+                f"{len(moved)} section marker(s) sit one frame after the section start because a "
+                f"{MARKER_TAG!r} beat marker holds that frame (see moved_one_frame)"
+            )
         if dry_run:
             return _dumps(
                 {
                     **base,
                     "dry_run": True,
                     "requested": len(plan),
-                    "would_add": [[p["frame"], p["color"], p["name"]] for p in todo],
+                    "would_add": [
+                        [p["frame"], p["color"], p["name"], *([p["duration"]] if sectioned else [])]
+                        for p in todo
+                    ],
                     "skipped_existing": skipped,
+                    **({"moved_one_frame": moved} if moved else {}),
                 }
             )
         failed: list[int] = []
 
         def write():
             for p in todo:
-                if not tl.AddMarker(p["frame"], p["color"], p["name"], note, 1, MARKER_TAG):
+                if not tl.AddMarker(
+                    p["frame"], p["color"], p["name"], p.get("note", note), p["duration"], tag
+                ):
                     failed.append(p["frame"])
+
+        def seen(marker: dict):
+            if not sectioned:
+                return marker.get("color")
+            return marker.get("color"), int(marker.get("duration") or 0)
 
         def read():
             found = _markers_of(tl)
-            return {p["frame"]: found[p["frame"]].get("color") for p in todo if p["frame"] in found}
+            return {p["frame"]: seen(found[p["frame"]]) for p in todo if p["frame"] in found}
+
+        def expect(p: dict):
+            return (p["color"], p["duration"]) if sectioned else p["color"]
 
         proof = readback.verify_by_readback(
-            write, read, {p["frame"]: p["color"] for p in todo}, retries=2, interval=0.2
+            write, read, {p["frame"]: expect(p) for p in todo}, retries=2, interval=0.2
         )
     landed = proof["readback"] or {}
-    missing = [p["frame"] for p in todo if landed.get(p["frame"]) != p["color"]]
+    missing = [p["frame"] for p in todo if landed.get(p["frame"]) != expect(p)]
     if missing:
         raise WriteNotApplied(
             f"{len(missing)} of {len(todo)} marker(s) did not read back: frames {missing} "
             f"(AddMarker refused {failed}); {len(todo) - len(missing)} landed. To remove the ones "
-            f"that did, delete the timeline markers whose custom data is {MARKER_TAG!r} "
+            f"that did, delete the timeline markers whose custom data is {tag!r} "
             "(cutmaster_delete_timeline_marker_by_custom_data) or by their colour"
         )
     frames = [p["frame"] for p in todo]
@@ -844,6 +1142,7 @@ def cutmaster_mark_beats(
             "requested": len(plan),
             "added": len(todo),
             "skipped_existing": skipped,
+            **({"moved_one_frame": moved} if moved else {}),
             "verified": proof["verified"] is True or not todo,
             "first_frames": frames[:5],
             "last_frame": frames[-1] if frames else None,
