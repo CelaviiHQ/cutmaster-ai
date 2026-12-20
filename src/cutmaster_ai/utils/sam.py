@@ -39,6 +39,7 @@ from .lazy_numpy import np
 
 __all__ = [
     "DEFAULT_MODEL",
+    "REVISIONS",
     "SIZES",
     "ObjectPrompt",
     "SamUnavailable",
@@ -62,9 +63,24 @@ SIZES = {
 }
 DEFAULT_MODEL = "small"
 
+#: Pinned commit of each SAM 2.1 repository (Hub API, 2026-12-17; the same snapshot the ``small``
+#: weights were first cached at, so nobody downloads again). Passed as ``revision=`` to both
+#: ``from_pretrained`` calls. ``tests/test_model_register.py`` compares these to the register.
+REVISIONS = {
+    "facebook/sam2.1-hiera-tiny": "de431c4043854a71d8101e17995dfe596bf101a5",
+    "facebook/sam2.1-hiera-small": "ee5bba1d82bb8749febdf90f45e84b687142ba03",
+    "facebook/sam2.1-hiera-base-plus": "b7320756a13354e7530a63935656d35b2f91a290",
+    "facebook/sam2.1-hiera-large": "665f8e2ad61cf5f53d65644ff27c8ee525124610",
+}
+
 #: Longest side the frames are decoded at before SAM sees them. SAM resizes to 1024 square
 #: itself, so a higher number costs decode time and memory, not detail.
 DEFAULT_MAX_DIMENSION = 1280
+
+#: The choice that selects SAM 3 (``utils.sam3``) and its repository, kept here so ``model_id`` and
+#: ``is_sam3`` need no import of the torch module.
+SAM3_ID = "sam3"
+SAM3_REPO = "facebook/sam3"
 
 _OVERLAY_COLOURS = ((0, 200, 90), (230, 40, 40), (60, 120, 255), (255, 190, 0), (200, 60, 220))
 
@@ -117,6 +133,13 @@ class Segmentation:
 def model_id(model: str = DEFAULT_MODEL) -> str:
     """A size name (``tiny``, ``small``, ``base_plus``, ``large``) or a full Hugging Face id."""
     key = (model or DEFAULT_MODEL).strip()
+    if key == SAM3_ID:
+        return SAM3_REPO
+    if key.lower().startswith("sam3."):
+        raise InvalidAddress(
+            f"{key!r}: SAM 3.1 has no transformers loader (it ships Meta's own checkpoint only and "
+            "needs CUDA and Meta's sam3 package), so it is not offered; use model='sam3'"
+        )
     if key in SIZES:
         return SIZES[key]
     if "/" in key and not key.startswith(("-", "/", ".")):
@@ -124,6 +147,11 @@ def model_id(model: str = DEFAULT_MODEL) -> str:
     raise InvalidAddress(
         f"model must be one of {sorted(SIZES)} or a Hugging Face id, got {model!r}"
     )
+
+
+def is_sam3(model: str) -> bool:
+    """True for ``model="sam3"`` (or its Hugging Face id): run on ``utils.sam3``, not here."""
+    return (model or "").strip() in (SAM3_ID, SAM3_REPO)
 
 
 def _cache_dir() -> str | None:
@@ -311,6 +339,9 @@ class Predictor:
         self.model_name = model_id(model)
         cache = _cache_dir()
         kwargs = {"cache_dir": cache} if cache else {}
+        revision = REVISIONS.get(self.model_name)  # a pinned commit; a custom id has none
+        if revision:
+            kwargs["revision"] = revision
         try:
             self.processor = Sam2VideoProcessor.from_pretrained(self.model_name, **kwargs)
             self.model = Sam2VideoModel.from_pretrained(self.model_name, **kwargs).to(
@@ -482,8 +513,17 @@ def segment_video(
 
 
 def iter_matte_frames(seg: Segmentation, name: str, width: int, height: int) -> Iterator:
-    """The object's masks upscaled one at a time to ``width`` x ``height`` (float 0..1)."""
-    for mask in seg.masks[name]:
+    """The object's masks upscaled one at a time to ``width`` x ``height`` (float 0..1).
+
+    A mask sequence that can produce a frame straight at the final size (``at``: SAM 3's low-res
+    logits, ``utils.sam3.LazyMasks``) does so, with no full-size array kept per frame."""
+    masks = seg.masks[name]
+    at = getattr(masks, "at", None)
+    if at is not None:
+        for i in range(len(masks)):
+            yield at(i, width, height)
+        return
+    for mask in masks:
         yield upscale_mask(mask, width, height)
 
 
@@ -527,13 +567,48 @@ def write_png(rgb, out_path: str) -> None:
         raise ResolveError(f"ffmpeg could not write the PNG: {(res.stderr or '')[-300:]}")
 
 
+def _label_cell(cell, seg: Segmentation, i: int, scale: float, labels: dict, colours: dict):
+    """``cell`` with each object's label drawn in its tint at the top-left of its mask (Pillow)."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    img = Image.fromarray(cell)
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.load_default(size=14)
+    except TypeError:  # Pillow before 10.1 has one size
+        font = ImageFont.load_default()
+    for name, text in labels.items():
+        mask = seg.masks[name][i] > 0.5
+        if not mask.any():
+            continue
+        ys, xs = np.nonzero(mask)
+        x = int(xs.min() * scale) + 3
+        y = int(ys.min() * scale) + 3
+        draw.text(
+            (x, y),
+            text,
+            fill=tuple(colours[name]),
+            font=font,
+            stroke_width=2,
+            stroke_fill=(0, 0, 0),
+        )
+    return np.asarray(img, dtype=np.uint8)
+
+
 def debug_sheet(
-    seg: Segmentation, out_path: str, *, tiles: int = 8, cols: int = 4, tile_width: int = 427
+    seg: Segmentation,
+    out_path: str,
+    *,
+    tiles: int = 8,
+    cols: int = 4,
+    tile_width: int = 427,
+    labels: dict | None = None,
 ) -> dict:
     """A PNG of evenly spaced frames with every object's mask tinted over it.
 
-    No text is drawn (no imaging library is needed); the result's ``legend`` lists each cell's
-    frame index and ``colours`` the tint of each object. Look at it before trusting a matte: a
+    No text is drawn unless ``labels`` (``{object name: text}``) is given, which draws each text in
+    the object's tint with Pillow; the result's ``legend`` lists each cell's frame index and
+    ``colours`` the tint of each object. Look at it before trusting a matte: a
     box prompt often takes the whole object, and a point on the wrong thing returns nothing.
     """
     n = len(seg.frames)
@@ -552,7 +627,10 @@ def debug_sheet(
             img = img * (1 - 0.5 * m) + np.array(colour, np.float32) * 0.5 * m
         ys = np.minimum((np.arange(th) * h / th).astype(int), h - 1)
         xs = np.minimum((np.arange(tw) * w / tw).astype(int), w - 1)
-        cells.append(img[ys][:, xs].clip(0, 255).astype(np.uint8))
+        cell = img[ys][:, xs].clip(0, 255).astype(np.uint8)
+        if labels:  # SAM 3 tracks many ids that share five tints: name each one on the picture
+            cell = _label_cell(cell, seg, i, tw / w, labels, colours)
+        cells.append(cell)
     rows = (len(cells) + cols - 1) // cols
     sheet = np.zeros((rows * th, cols * tw, 3), np.uint8)
     for idx, cell in enumerate(cells):
