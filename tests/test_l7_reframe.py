@@ -7,10 +7,12 @@ from __future__ import annotations
 import json
 import os
 import random
+import shutil
 from pathlib import Path
 
 import numpy as np
 import pytest
+from test_l7_matting import make_video
 
 from cutmaster_ai import safety  # noqa: F401  (imports the registry)
 from cutmaster_ai.errors import InvalidAddress
@@ -892,12 +894,15 @@ def test_verify_frames_statuses_with_a_fake_detector(tmp_path):
             return self.boxes
 
     class Models:
-        def __init__(self, boxes):
-            self.detector, self.faces = Det(boxes), FakeFaces2()
+        def __init__(self, boxes, faces=((50, 25, 10, 12),)):
+            self.detector, self.faces = Det(boxes), FakeFaces2(faces)
 
     class FakeFaces2:
+        def __init__(self, faces):
+            self.found = list(faces)
+
         def faces(self, rgb):
-            return []
+            return self.found
 
     spec = {"detector": "x", "device": "cpu", "load": lambda d, dev, s: Models([(40, 20, 70, 150, 0.9)]),
             "targets": [
@@ -915,10 +920,20 @@ def test_verify_frames_statuses_with_a_fake_detector(tmp_path):
     ]
     far = dict(
         spec,
-        load=lambda d, dev, s: Models([(0, 20, 20, 150, 0.9)]),
+        load=lambda d, dev, s: Models([(0, 20, 20, 150, 0.9)], [(2, 25, 10, 12)]),
         targets=[spec["targets"][0] | {"expected_x": 10.0}],
     )
     assert wr.verify_frames(far)["frames"][0]["status"] == "subject_off_centre"
+
+    # No face (black-and-white footage, a back turned): the person's box was checked, not a head.
+    blind = dict(spec, load=lambda d, dev, s: Models([(40, 20, 70, 150, 0.9)], []))
+    res = wr.verify_frames(blind)
+    row = res["frames"][0]
+    assert row["status"] == "body_only" and row["would_be"] == "verified"
+    assert "no face" in row["reason"] and row["head_x"] == 55.0
+    assert res["ok"] is False and res["counts"]["body_only"] == 1
+    elsewhere = dict(spec, load=lambda d, dev, s: Models([(40, 20, 70, 150, 0.9)], [(2, 5, 6, 6)]))
+    assert "1 elsewhere" in wr.verify_frames(elsewhere)["frames"][0]["reason"]
 
 
 def test_find_cuts_in_file_polls_the_shots_job(monkeypatch):
@@ -1582,3 +1597,191 @@ def _real_run(tmp_path):
     assert any(s["subject"]["track"] is not None for s in item_plan["shots"])
     assert item_plan["hold_inside"] > 0.8
     assert os.path.isfile(res["overview"])
+
+
+# --- review round 2: verification without a face, multi-shot items, missing media, skipped clips ---
+
+
+def _edit_plan(path, fn):
+    plan = json.loads(Path(path).read_text())
+    fn(plan)
+    Path(path).write_text(json.dumps(plan))
+    return path
+
+
+def test_item_route_warns_on_an_item_that_spans_shots_or_loses_the_head(world, tmp_path):
+    plan = _edit_plan(
+        _plan(tmp_path),
+        lambda p: p["items"][0].update(
+            shots=[{"shot": 0}, {"shot": 1}],
+            item_framing=dict(p["items"][0]["item_framing"], inside=0.18),
+            hold_inside=0.97,
+        ),
+    )
+    out = wr.auto_reframe(apply_plan=plan, framing="item")
+    assert out["route"] == "item"
+    (w,) = [w for w in out["warnings"] if "one framing for the whole item" in w]
+    assert "clip0" in w and "spans 2 shots" in w and "18%" in w
+    assert "framing='hold'" in w and "framing='follow'" in w and "97% on the hold route" in w
+    assert not any("clip1" in w for w in out["warnings"])  # the other item fits
+
+
+def test_item_route_is_quiet_on_an_item_that_fits(world, tmp_path):
+    out = wr.auto_reframe(apply_plan=_plan(tmp_path), framing="item")
+    assert not [w for w in out["warnings"] if "whole item" in w]
+    ok = {"name": "a", "item_id": "a", "shots": [{}], "item_framing": {"inside": 0.8}}
+    assert reframe.item_route_problem(ok) is None
+    assert "79%" in reframe.item_route_problem(
+        {**ok, "item_framing": {"inside": 0.79}, "hold_inside": None}
+    )
+    assert reframe.item_route_problem({**ok, "skip": True, "shots": [{}, {}]}) is None
+
+
+def test_item_route_refuses_missing_media_like_hold_and_follow(world, tmp_path):
+    project, src, mp = world
+    plan = _plan(tmp_path)
+    os.remove(FItem.media_props["File Path"])
+    with pytest.raises(InvalidAddress, match="not on disk"):
+        wr.auto_reframe(apply_plan=plan, framing="item")
+    assert project.timelines == [src]  # nothing was duplicated
+
+
+def test_item_route_refuses_a_relinked_file(world, tmp_path):
+    project, src, _ = world
+    plan = _plan(tmp_path)
+    other = tmp_path / "other.mp4"
+    other.write_bytes(b"y")
+    FItem.media_props["File Path"] = str(other)
+    with pytest.raises(InvalidAddress, match="now points at"):
+        wr.auto_reframe(apply_plan=plan)
+    assert project.timelines == [src]
+
+
+_SKIPPED = [
+    {
+        "item_id": "z",
+        "name": "far.mp4",
+        "reason": "the clip runs at 30.0 fps on a 23.976 fps timeline",
+    }
+]
+
+
+def test_item_route_lists_the_clips_the_analysis_skipped(world, tmp_path):
+    plan = _edit_plan(_plan(tmp_path), lambda p: p.update(skipped=_SKIPPED))
+    out = wr.auto_reframe(apply_plan=plan)
+    assert out["skipped"] == [{"item_id": "z", "name": "far.mp4", "reason": _SKIPPED[0]["reason"]}]
+    (w,) = [w for w in out["warnings"] if "skipped by the analysis" in w]
+    assert "far.mp4" in w and "23.976" in w and "stay on the new timeline" in w
+
+
+def test_follow_route_says_the_skipped_clips_are_not_on_the_new_timeline(follow_world, tmp_path):
+    out = wr.auto_reframe(apply_plan=_follow_plan(tmp_path, skipped=_SKIPPED), framing="follow")
+    assert [r["name"] for r in out["skipped"]] == ["far.mp4"]
+    (w,) = [w for w in out["warnings"] if "skipped by the analysis" in w]
+    assert "NOT on the new timeline" in w and "far.mp4" in w and "23.976" in w
+
+
+def test_left_out_has_the_unreadable_clips_and_the_ones_with_nothing_to_reframe(world, tmp_path):
+    plan = json.loads(Path(_plan(tmp_path, skip=True)).read_text())
+    plan["skipped"] = _SKIPPED
+    plan["items"][0]["warnings"] = ["the source is not wider than the target frame"]
+    rows = wr._left_out(plan)
+    assert [r["name"] for r in rows] == ["far.mp4", "clip0", "clip1"]
+    assert rows[1]["reason"].startswith("the source is not wider")
+    assert rows[2]["reason"] == "nothing to reframe"
+    assert wr._left_out({"items": [], "skipped": None}) == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "shot1-2",
+        "s1:",
+        ":3",
+        "s:3",
+        "1.5",
+        "-2",
+        ["s0:1", "oops"],
+        {"s1": "x"},
+        {"shot": 2},
+        [],
+        True,
+    ],
+)
+def test_an_unparseable_subject_track_is_refused_before_any_resolve_call(no_resolve, bad):
+    with pytest.raises(InvalidAddress, match=r"subject_track\['it'\]"):
+        wr.auto_reframe(rule="track", subject_track={"it": bad})
+
+
+@pytest.mark.parametrize("good", [5, "5", "s2:5", "2:5", ["s0:1", 7], {"s1": 4, "2": "6"}])
+def test_the_subject_track_forms_still_pass_the_check(no_resolve, good):
+    with pytest.raises(AssertionError, match="Resolve was called"):  # past the argument checks
+        wr.auto_reframe(rule="track", subject_track={"it": good})
+
+
+def test_parse_wanted_tracks_and_the_ignored_note():
+    assert reframe.parse_wanted_tracks(["s0:2", 7, "1:3"]) == [(0, 2), (None, 7), (1, 3)]
+    assert reframe.parse_wanted_tracks({"s1": 4, "2": "6"}) == [(1, 4), (2, 6)]
+    assert reframe.parse_wanted_tracks(None) == []
+    tid, note = reframe._wanted_track("shot1-2", 0, 1)  # a plan written by hand, bypassing the tool
+    assert tid is None and "not understood and was ignored" in note
+
+
+def test_a_shot_label_that_does_not_exist_is_reported(fake_frames):
+    item = _item(30)
+    plan_item, _ = reframe.analyse_item(
+        item,
+        _params(rule="track", subject_track={item["item_id"]: "s5:1"}),
+        _fake_models(),
+        None,
+        None,
+    )
+    assert any("s5" in w and "1 shot" in w for w in plan_item["warnings"])
+
+
+def test_the_estimate_adds_the_model_load_and_the_busy_figure(monkeypatch):
+    info = {"fps": 30.0}
+    items = [{"frames": 300, "info": info}]
+    frames, secs = wr._estimate(items, 10.0, "rfdetr-small", "mps")
+    assert frames == 100
+    row = wr.model_register.get_model("rfdetr-small")
+    per = row.speed["mps"].value + 0.02
+    assert secs == round(wr._LOAD_S + 100 * per, 1) and secs > 100 * per
+    assert wr._BUSY_FACTOR == 4.0
+
+
+# --- iter_frames hands back exactly the frames asked for (it gave count + 1 at frame 0) ----------
+
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("rate", [24, 29.97, 25])
+@pytest.mark.parametrize(
+    "first,count,step",
+    [(0, 5, 1), (0, 1, 1), (0, 6, 3), (1, 5, 1), (10, 5, 1), (30, 31, 3), (2, 7, 4), (60, 10, 1)],
+)
+def test_iter_frames_yields_exactly_the_frames_asked_for(tmp_path, rate, first, count, step):
+    from cutmaster_ai.utils import sam
+
+    video = make_video(tmp_path / "v.mp4", frames=90, rate=rate)
+    info = sam.probe_video(video)
+    got = list(reframe.iter_frames(video, first, count, info, info["fps"] / step, (128, 96)))
+    wanted = -(-count // step)
+    assert [k for k, _, _ in got] == list(range(wanted))
+    assert [src for _, src, _ in got] == [first + k * step for k in range(wanted)]
+    assert len({src for _, src, _ in got}) == wanted  # no frame twice
+
+
+@needs_ffmpeg
+def test_iter_person_tracks_analyses_exactly_count_frames_from_frame_zero(tmp_path):
+    from cutmaster_ai.utils import sam
+
+    video = make_video(tmp_path / "v.mp4", frames=60, rate=24)
+    info = sam.probe_video(video)
+    got = list(
+        reframe.iter_person_tracks(
+            video, 0, 5, info=info, analysis_fps=info["fps"], models=_fake_models(), cut_frames=[]
+        )
+    )
+    assert [f.src_frame for f in got] == [0, 1, 2, 3, 4]

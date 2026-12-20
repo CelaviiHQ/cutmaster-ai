@@ -184,12 +184,14 @@ def _check_args(
         if not isinstance(subject_track, dict) or not subject_track:
             raise InvalidAddress("subject_track must be {item_id: track}, e.g. {'<id>': 's0:3'}")
         for item_key, want in subject_track.items():
-            ok = isinstance(want, int | str | list | tuple | dict) and not isinstance(want, bool)
-            if not ok:
+            try:
+                if not reframe.parse_wanted_tracks(want):
+                    raise ValueError(f"{want!r} is empty")
+            except ValueError as exc:
                 raise InvalidAddress(
-                    f"subject_track[{item_key!r}] must be an id, 's<shot>:<id>', a list of those "
-                    f"or {{'s<shot>': id}}, got {want!r}"
-                )
+                    f"subject_track[{item_key!r}] must be an id, 's<shot>:<id>' (the label on the "
+                    f"sheet), a list of those or {{'s<shot>': id}}: {exc}"
+                ) from None
     if rule == "track" and not subject_track:
         raise InvalidAddress("rule='track' needs subject_track: {item_id: 's<shot>:<id>' or id}")
     if isinstance(zoom, bool) or not isinstance(zoom, int | float) or not 1.0 <= zoom <= 3.0:
@@ -334,11 +336,22 @@ def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "-", text).strip("-")[:40] or "timeline"
 
 
+#: Seconds to load the models and warm the device once per job (measured on an M4 Pro with
+#: rfdetr-small on mps: 2.9 s of fixed cost over 7 single-item runs).
+_LOAD_S = 3.0
+#: How much slower a run was when other model jobs shared the GPU: three analyses at once each took
+#: 1.9x as long; the review run on a busy machine took 4.2x the idle estimate.
+_BUSY_FACTOR = 4.0
+
+
 def _estimate(items: list[dict], afps: float, detector: str, device: str) -> tuple[int, float]:
+    """``(frames, seconds)`` for an IDLE machine: one model load plus a time per analysed frame (the
+    register's speed plus about 0.02 s of decoding, tracking and sheet drawing). Seven clips of 80 to
+    346 frames (642 analysed frames, one of them 4K) measured 28.5 s against 28.9 s estimated."""
     frames = sum(max(1, int(i["frames"] / i["info"]["fps"] * afps)) for i in items)
     row = model_register.get_model(detector)
     per = (row.speed.get(device) or row.speed.get("cpu")).value if row and row.speed else 0.05
-    return frames, round(frames * (per + 0.02), 1)
+    return frames, round(_LOAD_S + frames * (per + 0.02), 1)
 
 
 def _start_analysis(
@@ -381,6 +394,14 @@ def _start_analysis(
             "no video item can be reframed"
             + (f" (left out: {[s['reason'] for s in skipped][:3]})" if skipped else "")
         )
+    if subject_track:
+        known = {i["item_id"] for i in items}
+        unknown = sorted(str(k) for k in subject_track if k not in known)
+        if unknown:
+            notes = [
+                *notes,
+                f"subject_track names item id(s) that are not being analysed and were ignored: {unknown[:5]}",
+            ]
     tw, th = reframe.ASPECTS[aspect]
     fps = addressing.timeline_frame_rate(tl)
     header = {
@@ -430,6 +451,12 @@ def _start_analysis(
         "skipped": skipped,
         "frames_to_analyse": frames,
         "estimate_s": estimate,
+        "estimate_busy_s": round(estimate * _BUSY_FACTOR, 1),
+        "estimate_note": (
+            "estimate_s is for an idle machine. estimate_busy_s is what it took when other model jobs "
+            "(SAM 3, cutout, stems, another analysis) shared the GPU: poll cutmaster_job_status, "
+            "which reports progress in frames"
+        ),
         "model": detector,
         "device": run_device,
         "licence": {
@@ -1342,8 +1369,9 @@ def _dark_rows(img, fit_band: float | None = None) -> bool:
 def verify_frames(spec: dict) -> dict:
     """The verification job body: detect people and faces in each exported frame, and judge it.
 
-    ``verified`` (the head is near where the plan put it and in the middle 60% of the width),
-    ``subject_off_centre``, ``no_subject_in_export``, ``override`` (the frame is letterboxed: the
+    ``verified`` (a FACE is near where the plan put it and in the middle 60% of the width),
+    ``body_only`` (no face was found, so only the person's box was checked; it is never ``verified``
+    and carries a ``reason`` and ``would_be``), ``subject_off_centre``, ``no_subject_in_export``, ``override`` (the frame is letterboxed: the
     written values were read back but not rendered, as on an item with Inspector keyframes) or
     ``no_subject_planned``. Never touches Resolve.
     """
@@ -1377,13 +1405,13 @@ def verify_frames(spec: dict) -> dict:
                 ),
                 None,
             )
-            found.append(reframe.head_span(d, face))
-        heads = [(a + b) / 2 for a, b in found]
-        if not heads:
+            a, b = reframe.head_span(d, face)
+            found.append(((a + b) / 2, face is not None))
+        if not found:
             rows.append({**entry, "status": "no_subject_in_export"})
             continue
         want = t["expected_x"] if t["expected_x"] is not None else w / 2
-        near = min(heads, key=lambda x: abs(x - want))
+        near, has_face = min(found, key=lambda hf: abs(hf[0] - want))
         if abs(near - want) > FIND_TOLERANCE * w:
             rows.append(
                 {
@@ -1395,6 +1423,26 @@ def verify_frames(spec: dict) -> dict:
             )
             continue
         ok = (0.5 - MIDDLE / 2) * w <= near <= (0.5 + MIDDLE / 2) * w
+        if not has_face:
+            # The position is the middle of the person's box, not a head: that is not proof the
+            # head is framed (black-and-white or soft footage, a back turned, a face too small).
+            rows.append(
+                {
+                    **entry,
+                    "status": "body_only",
+                    "reason": (
+                        "no face was found on this person in the exported frame"
+                        + (f" ({len(faces)} elsewhere in it)" if faces else "")
+                        + ": the position is the middle of the person's box, so the head is not "
+                        "proved to be framed. Look at the frame"
+                    ),
+                    "would_be": "verified" if ok else "subject_off_centre",
+                    "head_x": round(near, 1),
+                    "head_share": round(near / w, 3),
+                    "expected_x": round(want, 1),
+                }
+            )
+            continue
         rows.append(
             {
                 **entry,
@@ -1412,6 +1460,20 @@ def verify_frames(spec: dict) -> dict:
         "counts": counts,
         "ok": all(r["status"] in ("verified", "no_subject_planned") for r in rows),
     }
+
+
+def _left_out(plan: dict) -> list[dict]:
+    """Every clip the analysis did not plan, and why: the ones it could not read (``skipped`` in the
+    plan header) and the ones it read but found nothing to reframe in."""
+    rows = [
+        {"item_id": r.get("item_id"), "name": r.get("name", ""), "reason": r.get("reason", "")}
+        for r in plan.get("skipped") or []
+    ]
+    for pi in plan["items"]:
+        if pi.get("skip"):
+            why = "; ".join(pi.get("warnings") or []) or "nothing to reframe"
+            rows.append({"item_id": pi["item_id"], "name": pi.get("name", ""), "reason": why})
+    return rows
 
 
 def _apply(plan_path: str, framing: str, new_name: str) -> dict:
@@ -1437,6 +1499,7 @@ def _apply(plan_path: str, framing: str, new_name: str) -> dict:
 
     def _run():
         if route == "item":
+            _recheck_media(plan, matched, float(plan["source_timeline"]["fps"]))
             res = _apply_item_route(project, mp, src_tl, plan, final, tl_w, tl_h, matched, made)
         elif route == "hold":
             _recheck_media(plan, matched, float(plan["source_timeline"]["fps"]))
@@ -1505,7 +1568,7 @@ def _apply(plan_path: str, framing: str, new_name: str) -> dict:
                     for t in targets
                 ],
                 "note": verify_note
-                or "the job result has a status per frame: verified, subject_off_centre, no_subject_in_export, override",
+                or "the job result has a status per frame: verified, body_only (no face found: not proved), subject_off_centre, no_subject_in_export, override",
             },
             "notes": notes,
             "warnings": [],
@@ -1519,6 +1582,7 @@ def _apply(plan_path: str, framing: str, new_name: str) -> dict:
                 f"{len(unverified)} framing write(s) did not read back as written"
             )
         if route == "item":
+            out["warnings"] += [w for pi in plan["items"] if (w := reframe.item_route_problem(pi))]
             out["carried"] = {"transitions": True, "titles": True, "effects": True, "audio": True}
             out["scaling_set_to_fit"] = res["scaling_set_to_fit"]
             resets = [r for r in result_items if r.get("reset")]
@@ -1567,6 +1631,18 @@ def _apply(plan_path: str, framing: str, new_name: str) -> dict:
         out["warnings"] += [
             w for pi in plan["items"] if pi.get("skip") for w in pi.get("warnings", [])
         ]
+        left_out = _left_out(plan)
+        out["skipped"] = left_out
+        if left_out:
+            where = {
+                "item": "they stay on the new timeline as they were (not reframed)",
+                "hold": "they are NOT on the new timeline",
+                "follow": "they are NOT on the new timeline",
+            }[route]
+            out["warnings"].append(
+                f"{len(left_out)} clip(s) were skipped by the analysis and {where}: "
+                + "; ".join(f"{r['name']!r}: {r['reason']}" for r in left_out[:8])
+            )
         return out
 
     try:
@@ -1686,8 +1762,18 @@ def cutmaster_auto_reframe(
     new timeline (item and hold routes); crop, flip, rotation, anchor, pitch and yaw on an item are
     reset on the copy and listed. An exported
     frame per hold is checked for the subject's head by a second job (``verification.job_id``):
-    ``verified``, ``subject_off_centre``, ``no_subject_in_export`` or ``override`` (the values read
-    back but the frame did not change, as on an item that already has Inspector keyframes).
+    ``verified`` (a face is where the plan put it), ``body_only`` (no face was found: only the
+    person's box was checked, so the head is not proved; has a ``reason``), ``subject_off_centre``,
+    ``no_subject_in_export`` or ``override`` (the values read back but the frame did not change, as on
+    an item that already has Inspector keyframes).
+
+    The result lists ``skipped``: every clip the analysis could not read or had nothing to reframe in,
+    with the reason, and a warning says whether it is on the new timeline (it is not on ``hold`` or
+    ``follow``). The item route warns on an item that spans several shots or keeps the head inside the
+    one framing on under 80 per cent of the frames, and refuses a missing or relinked file like the
+    other routes. ``subject_track`` entries that are not an id, ``'s<shot>:<id>'``, a list of those or
+    ``{'s<shot>': id}`` are refused. The start result's ``estimate_s`` is for an idle machine;
+    ``estimate_busy_s`` is what a run took while other model jobs shared the GPU.
 
     ``follow`` runs only where it was proved: Resolve 21.2.1 or later, a project and timeline rate of
     23.976, 24, 25, 29.97, 30, 50, 59.94 or 60 fps (non-drop-frame, square pixels), the project at

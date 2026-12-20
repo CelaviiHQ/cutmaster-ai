@@ -974,5 +974,21 @@
   "build": "21.2.1.7",
   "status": "behavior",
   "scope": "api"
+ },
+ {
+  "symbol": "TimelineItem.SmartReframe(item shown at its fitted size)",
+  "api_symbol": "TimelineItem.SmartReframe",
+  "object": "TimelineItem",
+  "reality": "On an item whose Scaling is fit (2, or 0 with the project at scale-to-fit) SmartReframe returns True, GetSmartReframeStatus goes Initializing, Analyzing (about 0.5 s for 6 s of 720p) and Complete, and the picture does not change: the exported frame is pixel-identical before and after (mean difference 0.0). On the same item at Scaling Fill (3) it reframes the subject to the middle (difference 38.8 to 52). The result is keyframed, so GetProperty still reads Pan 0 and Zoom 1 either way. Measured on 21.2.1.7, 1080x1920 timeline, 1280x720 clip.",
+  "recommended": "Set a fitted item to Scaling Fill before SmartReframe, and judge the result from an exported frame before and after, not from the status or the properties (cutmaster_smart_reframe does both).",
+  "evidence": "LIVE 21.2.1.7",
+  "scope": "api",
+  "guard": null,
+  "source": "ours",
+  "build": "21.2.1.7",
+  "status": "behavior",
+  "lane_step": [
+   "#8"
+  ]
  }
 ]

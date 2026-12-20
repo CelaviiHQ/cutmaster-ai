@@ -44,6 +44,8 @@ from ..errors import (
 )
 from ..readback import ai_result
 from ..resolve import _boilerplate, _require_studio, api_constant, build_at_least
+from ..utils import media
+from ..utils.lazy_numpy import np
 from .media_pool import (
     _read_marks,
     _resolve_bin,
@@ -239,6 +241,46 @@ def _status_only(kind: str, project, what: str) -> dict:
     }
 
 
+#: ``Scaling`` values measured on 21.2.1.7: 0 project default, 1 crop, 2 fit, 3 fill, 4 stretch.
+_SCALING_FIT, _SCALING_FILL = 2, 3
+#: Mean absolute difference (0-255, RGB) between the exported frames before and after Smart Reframe
+#: below which the picture is called unchanged (an identical frame measures 0.0; a reframed one, 38).
+_PICTURE_CHANGED = 0.5
+
+
+def _scaled_to_fit(item, tl) -> bool:
+    """True when the item is shown at its fitted size: ``Scaling`` fit, or the project default with
+    the project at scale-to-fit. Smart Reframe analyses such an item, reports ``Complete`` and
+    changes nothing, because the picture is already whole inside the frame (measured on 21.2.1.7:
+    frame difference 0.0 at Scaling 0 and 38.8 at Scaling 3)."""
+    try:
+        scaling = int(compat.get_property(item, "Scaling"))
+    except (TypeError, ValueError):
+        return False  # unreadable: leave it alone
+    if scaling == _SCALING_FIT:
+        return True
+    return (
+        scaling == 0 and compat.get_setting(tl, "timelineInputResMismatchBehavior") == "scaleToFit"
+    )
+
+
+def _middle_frame(item, tl):
+    """``(pixels, why_not)`` of the item's middle frame, exported without moving the playhead."""
+    if not api_has(tl, "ExportFrame"):
+        return None, "this build has no Timeline.ExportFrame (21.1.2+) to look at the result"
+    mid = int(item.GetStart()) + int(item.GetDuration()) // 2
+    try:
+        from PIL import Image
+
+        with media.captured_frames([mid], timeline=tl, format="png") as rows:
+            row = rows[0]
+            if not row.get("path"):
+                return None, f"the frame could not be exported ({row.get('error')})"
+            return np.asarray(Image.open(row["path"]).convert("RGB")).astype(int), None
+    except Exception as exc:  # noqa: BLE001 - a check that cannot run says so, it does not fail the call
+        return None, f"the frame could not be compared ({type(exc).__name__}: {exc})"
+
+
 @mcp.tool
 @safe_resolve_call
 def cutmaster_smart_reframe(
@@ -248,6 +290,7 @@ def cutmaster_smart_reframe(
     timeline_item_id: str = "",
     wait_seconds: float = 30.0,
     status_only: bool = False,
+    fill_first: bool = True,
 ) -> str:
     """Trigger Smart Reframe on a timeline item (Resolve Studio).
 
@@ -263,8 +306,17 @@ def cutmaster_smart_reframe(
     When the wait runs out the result is ``{done: false, status}`` and the job
     keeps running. A second Smart Reframe while one is in progress is refused.
     Below 21.1.1 the call blocks for the whole clip and its result is final.
-    No readback of the reframed result is documented; the item properties that
-    changed are reported as read, nothing more is claimed.
+    Smart Reframe stores its result as keyframes that ``GetProperty`` does not read, so the
+    result is checked on the picture: the middle frame of the item is exported before and after
+    and compared (``applied``: true or false, ``picture_change``; ``null`` when the wait ran out or
+    the frame could not be exported). ``done`` only says the job finished.
+
+    **An item shown at its fitted size is not changed by Smart Reframe**: it analyses, reports
+    Complete and leaves the picture letterboxed (measured on 21.2.1.7: frame difference 0.0 at
+    Scaling fit, 38.8 at Fill). With ``fill_first`` (default) an item that is fitted gets
+    ``Scaling`` Fill before the job; it is read back and reported in ``scaling``, and put back when
+    the job then changed nothing. With ``fill_first`` off the item is left as it is and the result
+    says so.
 
     Args:
         track_type: ``video`` (typical) / ``audio`` / ``subtitle``.
@@ -273,7 +325,9 @@ def cutmaster_smart_reframe(
         timeline_item_id: The item's unique id (preferred; refuses non-clips).
         wait_seconds: Seconds to wait for completion (default 30; 0 returns right after the start).
         status_only: Start nothing: read the project's Smart Reframe status again (after
-            ``{done: false}``).  ``Complete`` means idle, not "this item is done".
+            ``{done: false}``).  ``Complete`` means idle, not "this item is done", and the
+            picture is not compared on this path.
+        fill_first: Set a fitted item's ``Scaling`` to Fill before the job (see above).
     """
     if status_only:
         _, project, _ = _boilerplate()
@@ -282,8 +336,27 @@ def cutmaster_smart_reframe(
         )
     _require_studio("SmartReframe")
     resolve, project, _ = _boilerplate()
-    _, item = _target_item(project, track_type, track_index, item_index, timeline_item_id)
+    tl, item = _target_item(project, track_type, track_index, item_index, timeline_item_id)
+    scaling: dict | None = None
+    warnings: list[str] = []
+    if _scaled_to_fit(item, tl):
+        was = compat.get_property(item, "Scaling")
+        if fill_first:
+            written = compat.set_properties(item, {"Scaling": _SCALING_FILL})
+            now = compat.get_property(item, "Scaling")
+            if not written or now != _SCALING_FILL:
+                raise WriteNotApplied(
+                    f"Resolve would not set Scaling to Fill on {item.GetName()!r} (reads {now}); "
+                    "Smart Reframe changes nothing on an item shown at its fitted size"
+                )
+            scaling = {"was": was, "set_to": now, "restored": False}
+        else:
+            warnings.append(
+                "the item is shown at its fitted size, where Smart Reframe changes nothing: set its "
+                "Scaling to Fill (or call with fill_first=true)"
+            )
     before = compat.get_properties(item)
+    picture_before, why_not = _middle_frame(item, tl)
     with _ui_restored(resolve, project):
         record = run_status_job(
             lambda: item.SmartReframe(), "smart_reframe", project=project, wait_seconds=wait_seconds
@@ -306,14 +379,45 @@ def cutmaster_smart_reframe(
         for k in after
         if after.get(k) != before.get(k)
     }
+    done = state in ("complete", "blocking-build")
+    applied, picture_change = None, None
+    if not done:
+        warnings.append(
+            "the job is still running: read it with status_only=true, then look at the item "
+            "(the picture was not compared)"
+        )
+    elif picture_before is None:
+        warnings.append(f"the result was not checked on the picture: {why_not}")
+    else:
+        picture_after, why_not = _middle_frame(item, tl)
+        if picture_after is None or picture_after.shape != picture_before.shape:
+            warnings.append(
+                f"the result was not checked on the picture: {why_not or 'size changed'}"
+            )
+        else:
+            picture_change = round(float(abs(picture_after - picture_before).mean()), 2)
+            applied = picture_change > _PICTURE_CHANGED
+            if not applied:
+                warnings.append(
+                    f"Smart Reframe finished but the picture at the middle of the item did not change "
+                    f"(difference {picture_change}). Resolve reports Complete when it found nothing to "
+                    "crop: the timeline must be narrower than the clip (set the vertical format first) "
+                    "and the item must not be shown at its fitted size"
+                )
+                if scaling and compat.set_properties(item, {"Scaling": scaling["was"]}):
+                    scaling["restored"] = compat.get_property(item, "Scaling") == scaling["was"]
     return json.dumps(
         {
-            "done": state in ("complete", "blocking-build"),
+            "done": done,
+            "applied": applied,
+            "picture_change": picture_change,
             "state": state,
             "status": record["raw"],
             "item": item.GetName(),
             "timeline_item_id": item.GetUniqueId(),
+            "scaling": scaling,
             "changed_properties": changed,
+            "warnings": warnings,
             "note": record["note"],
         },
         indent=2,

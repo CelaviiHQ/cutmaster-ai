@@ -29,6 +29,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -70,12 +71,14 @@ __all__ = [
     "holds",
     "item_centre",
     "iter_frames",
+    "item_route_problem",
     "iter_person_tracks",
     "load_models",
     "model_path",
     "models_ready",
     "overview_sheet",
     "pick_device",
+    "parse_wanted_tracks",
     "pick_subject",
     "reframe_status",
     "smooth_zero_phase",
@@ -573,6 +576,34 @@ def effective_route(framing: str, items: Sequence[dict]) -> str:
     return "hold"
 
 
+#: Below this share of analysed frames with the head inside one item-wide crop, the item route is
+#: warned about (measured: 18% on an item of two shots with the people at opposite edges).
+ITEM_INSIDE_WARN = 0.8
+
+
+def item_route_problem(pi: dict) -> str | None:
+    """Why one framing for the whole item is a poor fit, or None. The item route writes one Pan and
+    Zoom per item, so an item that spans several shots, or whose subject moves across the frame, has
+    the head outside the crop for the frames the one framing does not suit."""
+    if pi.get("skip"):
+        return None
+    shots = len(pi.get("shots") or [])
+    inside = (pi.get("item_framing") or {}).get("inside")
+    reasons = []
+    if shots > 1:
+        reasons.append(f"spans {shots} shots")
+    if inside is not None and inside < ITEM_INSIDE_WARN:
+        reasons.append(f"the head is inside the frame on {inside:.0%} of the frames")
+    if not reasons:
+        return None
+    hold = pi.get("hold_inside")
+    better = f", {hold:.0%} on the hold route" if hold is not None else ""
+    return (
+        f"{pi.get('name') or pi['item_id']!r} {' and '.join(reasons)} with one framing for the whole "
+        f"item: use framing='hold' (jumps at the shot cuts{better}) or framing='follow' (a smooth pan)"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Models (the only code that imports torch, rfdetr, trackers and cv2)
 # ---------------------------------------------------------------------------
@@ -1037,6 +1068,17 @@ def analyse_item(
     afps_eff = afps
     min_len = max(1, int(round(params["min_hold_s"] * afps_eff)))
     wanted_tracks = (params.get("subject_track") or {}).get(item["item_id"])
+    try:
+        gone = sorted(
+            {s for s, _ in parse_wanted_tracks(wanted_tracks) if s is not None and s >= n_shots}
+        )
+    except ValueError:
+        gone = []  # reported per shot by _wanted_track
+    if gone:
+        warnings.append(
+            f"subject_track names shot(s) {[f's{s}' for s in gone]} but this item has {n_shots} "
+            f"shot(s) (s0 to s{n_shots - 1}): those entries were ignored"
+        )
 
     shots_out, xs_all, lo_all, hi_all, ys_all, found_all = [], [], [], [], [], []
     hold_of = np.zeros(n)  # window centre per analysis frame (decoded px)
@@ -1212,6 +1254,8 @@ def analyse_item(
         "analysis_frames": n,
         "warnings": warnings,
     }
+    if params.get("framing") == "item" and (problem := item_route_problem(plan_item)):
+        warnings.append(problem)
     at = sorted(thumbs)
     scratch = {
         "thumbs": thumbs,
@@ -1254,25 +1298,54 @@ def _plan_stub(item: dict) -> dict:
     }
 
 
+_TRACK_ENTRY = re.compile(r"s?(\d+):(\d+)|(\d+)", re.IGNORECASE)
+
+
+def parse_wanted_tracks(wanted) -> list[tuple[int | None, int]]:
+    """``[(shot or None, track id), ...]`` from the forms ``subject_track`` takes for one item: an id
+    (``5`` or ``"5"``), ``"s<shot>:<id>"``, a list of those, or ``{"s<shot>": id}``. A plain id has
+    shot None. Raises ValueError naming the entry that is none of these."""
+    if wanted is None:
+        return []
+    if isinstance(wanted, dict):
+        out = []
+        for k, v in wanted.items():
+            m = re.fullmatch(r"s?(\d+)", str(k).strip(), re.IGNORECASE)
+            if not m or isinstance(v, bool) or not str(v).strip().isdigit():
+                raise ValueError(f"{k!r}: {v!r} (use {{'s<shot>': <id>}})")
+            out.append((int(m.group(1)), int(str(v).strip())))
+        return out
+    entries = list(wanted) if isinstance(wanted, list | tuple) else [wanted]
+    out = []
+    for e in entries:
+        m = None if isinstance(e, bool) else _TRACK_ENTRY.fullmatch(str(e).strip())
+        if not m:
+            raise ValueError(
+                f"{e!r} (use an id, 's<shot>:<id>', a list of those or {{'s<shot>': id}})"
+            )
+        out.append(
+            (int(m.group(1)), int(m.group(2)))
+            if m.group(1) is not None
+            else (None, int(m.group(3)))
+        )
+    return out
+
+
 def _wanted_track(wanted, shot: int, n_shots: int) -> tuple[int | None, str]:
     """The track the caller asked for in ``shot``, and a note when a request could not be used.
 
     Ids restart at every cut, so a plain id (``5`` or ``"5"``) is only unambiguous in an item of one
     shot. Otherwise name the shot: ``"s2:5"``, a list of those, or ``{"s2": 5}``."""
-    if wanted is None:
-        return None, ""
-    entries: list = list(wanted) if isinstance(wanted, list | tuple) else [wanted]
-    if isinstance(wanted, dict):
-        entries = [f"s{str(k).lstrip('s')}:{v}" for k, v in wanted.items()]
+    try:
+        entries = parse_wanted_tracks(wanted)
+    except ValueError as exc:
+        return None, f"subject_track was not understood and was ignored: {exc}"
     plain = None
-    for e in entries:
-        text = str(e).strip().lower()
-        if ":" in text:
-            label, _, tid = text.partition(":")
-            if label.lstrip("s") == str(shot) and tid.isdigit():
-                return int(tid), ""
-        elif text.isdigit():
-            plain = int(text)
+    for label, tid in entries:
+        if label == shot:
+            return tid, ""
+        if label is None:
+            plain = tid
     if plain is not None:
         if n_shots == 1:
             return plain, ""
