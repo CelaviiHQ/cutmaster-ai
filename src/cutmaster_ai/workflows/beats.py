@@ -54,6 +54,8 @@ from ..utils import sections as song_sections
 MARKER_TAG = "cm-beat"
 #: Written into every section marker (``cutmaster_mark_beats(which="sections")``).
 SECTION_TAG = "cm-section"
+#: A section marker moves up to this many frames forward past our own beat markers (a frame holds one marker).
+SECTION_SHIFT_FRAMES = 3
 _READ = ("GetMarkers", "GetStartFrame", "GetEndFrame", "GetSettings", "GetItemListInTrack")
 _WHICH = ("beats", "downbeats", "sections")
 _UNITS = ("auto", "seconds", "frames", "both")
@@ -270,8 +272,12 @@ def _require_for(model: str) -> tuple[str, list[str]]:
     return engine, notes
 
 
-def _check_section_model(section_model: str) -> None:
-    """Refuse an unknown ``section_model``, and All-In-One, which has no local run: before anything is decoded."""
+def _check_section_model(section_model: str, needed: bool = True) -> None:
+    """Refuse an unknown ``section_model``, and All-In-One, which has no local run: before anything is decoded.
+
+    Checked even when sections are not asked for (a value that is ignored silently hides a typo);
+    ``needed`` says the packages for sections are required too.
+    """
     if section_model not in song_sections.METHODS:
         raise InvalidAddress(f"section_model must be one of {song_sections.METHODS}")
     if section_model == "allin1":
@@ -283,7 +289,8 @@ def _check_section_model(section_model: str) -> None:
             "about $0.05 a song, third-party community code",
             remediation="Use section_model='ssm' (the default; local, no weights).",
         )
-    song_sections.require()
+    if needed:
+        song_sections.require()
 
 
 def _guard_run_time(engine: str, span_s: float, with_sections: bool = False) -> None:
@@ -470,7 +477,8 @@ def _place_sections(found: dict, shift: float, start: float, end: float, bars, s
     what is left (an intro only where the window starts with the song, an outro where it ends with it).
     """
     gaps = [b - a for a, b in zip(bars, bars[1:], strict=False)]
-    bar_s = sorted(gaps)[len(gaps) // 2] if gaps else None
+    # the bars of the result: the regrouped ones (several short tracker bars) when the method joined them
+    bar_s = found.get("bar_s") or (sorted(gaps)[len(gaps) // 2] if gaps else None)
 
     def recount(row: dict) -> None:
         if bar_s:
@@ -502,6 +510,7 @@ def _place_sections(found: dict, shift: float, start: float, end: float, bars, s
         out,
         at_start=bool(raw) and start <= raw[0]["start_s"] + shift + CLIP_TOL_S,
         at_end=bool(raw) and end >= raw[-1]["end_s"] + shift - CLIP_TOL_S,
+        repeats_strong=found.get("repeat_strong", True),
     )
     return {
         "sections": out,
@@ -509,6 +518,8 @@ def _place_sections(found: dict, shift: float, start: float, end: float, bars, s
         "method": found["method"],
         "bars_source": source if found["bars_from"] == "bar_starts" else "beats_every_nth",
         "role_source": found["role_source"],
+        "bar_s": bar_s,
+        "repeat_score": found.get("repeat_score"),
     }
 
 
@@ -532,6 +543,108 @@ def _section_frames(sections_: list[dict], loc: dict) -> list[dict]:
             }
         )
     return out
+
+
+def _plan_section_writes(
+    plan: list[dict], existing: dict, note: str
+) -> tuple[list, list, list, list]:
+    """``(todo, skipped, moved, replaced)``: what to write for section markers and why not the rest.
+
+    A marker of ours (``cm-section``) that overlaps a planned one is replaced when its extent
+    differs (a truncated marker from an earlier ranged run, an overlap from a partial run) and
+    left when it already covers the planned extent (``skipped`` says so). Where one of our beat
+    markers (``cm-beat``) holds a section's first frame, the marker goes on the first free frame
+    up to ``SECTION_SHIFT_FRAMES`` later, ends where the section does, and is listed in ``moved``;
+    anything else on the frame (a marker of someone else's) is left alone and ``skipped`` says why.
+    ``skipped`` rows are ``{"frame", "reason"}``; ``replaced`` lists the frames to delete first.
+    """
+
+    def length(marker: dict) -> int:
+        return int(marker.get("duration") or 1)
+
+    ours = {f: m for f, m in existing.items() if m.get("customData") == SECTION_TAG}
+    occupied = set(existing)
+    todo, skipped, moved, replaced = [], [], [], []
+    for p in plan:
+        first, end = p["frame"], p["frame"] + p["duration"]
+        over = {
+            g: length(m)
+            for g, m in ours.items()
+            if g < end and g + length(m) > first and g not in replaced
+        }
+        # the same marker, or the one an earlier run wrote a few frames late past a beat marker
+        same = [
+            g
+            for g, n in over.items()
+            if first <= g <= first + SECTION_SHIFT_FRAMES and g + n == end
+        ]
+        covering = [g for g, n in over.items() if g <= first and g + n >= end]
+        if same:
+            skipped.append(
+                {
+                    "frame": first,
+                    "reason": "a section marker with this start and length is already there",
+                }
+            )
+            continue
+        if covering:
+            skipped.append(
+                {
+                    "frame": first,
+                    "reason": f"inside the section marker that starts at frame {covering[0]}",
+                }
+            )
+            continue
+        for g in over:  # ours, and different: replaced
+            replaced.append(g)
+            occupied.discard(g)
+        frame = first
+        if frame in occupied:
+            holder = existing.get(frame, {})
+            if holder.get("customData") != MARKER_TAG:
+                skipped.append(
+                    {"frame": first, "reason": "a marker that is not ours holds the frame"}
+                )
+                continue
+            free = next(
+                (
+                    f
+                    for f in range(first + 1, min(first + SECTION_SHIFT_FRAMES, end - 1) + 1)
+                    if f not in occupied
+                ),
+                None,
+            )
+            if free is None:
+                skipped.append(
+                    {
+                        "frame": first,
+                        "reason": f"beat markers hold its first {SECTION_SHIFT_FRAMES + 1} frames",
+                    }
+                )
+                continue
+            frame = free
+            moved.append([first, frame])
+        occupied.add(frame)
+        row = {**p, "frame": frame, "duration": end - frame}
+        if frame != first:
+            row["note"] = (
+                f"{note}; {frame - first} frame(s) after the section start, a beat marker is there"
+            )
+        todo.append(row)
+    return todo, skipped, moved, replaced
+
+
+def _section_row(p: dict) -> dict:
+    """A planned section marker in named fields, for the caller to read."""
+    return {
+        "frame": p["frame"],
+        "duration": p["duration"],
+        "letter": p["letter"],
+        "role": p["role"],
+        "start_s": p["start_s"],
+        "bars": p["bars"],
+        "name": p["name"],
+    }
 
 
 def _role_label(sec: dict, info: dict) -> str:
@@ -623,6 +736,7 @@ def _report(loc: dict, analysis: dict, units: str) -> dict:
         out["section_model"] = _section_model_fields()
         out["bars_source"] = found["bars_source"]
         out["role_source"] = found["role_source"]
+        out["repeat_score"] = found.get("repeat_score")
     frames = None
     if loc["kind"] == "item":
         beat_rows, collapsed, edge = place(analysis["beats_s"], loc)
@@ -690,11 +804,12 @@ def detect_beats(
     model: str = "auto",
     sections: bool = False,
     section_model: str = "ssm",
+    sections_only: bool = False,
 ) -> dict:
     if units not in _UNITS:
         raise InvalidAddress(f"units must be one of {_UNITS}")
-    if sections:
-        _check_section_model(section_model)
+    sections = sections or sections_only
+    _check_section_model(section_model, sections)
     _require_for(model)  # before Resolve is read or anything decoded
     loc = _locate(source, timeline, window_start_s, window_end_s)
     analysis = _analyse(
@@ -707,7 +822,13 @@ def detect_beats(
         model=model,
         sections=sections,
     )
-    return _report(loc, analysis, units)
+    out = _report(loc, analysis, units)
+    if (
+        sections_only
+    ):  # the beat arrays are the bulk of a result: the sections are what was asked for
+        for key in ("beats_s", "bar_starts_s", "beat_frames", "bar_start_frames"):
+            out.pop(key, None)
+    return out
 
 
 @mcp.tool
@@ -726,6 +847,7 @@ def cutmaster_detect_beats(
     model: str = "auto",
     sections: bool = False,
     section_model: str = "ssm",
+    sections_only: bool = False,
 ) -> str:
     """Find the tempo, beats and bar starts of a music file, media pool clip or timeline item, and map them to frames.
 
@@ -762,16 +884,25 @@ def cutmaster_detect_beats(
     is a bar start, such as a drop) pins which beat starts a bar. Needs
     ``pip install 'cutmaster-ai[beats]'`` and ffmpeg.
 
-    ``sections=True`` (experimental: exact on a clean synthetic song, not yet scored on real music)
-    also finds the song's sections on the bar grid (no model: self-similarity of the bars, ISC and
-    BSD libraries) and returns ``sections``: ``letter`` (A, B...; a repeated part keeps its letter),
-    ``bars``, ``start_s``/``end_s`` (source seconds; an item or clip also gets
-    ``start_frame``/``end_frame``), ``repeat``, ``loudness_db``, ``confidence`` (a similarity score
-    from 0 to 1, not a probability) and ``role_guess`` (intro, verse, chorus, bridge, outro, by how
-    often a part returns and how loud it is: a guess, ``role_source`` says so; a window cut from the
-    middle of a song gets no intro or outro). Silent bars at either end are one section, letter ``S``.
-    Under 9 bars, or audio with nothing to compare, gives none, and ``notes`` says why;
-    ``bars_source`` says whose bars these are. ``section_model='allin1'`` is Replicate only and refused here.
+    ``sections=True`` (experimental: exact on a clean synthetic song; on nine real tracks it finds
+    about half the boundaries within 3 s, so check them by ear) also finds the song's sections on
+    the bar grid (no model: self-similarity of the bars, ISC and BSD libraries) and returns
+    ``sections``: ``letter`` (A, B...; a repeated part keeps its letter), ``bars``,
+    ``start_s``/``end_s`` (source seconds; an item or clip also gets ``start_frame``/``end_frame``),
+    ``repeat``, ``loudness_db``, ``confidence`` and ``role_guess``. ``confidence`` (0 to 1) is how
+    close the section's bars are to the others of its letter: it is not a boundary-quality score
+    (it did not tell right boundaries from wrong ones), so do not rank or filter by it. Roles
+    (intro, verse, chorus, bridge, outro) are a guess, ``role_source`` says so; verse, chorus and
+    bridge are named only when the parts that share a letter repeat closely (``repeat_score``, 0.45
+    or more), and a window cut from the middle of a song gets no intro or outro. Bars shorter than
+    2 s (a tracker that hears 2-beat bars) are joined first, a section is at least 6 s long, a
+    jump of 20 dB or more in level is a boundary, silence of 4 s or more at either end is a
+    section with letter ``S`` (found from the level, not the bars), and steady audio (a tone,
+    noise) is one section. Under 9 bars gives none, and ``notes`` says why; ``bars_source`` says
+    whose bars these are. ``sections_only=True`` implies ``sections`` and leaves out the beat and
+    bar arrays. ``section_model='allin1'`` is Replicate only and refused here (even when
+    ``sections`` is off). A window here is analysed on its own (the beats and sections are found
+    from that audio); ``cutmaster_mark_beats`` analyses the whole item and then cuts to its range.
 
     Args:
         source: Absolute file path, media pool clip id or timeline item id.
@@ -788,6 +919,7 @@ def cutmaster_detect_beats(
         model: ``auto``, ``beat_this``, ``beat_this_dbn`` (needs madmom) or ``librosa``.
         sections: Also return the song's sections.
         section_model: ``ssm`` (local) or ``allin1`` (Replicate only; refused now).
+        sections_only: Return the sections without the beat and bar arrays (implies ``sections``).
     """
     return _dumps(
         detect_beats(
@@ -804,6 +936,7 @@ def cutmaster_detect_beats(
             model=model,
             sections=sections,
             section_model=section_model,
+            sections_only=sections_only,
         )
     )
 
@@ -880,16 +1013,26 @@ def cutmaster_mark_beats(
     download and limits as ``cutmaster_detect_beats`` (Beat This!, MIT; librosa as a choice).
     Remove the markers with ``cutmaster_delete_timeline_markers_by_color`` or by ``cm-beat`` custom data.
 
-    ``which="sections"`` (experimental: not yet scored on real music) writes one duration marker
-    per song section, the sections of ``cutmaster_detect_beats(sections=True)`` (a guess from
-    self-similarity of the bars), named ``<letter> · <role>? (<n> bars)`` (``part`` where no role is
-    guessed; the ``?`` says the role is a guess), spanning the section, with ``cm-section`` custom
-    data. ``every`` must stay 1 and ``downbeat_color`` is ignored. ``from_s`` and ``to_s`` keep the
-    sections that overlap the range and cut them to it. A marker cannot share a frame with another,
-    so where one of this tool's beat or bar markers (``cm-beat``) sits on a section's first frame,
-    the section marker is written one frame later, ends where the section does, and is listed in
-    ``moved_one_frame``; a marker of anyone else's on that frame is left alone and listed in
-    ``skipped_existing``. Same readback (colour and duration) and 500 limit (narrow the range).
+    ``which="sections"`` (experimental: on nine real tracks about half the boundaries fall within
+    3 s of a hand-marked one, so check them by ear) writes one duration marker per song section,
+    the sections of ``cutmaster_detect_beats(sections=True)`` (a guess from self-similarity of the
+    bars; see there), named ``<letter> · <role>? (<n> bars)`` (``part`` where no role is guessed;
+    the ``?`` says the role is a guess; ``n`` counts the joined bars that ``cutmaster_detect_beats``
+    reports, and is recounted for a section a range cuts), spanning the section, with
+    ``cm-section`` custom data. ``every`` must stay 1 and ``downbeat_color`` is ignored.
+    ``from_s`` and ``to_s`` keep the sections that overlap the range and cut them to it. Unlike
+    ``cutmaster_detect_beats`` (which re-analyses only its window), this analyses the whole item
+    (at most 15 minutes) and then cuts to the range, so the sections are those of the whole song.
+
+    The result lists each marker in named fields (``sections`` for a write, ``would_add`` for a dry
+    run: ``frame``, ``duration``, ``letter``, ``role``, ``start_s``, ``bars``, ``name``).
+    ``skipped_existing`` is a list of ``{frame, reason}``. A frame holds one marker, so where one of
+    this tool's beat or bar markers (``cm-beat``) sits on a section's first frame the section marker
+    goes on the first free frame up to 3 later, ends where the section does, and is listed in
+    ``moved_one_frame`` as ``[from, to]`` pairs. A ``cm-section`` marker of an earlier run that
+    overlaps a new one and differs (cut by a range, or from a partial run) is replaced and listed in
+    ``replaced``; one that already covers the new extent is kept and says so; a marker of anyone
+    else's is never touched. Same readback (colour and duration) and 500 limit (narrow the range).
 
     Args:
         item: Timeline item id of the music clip.
@@ -914,8 +1057,7 @@ def cutmaster_mark_beats(
     sectioned = which == "sections"
     if sectioned and every != 1:
         raise InvalidAddress("every must be 1 with which='sections' (one marker per section)")
-    if sectioned:
-        _check_section_model(section_model)
+    _check_section_model(section_model, sectioned)
     _check_color(color)
     if downbeat_color:
         _check_color(downbeat_color)
@@ -941,7 +1083,7 @@ def cutmaster_mark_beats(
             model=model,
             sections=sectioned,
         )
-    if not analysis["beats_s"]:
+    if not analysis["beats_s"] and not (sectioned and analysis["sections"]["sections"]):
         raise InvalidAddress(f"no beats found in {loc['name']!r}: {'; '.join(analysis['notes'])}")
 
     if sectioned:
@@ -959,13 +1101,13 @@ def cutmaster_mark_beats(
             a, b = sec["start_frame"], sec["end_frame"]
             if (hi is not None and a >= hi) or (lo is not None and b <= lo):
                 continue
-            chosen.append(
-                {
-                    **sec,
-                    "start_frame": a if lo is None else max(a, lo),
-                    "end_frame": b if hi is None else min(b, hi),
-                }
-            )
+            a2, b2 = (a if lo is None else max(a, lo)), (b if hi is None else min(b, hi))
+            cut = {**sec, "start_frame": a2, "end_frame": b2}
+            bar_s = analysis["sections"].get("bar_s")
+            if (a2, b2) != (a, b) and bar_s:  # a range cut it: the bars are the part that is left
+                frames_per_bar = bar_s / loc["speed"] * fps
+                cut["bars"] = max(1, round((b2 - a2) / frames_per_bar))
+            chosen.append(cut)
         rows = chosen
     else:
         bar_frames = {f for _, f in place(analysis["bar_starts_s"], loc)[0]}
@@ -999,6 +1141,10 @@ def cutmaster_mark_beats(
                 "color": color,
                 "name": f"{sec['letter']} · {_role_label(sec, found_info)} ({sec['bars']} bars)",
                 "duration": sec["end_frame"] - sec["start_frame"],
+                "letter": sec["letter"],
+                "role": sec["role_guess"],
+                "start_s": sec["start_s"],
+                "bars": sec["bars"],
             }
             for sec in chosen
         ]
@@ -1045,6 +1191,7 @@ def cutmaster_mark_beats(
         base["section_model"] = _section_model_fields()
         base["bars_source"] = analysis["sections"]["bars_source"]
         base["role_source"] = analysis["sections"]["role_source"]
+        base["repeat_score"] = analysis["sections"].get("repeat_score")
 
     _, project, _ = _boilerplate()
     with _timeline_scope(project, timeline) as tl:
@@ -1063,48 +1210,44 @@ def cutmaster_mark_beats(
                 "run it again"
             )
         existing = _markers_of(tl)
-        todo, skipped, moved = [], [], []
-        for p in plan:
-            if p["frame"] not in existing:
-                todo.append(p)
-                continue
-            nxt = p["frame"] + 1
-            ours = existing[p["frame"]].get("customData") == MARKER_TAG
-            if sectioned and ours and nxt not in existing and p["duration"] > 1:
-                # a frame holds one marker: the section marker starts a frame after our beat marker
-                todo.append(
-                    {
-                        **p,
-                        "frame": nxt,
-                        "duration": p["duration"] - 1,
-                        "note": f"{note}; one frame after the section start, a beat marker is there",
-                    }
-                )
-                moved.append([p["frame"], nxt])
-            else:
-                skipped.append(p["frame"])
+        todo, skipped, moved, replaced = [], [], [], []
+        if sectioned:
+            todo, skipped, moved, replaced = _plan_section_writes(plan, existing, note)
+        else:
+            todo = [p for p in plan if p["frame"] not in existing]
+            skipped = [p["frame"] for p in plan if p["frame"] in existing]
         if moved:
             notes.append(
-                f"{len(moved)} section marker(s) sit one frame after the section start because a "
-                f"{MARKER_TAG!r} beat marker holds that frame (see moved_one_frame)"
+                f"{len(moved)} section marker(s) start a few frames after the section start because one "
+                f"of this tool's {MARKER_TAG!r} beat markers holds that frame (see moved_one_frame)"
             )
+        if replaced:
+            notes.append(
+                f"{len(replaced)} earlier {SECTION_TAG!r} marker(s) with another extent were replaced"
+            )
+        listing = [_section_row(p) for p in todo] if sectioned else None
+        extra = {
+            **({"moved_one_frame": moved} if moved else {}),
+            **({"replaced": replaced} if replaced else {}),
+        }
         if dry_run:
             return _dumps(
                 {
                     **base,
                     "dry_run": True,
                     "requested": len(plan),
-                    "would_add": [
-                        [p["frame"], p["color"], p["name"], *([p["duration"]] if sectioned else [])]
-                        for p in todo
-                    ],
+                    "would_add": listing
+                    if sectioned
+                    else [[p["frame"], p["color"], p["name"]] for p in todo],
                     "skipped_existing": skipped,
-                    **({"moved_one_frame": moved} if moved else {}),
+                    **extra,
                 }
             )
         failed: list[int] = []
 
         def write():
+            for frame in replaced:
+                tl.DeleteMarkerAtFrame(frame)
             for p in todo:
                 if not tl.AddMarker(
                     p["frame"], p["color"], p["name"], p.get("note", note), p["duration"], tag
@@ -1131,7 +1274,13 @@ def cutmaster_mark_beats(
     if missing:
         raise WriteNotApplied(
             f"{len(missing)} of {len(todo)} marker(s) did not read back: frames {missing} "
-            f"(AddMarker refused {failed}); {len(todo) - len(missing)} landed. To remove the ones "
+            f"(AddMarker refused {failed}); {len(todo) - len(missing)} landed"
+            + (
+                f"; the earlier markers at {replaced} had been deleted to be replaced"
+                if replaced
+                else ""
+            )
+            + ". To remove the ones "
             f"that did, delete the timeline markers whose custom data is {tag!r} "
             "(cutmaster_delete_timeline_marker_by_custom_data) or by their colour"
         )
@@ -1142,7 +1291,8 @@ def cutmaster_mark_beats(
             "requested": len(plan),
             "added": len(todo),
             "skipped_existing": skipped,
-            **({"moved_one_frame": moved} if moved else {}),
+            **extra,
+            **({"sections": listing} if sectioned else {}),
             "verified": proof["verified"] is True or not todo,
             "first_frames": frames[:5],
             "last_frame": frames[-1] if frames else None,

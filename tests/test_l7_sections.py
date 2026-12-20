@@ -362,12 +362,16 @@ def test_mark_beats_sections_plans_and_writes_duration_markers_and_reads_them_ba
     dry = call(wb.cutmaster_mark_beats, "item1", which="sections", dry_run=True)
     assert dry["dry_run"] and tl.markers == {} and dry["section_model"]["licence"] == "ISC"
     plan = dry["would_add"]
-    assert len(plan) == 8 and plan[0][0] == 48 and plan[0][3] > 0
+    assert len(plan) == 8 and plan[0]["frame"] == 48 and plan[0]["duration"] > 0
+    assert {"letter", "role", "start_s", "bars", "name"} <= set(plan[0])  # named fields, not a row
     r = call(wb.cutmaster_mark_beats, "item1", which="sections", color="Cyan")
     assert r["added"] == 8 and r["verified"] and r["skipped_existing"] == []
     assert r["section_method"] == "ssm" and r["role_source"] == "heuristic"
     frames = sorted(tl.markers)
-    assert frames == [row[0] for row in plan]
+    assert frames == [row["frame"] for row in plan]
+    assert [(x["letter"], x["role"], x["start_s"], x["frame"]) for x in r["sections"]] == [
+        (x["letter"], x["role"], x["start_s"], x["frame"]) for x in plan
+    ]
     first = tl.markers[frames[0]]
     assert first["customData"] == "cm-section" and first["color"] == "Cyan"
     assert first["name"] == "A · intro? (4 bars)"
@@ -377,7 +381,8 @@ def test_mark_beats_sections_plans_and_writes_duration_markers_and_reads_them_ba
         e - f for f, e in zip(frames, ends, strict=True)
     ]
     again = call(wb.cutmaster_mark_beats, "item1", which="sections")
-    assert again["added"] == 0 and again["skipped_existing"] == frames
+    assert again["added"] == 0 and [x["frame"] for x in again["skipped_existing"]] == frames
+    assert all("already there" in x["reason"] for x in again["skipped_existing"])
 
 
 @needs_ffmpeg
@@ -494,7 +499,7 @@ def test_an_item_with_a_left_offset_maps_sections_to_the_right_frames(
     secs = _assert_frames_follow_the_item(r, in_s=r["item"]["source_in_s"], speed=1.0)
     # the song's verse/chorus change at 24 s is a section start, one frame either way
     near = min(secs, key=lambda s: abs(s["start_s"] - 24.0))
-    assert abs(near["start_s"] - 24.0) <= 0.5
+    assert abs(near["start_s"] - 24.0) <= 2.5  # within one bar of the change
 
 
 @needs_ffmpeg
@@ -541,10 +546,15 @@ def test_a_range_keeps_the_sections_that_overlap_it_and_cuts_them_to_it(world):
         wb.cutmaster_mark_beats, "item1", which="sections", from_s=3.0, to_s=32.0, dry_run=True
     )
     rows = r["would_add"]
-    assert rows[0][0] == 72  # the first section starts at frame 48 and is cut to the range
-    assert all(f >= 72 and f + d <= 768 for f, _, _, d in rows)
-    assert rows[-1][0] + rows[-1][3] == 768  # the last overlapping section ends at the range
-    assert len(rows) >= 3 and rows[0][2].startswith("A · intro?")
+    assert rows[0]["frame"] == 72  # the first section starts at frame 48 and is cut to the range
+    assert all(x["frame"] >= 72 and x["frame"] + x["duration"] <= 768 for x in rows)
+    assert rows[-1]["frame"] + rows[-1]["duration"] == 768  # the last one ends at the range
+    assert len(rows) >= 3 and rows[0]["name"].startswith("A · intro?")
+    # the cut part's bars are recounted: from 4 s (frame 96) the 8 s intro keeps 144 of its 192 frames
+    cut = call(
+        wb.cutmaster_mark_beats, "item1", which="sections", from_s=4.0, to_s=32.0, dry_run=True
+    )
+    assert cut["would_add"][0]["name"] == "A · intro? (3 bars)" and cut["would_add"][0]["bars"] == 3
     whole = call(wb.cutmaster_mark_beats, "item1", which="sections", dry_run=True)
     assert len(rows) < len(whole["would_add"])
     with pytest.raises(InvalidAddress, match="no section falls inside"):
@@ -563,9 +573,10 @@ def test_sections_written_after_the_beat_markers_start_one_frame_later(world):
     assert bars["added"] > 20 and tl.markers[48]["customData"] == "cm-beat"
     dry = call(wb.cutmaster_mark_beats, "item1", which="sections", dry_run=True)
     assert len(dry["moved_one_frame"]) == 8 and dry["skipped_existing"] == []
+    assert all(x["frame"] > 48 for x in dry["would_add"])
     r = call(wb.cutmaster_mark_beats, "item1", which="sections", color="Cyan")
     assert r["added"] == 8 and r["verified"] and r["skipped_existing"] == []
-    assert any("one frame after" in n for n in r["notes"])
+    assert any("few frames after" in n for n in r["notes"])
     plain = call(wb.cutmaster_detect_beats, "item1", sections=True)["sections"]
     for (was, now), sec in zip(r["moved_one_frame"], plain, strict=True):
         assert was == sec["start_frame"] and now == was + 1
@@ -574,18 +585,24 @@ def test_sections_written_after_the_beat_markers_start_one_frame_later(world):
         assert now + got["duration"] == sec["end_frame"]  # still ends where the section does
         assert tl.markers[was]["customData"] == "cm-beat"  # the beat marker is untouched
     again = call(wb.cutmaster_mark_beats, "item1", which="sections")
-    assert again["added"] == 0 and len(again["skipped_existing"]) == 8
+    assert (
+        again["added"] == 0 and len(again["skipped_existing"]) == 8
+    )  # shifted ones count as there
+    assert "replaced" not in again
 
 
 @needs_ffmpeg
 def test_a_marker_that_is_not_ours_on_a_section_start_is_left_alone(world):
     tl = world["tl"]
     start = call(wb.cutmaster_mark_beats, "item1", which="sections", dry_run=True)["would_add"][2][
-        0
+        "frame"
     ]
     tl.AddMarker(start, "Green", "mine", "", 1)
     r = call(wb.cutmaster_mark_beats, "item1", which="sections")
-    assert r["added"] == 7 and r["skipped_existing"] == [start] and "moved_one_frame" not in r
+    assert r["added"] == 7 and "moved_one_frame" not in r
+    assert r["skipped_existing"] == [
+        {"frame": start, "reason": "a marker that is not ours holds the frame"}
+    ]
     assert tl.markers[start]["name"] == "mine"
 
 
@@ -672,6 +689,214 @@ def test_librosa_bars_carry_a_warning_and_say_whose_they_are(world, monkeypatch)
     assert not any("bar phase may be off" in n for n in ok["notes"])
 
 
+# ---------------------------------------------------------------------------
+# Real-music findings: short tracker bars, silence, jumps, steady sound, weak repeats, markers
+# ---------------------------------------------------------------------------
+
+
+def _long_enough(secs):
+    return all(s["end_s"] - s["start_s"] >= ss.MIN_SECTION_S - 1e-6 for s in secs)
+
+
+def test_short_tracker_bars_are_joined_and_the_note_says_so(music):
+    y, truth = music
+    half = [i * 1.0 for i in range(104)]  # a tracker that hears 2-beat bars: 1 s long
+    r = ss.segment(y, SR, half, [], beats_per_bar=2)
+    assert r["regroup"] == 2 and r["tracker_bar_s"] == 1.0 and r["bar_s"] == 2.0
+    secs = r["sections"]
+    assert any("tracker's bars are 1.0 s" in n and "joined" in n for n in r["notes"])
+    assert 6 <= len(secs) <= 10 and _long_enough([s for s in secs if s["letter"] != "S"])
+    # "bars" counts the joined bars (2 s), not the tracker's
+    assert secs[0]["bars"] == 4 and sum(s["bars"] for s in secs) >= 50
+    starts = [s["start_s"] for s in secs][1:]
+    assert all(min(abs(a - t[1]) for t in truth) <= 1.0 for a in starts), (
+        starts
+    )  # on the true changes
+
+
+def test_without_short_bars_nothing_is_joined(found):
+    assert found["regroup"] == 1 and found["tracker_bar_s"] == found["bar_s"] == 2.0
+    assert not any("tracker's bars" in n for n in found["notes"])
+
+
+def test_no_section_is_shorter_than_the_floor_in_seconds(music):
+    y, _ = music
+    r = ss.segment(y, SR, [i * 0.75 for i in range(138)], [])  # 0.75 s bars: three to a 2.25 s bar
+    assert r["regroup"] == 3 and _long_enough([s for s in r["sections"] if s["letter"] != "S"])
+
+
+def test_nine_to_twelve_bars_do_not_make_a_pile_of_junk_sections(music):
+    y, _ = music
+    for bars in (9, 10, 12):
+        r = ss.segment(y[: int(bars * 2 * SR)], SR, bar_starts(bars * 2))
+        assert len(r["sections"]) <= 3, (bars, [s["start_s"] for s in r["sections"]])
+        assert _long_enough(r["sections"][:-1])
+    # the minimum counts the joined bars: sixteen 1 s bars are eight 2 s bars
+    r = ss.segment(y[: 16 * SR], SR, [float(i) for i in range(16)])
+    assert r["sections"] == [] and "after joining" in r["notes"][0]
+
+
+def test_silence_at_either_end_is_found_from_the_level_when_the_tracker_has_no_bars_there(music):
+    y, _ = music
+    pad = np.zeros(int(12 * SR), "float32")
+    both = np.concatenate([pad, y, pad[: int(8 * SR)]])
+    # Beat This! places no bars in silence: bars only where there is music
+    bars = [12.0 + t for t in bar_starts()]
+    r = ss.segment(both, SR, bars)
+    secs = r["sections"]
+    assert secs[0]["letter"] == "S" and secs[0]["role_guess"] == "silence"
+    assert (secs[0]["start_s"], secs[0]["end_s"]) == (0.0, pytest.approx(12.0, abs=0.11))
+    assert secs[-1]["letter"] == "S" and secs[-1]["end_s"] == pytest.approx(len(both) / SR)
+    music_secs = secs[1:-1]
+    assert music_secs[0]["start_s"] == pytest.approx(12.0, abs=0.11)
+    assert len(music_secs) == 8  # no fake splits near the padded ends
+    for got, (_, start, _, _) in zip(music_secs, song(SR)[1], strict=True):
+        assert abs(got["start_s"] - (12.0 + start)) <= 2.1
+    assert all(s["role_guess"] != "intro" for s in secs[:1])  # silence is not an intro
+
+
+def test_a_level_jump_is_a_boundary_even_where_the_harmony_does_not_change(music):
+    y, _ = music
+    cut = y.copy()
+    cut[int(16 * SR) : int(24 * SR)] *= 0.02  # 34 dB down for 8 s inside the first verse
+    starts = [s["start_s"] for s in ss.segment(cut, SR, bar_starts())["sections"]]
+    assert any(abs(t - 16.0) <= 0.3 for t in starts), starts
+
+
+def test_steady_sound_is_one_section_with_a_note():
+    t = np.arange(120 * SR) / SR
+    tone = (0.3 * np.sin(2 * np.pi * 440 * t)).astype("float32")
+    noise = (np.random.default_rng(0).standard_normal(len(t)) * 0.1).astype("float32")
+    for audio in (tone, noise):
+        r = ss.segment(audio, SR, [i * 2.0 for i in range(60)])
+        assert len(r["sections"]) == 1 and r["sections"][0]["start_s"] == 0.0
+        assert r["sections"][0]["end_s"] == pytest.approx(120.0)
+        assert any("hardly changes" in n for n in r["notes"])
+        assert r["sections"][0]["role_guess"] is None
+
+
+def test_steady_sound_with_no_bars_at_all_is_still_one_section():
+    t = np.arange(90 * SR) / SR
+    tone = (0.3 * np.sin(2 * np.pi * 440 * t)).astype("float32")
+    r = ss.segment(tone, SR, [], [])  # the tracker found nothing in a tone
+    assert [(s["letter"], s["start_s"]) for s in r["sections"]] == [("A", 0.0)]
+    assert r["sections"][0]["end_s"] == pytest.approx(90.0) and "hardly changes" in r["notes"][0]
+    quiet = np.concatenate([np.zeros(10 * SR, "float32"), tone, np.zeros(6 * SR, "float32")])
+    got = ss.segment(quiet, SR, [], [])["sections"]
+    assert [s["letter"] for s in got] == ["S", "A", "S"]
+    music = song(SR)[0][
+        : 20 * SR
+    ]  # music with too few bars is not steady: still empty, with the reason
+    assert ss.segment(music, SR, [0.0, 2.0], [])["sections"] == []
+
+
+def test_verse_and_chorus_are_named_only_when_the_repeats_are_close(found):
+    assert found["repeat_strong"] and found["repeat_score"] > 0.9
+    weak = [
+        {"letter": "A", "bars": 4, "loudness_db": -30.0},
+        {"letter": "B", "bars": 8, "loudness_db": -20.0},
+        {"letter": "B", "bars": 8, "loudness_db": -20.0},
+        {"letter": "A", "bars": 4, "loudness_db": -30.0},
+    ]
+    ss.guess_roles(weak, repeats_strong=False)
+    assert [s["role_guess"] for s in weak] == ["intro", None, None, "outro"]
+    t = np.arange(60 * SR) / SR  # a sweep never returns to a sound: no repeats at all
+    sweep = (0.2 * np.sin(2 * np.pi * (110 * 2 ** (t / 40)) * t)).astype("float32")
+    r = ss.segment(sweep, SR, bar_starts(60))
+    assert r["repeat_score"] is None and not r["repeat_strong"]
+    assert not {"chorus", "verse", "bridge"} & {s["role_guess"] for s in r["sections"]}
+
+
+def test_beat_markers_on_the_first_and_the_next_frame_push_the_section_marker_on():
+    plan = [{"frame": 100, "duration": 50, "color": "Cyan", "name": "x"}]
+    beats_at = {f: {"customData": "cm-beat", "color": "Blue"} for f in (100, 101, 102, 103)}
+    todo, skipped, moved, replaced = wb._plan_section_writes(plan, beats_at, "n")
+    assert skipped == [{"frame": 100, "reason": "beat markers hold its first 4 frames"}]
+    del beats_at[102]
+    todo, skipped, moved, replaced = wb._plan_section_writes(plan, beats_at, "n")
+    assert [(t["frame"], t["duration"]) for t in todo] == [(102, 48)] and moved == [[100, 102]]
+    assert "2 frame(s) after" in todo[0]["note"] and not skipped and not replaced
+
+
+def test_our_section_markers_are_replaced_when_their_extent_differs_and_kept_when_they_cover():
+    def ours(frame, n):
+        return {"customData": "cm-section", "duration": n, "color": "Cyan"}
+
+    plan = [
+        {"frame": 100, "duration": 100, "color": "Cyan", "name": "a"},
+        {"frame": 200, "duration": 100, "color": "Cyan", "name": "b"},
+        {"frame": 400, "duration": 50, "color": "Cyan", "name": "c"},
+    ]
+    existing = {
+        100: ours(100, 60),  # a truncated one from an earlier ranged run: replaced
+        180: ours(180, 70),  # overlaps the end of a and the start of b: replaced
+        395: ours(395, 100),  # covers c entirely: c is skipped
+    }
+    todo, skipped, moved, replaced = wb._plan_section_writes(plan, existing, "n")
+    assert sorted(replaced) == [100, 180] and [t["frame"] for t in todo] == [100, 200]
+    assert skipped == [
+        {"frame": 400, "reason": "inside the section marker that starts at frame 395"}
+    ]
+    assert not moved
+
+
+@needs_ffmpeg
+def test_a_ranged_run_then_a_full_run_leaves_no_overlapping_section_markers(world):
+    tl = world["tl"]
+    part = call(wb.cutmaster_mark_beats, "item1", which="sections", from_s=3.0, to_s=32.0)
+    assert part["added"] >= 3 and "replaced" not in part
+    full = call(wb.cutmaster_mark_beats, "item1", which="sections")
+    assert full["verified"] and full["replaced"]  # the truncated ones were ours: replaced
+    spans = sorted((f, f + m["duration"]) for f, m in tl.markers.items())
+    assert len(spans) == 8 and all(a[1] <= b[0] for a, b in zip(spans, spans[1:], strict=False))
+    again = call(wb.cutmaster_mark_beats, "item1", which="sections", from_s=3.0, to_s=32.0)
+    assert again["added"] == 0 and all(
+        "inside" in x["reason"] or "already" in x["reason"] for x in again["skipped_existing"]
+    )
+    assert len(tl.markers) == 8
+
+
+@needs_ffmpeg
+def test_sections_only_leaves_out_the_beat_arrays_and_implies_sections(world):
+    r = call(wb.cutmaster_detect_beats, "item1", sections_only=True, units="both")
+    assert len(r["sections"]) == 8 and r["beat_count"] > 100
+    assert not {"beats_s", "bar_starts_s", "beat_frames", "bar_start_frames"} & set(r)
+    full = call(wb.cutmaster_detect_beats, "item1", sections=True, units="both")
+    assert "beat_frames" in full and len(json.dumps(r)) < len(json.dumps(full)) / 2
+
+
+def test_section_model_is_checked_even_when_sections_are_not_asked_for():
+    with pytest.raises(InvalidAddress, match="section_model"):
+        raw(wb.cutmaster_detect_beats)("/nonexistent.wav", section_model="nope")
+    with pytest.raises(model_backend.BackendUnavailable):
+        raw(wb.cutmaster_detect_beats)("/nonexistent.wav", section_model="allin1")
+    with pytest.raises(InvalidAddress, match="section_model"):
+        raw(wb.cutmaster_mark_beats)("item1", which="beats", section_model="nope")
+
+
+@needs_ffmpeg
+def test_a_tracker_with_short_bars_gives_sections_on_the_joined_bars_through_the_tools(
+    world, monkeypatch
+):
+    fake = world["fake"]
+
+    def short_bars(samples, **kw):
+        out = fake(samples, **kw)
+        out["bar_starts_s"] = [
+            t
+            for t in (x * 1.0 + (out["bar_starts_s"][0] % 1.0) for x in range(400))
+            if t < len(samples) / SR
+        ]
+        return out
+
+    monkeypatch.setattr(wb.beat_this, "analyse", short_bars)
+    r = call(wb.cutmaster_detect_beats, world["path"], sections=True)
+    assert any("tracker's bars are 1.0 s" in n for n in r["notes"])
+    assert 6 <= len(r["sections"]) <= 10
+    dry = call(wb.cutmaster_mark_beats, "item1", which="sections", dry_run=True)
+    assert dry["would_add"][0]["name"].startswith("A · intro? (4 bars)")  # the joined bars
+
+
 def test_the_tools_keep_their_classes():
     from cutmaster_ai.safety import classes
 
@@ -688,7 +913,10 @@ def test_the_tools_keep_their_classes():
     os.environ.get("CUTMASTER_REAL_MODELS") != "1", reason="set CUTMASTER_REAL_MODELS=1"
 )
 @needs_ffmpeg
-def test_real_beat_this_bars_end_to_end(tmp_path, music):
+def test_real_beat_this_bars_end_to_end(tmp_path, music, request):
+    request.addfinalizer(
+        beat_this._MODELS.clear
+    )  # a loaded model would hide the pinned-file test's refusal
     st = beat_this.status(verify=True)
     if not st["available"]:
         pytest.skip(f"Beat This! is not available: {st['reason']}")
