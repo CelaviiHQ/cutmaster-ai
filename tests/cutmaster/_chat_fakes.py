@@ -91,6 +91,7 @@ def make_digest(words=None, items=None, preset="interview", cues=None, run_id="a
         removed=removed,
         markers=kw.pop("markers", []),
         take_groups=kw.pop("take_groups", []),
+        take_evidence=kw.pop("take_evidence", []),
         preset=preset_guidance(preset),
         stt={"provider": "deepgram"},
     )

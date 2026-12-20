@@ -65,6 +65,9 @@ class TranscriptWord(BaseModel):
     # validators gate cut boundaries on this field when present and
     # skip the check otherwise — graceful degradation for Gemini runs.
     confidence: float | None = Field(default=None)
+    # How sure the diarizer is that ``speaker_id`` is right for this word (Deepgram diarize_model
+    # v2 only). ``None`` for older cached transcripts and for providers that do not report it.
+    speaker_confidence: float | None = Field(default=None)
 
 
 class TranscriptResponse(BaseModel):

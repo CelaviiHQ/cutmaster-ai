@@ -11,7 +11,9 @@ cursor instead of dumping one transcript:
   name the words to remove (``word_a``..``word_b``); ``pause`` names the two words either side
   of a gap (``word_b == word_a + 1``) whose silence can be taken out.
 * ``takes``: the clips on the picked video track, ``[index, name, start_s, end_s, first_word,
-  last_word, words, fillers, restarts]``, so a multi-take timeline shows where its joins are.
+  last_word, words, fillers, restarts, caption, flags]``, so a multi-take timeline shows where
+  its joins are; ``flags`` is what the take's delivery evidence found outside its thresholds
+  (clipping, noise, pace, low-confidence words), at most 120 characters, ``""`` when nothing.
 
 Nothing here calls a model.  The candidates are deterministic evidence; whether to act on one is
 the chat model's call.  Each candidate carries the E-006 field names (``kind``, ``span``,
@@ -414,6 +416,7 @@ def take_row(it: dict) -> list:
         it.get("fillers", 0),
         it.get("restarts", 0),
         it.get("caption") or "",
+        it.get("flags") or "",
     ]
 
 
@@ -434,6 +437,7 @@ TAKE_COLUMNS = [
     "fillers",
     "restarts",
     "caption",
+    "flags",
 ]
 STORY_COLUMNS = ["first_word", "last_word", "speaker", "text"]
 
@@ -483,7 +487,7 @@ def build_digest(
         "utterances": build_utterances(words),
         "candidates": candidates,
         "candidate_summary": by_kind,
-        "items": with_take_stats(items, words, removed),
+        "items": _with_take_flags(with_take_stats(items, words, removed), take_evidence or []),
         "take_groups": take_groups or [],
         "take_evidence": take_evidence or [],
         "markers": markers or [],
@@ -493,14 +497,37 @@ def build_digest(
     }
 
 
+#: Longest ``flags`` text on a take row.
+FLAGS_MAX_CHARS = 120
+
+
+def _with_take_flags(items: list[dict], evidence: list[dict]) -> list[dict]:
+    """The item rows with ``flags``: what each take's delivery evidence found, one short string."""
+    by_index: dict[int, str] = {}
+    for g in evidence:
+        for ci, t in (g.get("takes") or {}).items():
+            text = "; ".join(t.get("flags") or [])
+            if text:
+                by_index[int(ci)] = (
+                    text if len(text) <= FLAGS_MAX_CHARS else text[: FLAGS_MAX_CHARS - 1] + "…"
+                )
+    return [{**it, "flags": by_index.get(int(it["index"]), "")} for it in items]
+
+
 def _take_evidence_view(groups: list[dict]) -> list[dict]:
-    """The fluency figures per take in a group, small: an ordering and a caveat, never a pick."""
-    keep = ("score", "fillers_per_min", "restarts", "longest_clean_run_s", "short")
+    """The fluency figures per take in a group, small: an ordering and a caveat, never a pick.
+
+    A take with delivery ``flags`` (clipping, noise, pace, low-confidence words) carries them.
+    """
+    keep = ("score", "fillers_per_min", "restarts", "longest_clean_run_s", "short", "flags")
     return [
         {
             "clip_indexes": g["clip_indexes"],
             "ranking": g["ranking"],
-            "takes": {ci: {k: t[k] for k in keep if k in t} for ci, t in g["takes"].items()},
+            "takes": {
+                ci: {k: t[k] for k in keep if k in t and (k != "flags" or t[k])}
+                for ci, t in g["takes"].items()
+            },
             "caveat": g.get("caveat"),
         }
         for g in groups
@@ -536,7 +563,7 @@ def overview(digest: dict, page_words: int = PAGE_WORDS) -> dict:
             "alone (half the tokens: read the whole story that way first, then the stretches you "
             "keep in full), detail='skim' shortens each utterance, detail='words' gives per-word "
             "times for a range. takes carry a caption when the local index "
-            "(cutmaster_index_clips caption=true) has described the clip."
+            "(cutmaster_index_clips caption=true) has described the clip, and flags for clipping, noise, off pace."
         ),
     }
 

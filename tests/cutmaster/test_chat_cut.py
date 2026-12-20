@@ -180,7 +180,9 @@ def test_take_rows_carry_the_local_caption_when_there_is_one():
     dg, _ = make_digest()
     dg["items"][0]["caption"] = "a man at a shop counter"
     pg = D.digest_page(dg, 0, 1500)
-    assert pg["take_columns"][-1] == "caption" and pg["takes"][0][-1] == "a man at a shop counter"
+    cols = pg["take_columns"]
+    assert pg["takes"][0][cols.index("caption")] == "a man at a shop counter"
+    assert cols[-1] == "flags" and pg["takes"][0][-1] == ""  # D2 appends; old positions keep
     dg["items"][0].pop("caption")
     assert D.digest_page(dg, 0, 1500)["takes"][0][-1] == ""
 

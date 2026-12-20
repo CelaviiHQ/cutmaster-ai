@@ -686,7 +686,8 @@ def test_takes_get_captions_from_the_local_index_and_the_gap_is_reported(world, 
     )
     out = tools.prepare_cut(preset="interview")
     takes = {t[0]: t for t in out["page"]["takes"]}
-    assert takes[1][-1] == "a red door | people on a street" and takes[2][-1] == ""
+    cap = out["page"]["take_columns"].index("caption")
+    assert takes[1][cap] == "a red door | people on a street" and takes[2][cap] == ""
     gap = [u for u in out["overview"]["unverified"] if u["what"] == "what each take shows"]
     assert gap and "1 of 2" in gap[0]["why"]
 
@@ -701,7 +702,7 @@ def test_long_captions_are_cut_at_a_word_boundary_with_an_ellipsis(world, monkey
         lambda path, model=None: [f"sentence number {i} about a shop" for i in range(40)],
     )
     out = tools.prepare_cut(preset="interview")
-    cap = out["page"]["takes"][0][-1]
+    cap = out["page"]["takes"][0][out["page"]["take_columns"].index("caption")]
     assert len(cap) <= tools.CAPTION_CHARS and cap.endswith("…")
     body = cap[:-1]
     assert not body.endswith((" ", "|")) and body.split(" ")[-1].strip("|")  # a whole word

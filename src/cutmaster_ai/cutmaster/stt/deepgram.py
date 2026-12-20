@@ -17,6 +17,9 @@ Configuration (env vars):
 - ``DEEPGRAM_API_KEY`` — required.
 - ``CUTMASTER_DEEPGRAM_MODEL`` — optional, defaults to ``"nova-3"``.
 - ``CUTMASTER_DEEPGRAM_LANGUAGE`` — optional, defaults to ``"en"``.
+- ``CUTMASTER_DEEPGRAM_DIARIZE_MODEL`` — optional, defaults to ``"v2"`` (``latest`` and ``v1``
+  also exist). Pinned rather than ``latest`` so a vendor flip cannot change speaker labels
+  under a cached run. Sent as ``diarize_model``; the deprecated ``diarize=true`` is never sent.
 """
 
 from __future__ import annotations
@@ -33,6 +36,8 @@ log = logging.getLogger("cutmaster-ai.cutmaster.stt_deepgram")
 
 DEFAULT_MODEL = os.environ.get("CUTMASTER_DEEPGRAM_MODEL", "nova-3")
 DEFAULT_LANGUAGE = os.environ.get("CUTMASTER_DEEPGRAM_LANGUAGE", "en")
+DEFAULT_DIARIZE_MODEL = "v2"
+DIARIZE_MODELS = ("v1", "v2", "latest")
 API_URL = "https://api.deepgram.com/v1/listen"
 # Pre-recorded endpoints are compute-bound; 45-min interviews settle
 # well under a minute in practice, but Deepgram occasionally queues —
@@ -41,6 +46,29 @@ REQUEST_TIMEOUT_S = 300.0
 #: HTTP statuses that mean "this engine cannot be used right now" rather than "this audio
 #: failed": bad key, payment, forbidden, rate limit (5xx is handled with them).
 _UNAVAILABLE_STATUS = frozenset({401, 402, 403, 429})
+
+
+DIARIZE_MODEL_ENV = "CUTMASTER_DEEPGRAM_DIARIZE_MODEL"
+
+
+def diarize_model_of(raw: str | None) -> str:
+    """The diarizer for the env value ``raw`` (empty or None is the default); ``ValueError`` if unknown."""
+    value = (raw or "").strip() or DEFAULT_DIARIZE_MODEL
+    if value not in DIARIZE_MODELS:
+        raise ValueError(
+            f"{DIARIZE_MODEL_ENV} must be one of {', '.join(DIARIZE_MODELS)}, got {value!r}"
+        )
+    return value
+
+
+def diarize_model() -> str:
+    """The diarizer Deepgram is asked for (read at call time, so a cache key and a request agree)."""
+    return diarize_model_of(os.environ.get(DIARIZE_MODEL_ENV))
+
+
+def diarize_model_pinned() -> bool:
+    """True when the user chose a diarize model explicitly (the env var is set)."""
+    return bool(os.environ.get(DIARIZE_MODEL_ENV, "").strip())
 
 
 def is_configured() -> bool:
@@ -81,12 +109,14 @@ def transcribe(
         "language": used_language,
         "punctuate": "true",
         "smart_format": "true" if smart_format else "false",
-        "diarize": "true" if diarize else "false",
         # Without this Deepgram drops "um" and "uh" from the word list (none in 8,574 words of a
         # 47-minute run), so the scrubber's filler removal and the digest's filler candidates
         # never see them.
         "filler_words": "true" if filler_words else "false",
     }
+    if diarize:
+        # ``diarize`` is deprecated and Deepgram rejects a request that carries both.
+        params["diarize_model"] = diarize_model()
     headers = {
         "Authorization": f"Token {api_key}",
         "Content-Type": "audio/wav",
@@ -128,6 +158,15 @@ def transcribe(
     return TranscriptResponse(words=words)
 
 
+def _as_float(value) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _map_deepgram_words(payload: dict) -> list[TranscriptWord]:
     """Extract the first-channel alternative's word list into our schema.
 
@@ -155,6 +194,7 @@ def _map_deepgram_words(payload: dict) -> list[TranscriptWord]:
     - Prefer ``punctuated_word`` when ``smart_format=true`` so casing /
       punctuation land on the stored transcript (the Director prompt
       renders these verbatim).
+    - ``speaker_confidence`` (diarizer v2) is kept when present, else ``None``.
     - ``speaker`` is 0-indexed; we surface it as ``"S{n+1}"`` so rosters
       align with Gemini's ``S1`` / ``S2`` convention.
     """
@@ -188,13 +228,8 @@ def _map_deepgram_words(payload: dict) -> list[TranscriptWord]:
             continue
         if end <= start:
             continue
-        confidence: float | None = None
-        raw_conf = w.get("confidence")
-        if raw_conf is not None:
-            try:
-                confidence = float(raw_conf)
-            except (TypeError, ValueError):
-                confidence = None
+        confidence = _as_float(w.get("confidence"))
+        speaker_confidence = _as_float(w.get("speaker_confidence"))
         out.append(
             TranscriptWord(
                 word=spoken,
@@ -202,6 +237,7 @@ def _map_deepgram_words(payload: dict) -> list[TranscriptWord]:
                 start_time=start,
                 end_time=end,
                 confidence=confidence,
+                speaker_confidence=speaker_confidence,
             )
         )
     return out

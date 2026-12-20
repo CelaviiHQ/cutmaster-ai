@@ -292,7 +292,8 @@ def test_transcribe_parses_good_response(tmp_path, monkeypatch):
     assert resp.words[0].speaker_id == "S1"
     assert captured["url"] == "https://api.deepgram.com/v1/listen"
     assert captured["params"]["model"] == "nova-3"
-    assert captured["params"]["diarize"] == "true"
+    assert captured["params"]["diarize_model"] == "v2"
+    assert "diarize" not in captured["params"]
     assert captured["headers"]["Authorization"] == "Token dg_xxx"
 
 

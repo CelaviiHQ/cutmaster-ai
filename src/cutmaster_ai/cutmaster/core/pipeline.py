@@ -273,8 +273,13 @@ async def _transcribe_per_clip(
     audio_track: int | None = None,
     stt_model: str | None = None,
     stt_language: str | None = None,
+    stt_refresh: bool = False,
 ) -> list[dict] | None:
     """v2-6: run STT per timeline audio item, stitch the results.
+
+    ``stt_refresh`` transcribes every clip again instead of reading the cache (the explicit way to
+    get ``speaker_confidence`` into a transcript cached before the diarize model was recorded; it
+    is billed, and this path has no cost cap of its own).
 
     Falls back cleanly if any take has no media-pool backing — each skipped
     item surfaces in the event payload so the user can diagnose.
@@ -349,6 +354,7 @@ async def _transcribe_per_clip(
                 provider=effective_provider,
                 model=model,
                 language=language,
+                refresh=stt_refresh,
             ),
             STT_TIMEOUT_S,
             f"per-clip STT ({effective_provider})",
@@ -368,6 +374,12 @@ async def _transcribe_per_clip(
             f"Transcribed {len(stitched)} words across {len(specs)} clips "
             f"via {effective_provider} "
             f"(cache: {stats['cache_hits']} hits / {stats['cache_misses']} misses)"
+            + (
+                f"; {stats['legacy_cache_hits']} cached before the diarizer was recorded, "
+                "without speaker_confidence (stt_refresh=True transcribes them again)"
+                if stats.get("legacy_cache_hits")
+                else ""
+            )
         ),
         data={
             "word_count": len(stitched),
@@ -375,6 +387,7 @@ async def _transcribe_per_clip(
             "cache_hits": stats["cache_hits"],
             "cache_misses": stats["cache_misses"],
             "dropped_out_of_range": stats["dropped"],
+            "legacy_cache_hits": stats.get("legacy_cache_hits", 0),
             "provider": effective_provider,
         },
     )
@@ -878,23 +891,62 @@ async def _shot_tag_attach(
 
 
 async def _take_evidence_stage(words: list[dict], run: dict) -> None:
-    """Fluency evidence per take group (L8-E-014), from the RAW transcript.
+    """Fluency and delivery evidence per take group (L8-E-014, D2), from the RAW transcript.
 
     On scrubbed words every take reads clean (fillers and false starts are already gone), so
     this runs on ``words`` before scrub's output replaces them. Stored as ``run["take_evidence"]``
     (``[]`` when there are no near-duplicate takes); the build-plan route passes it to the
     Director as ``user_settings["take_evidence"]``. Evidence informs, it never picks, and a
-    failure here costs nothing but the evidence.
+    failure here costs nothing but the evidence. Delivery audio figures (level, clipping, noise
+    floor) come from each grouped take's per-clip WAV when it is on disk; when they cannot be
+    measured the take keeps its word-based figures and an ``unverified`` item says so.
     """
+    from ..analysis.take_audio import measure_ranges, speech_ranges
     from ..analysis.take_dedup import detect_take_groups
     from ..analysis.take_ranking import take_evidence_for_groups
 
-    def compute() -> list[dict]:
+    def compute() -> tuple[list[dict], list[str]]:
         groups = detect_take_groups(words)
-        return take_evidence_for_groups(words, groups) if groups else []
+        if not groups:
+            return [], []
+        stats: dict[int, dict] = {}
+        problems: list[str] = []
+        try:
+            clip_dir = state.audio_path_for(run["run_id"]).parent / run["run_id"]
+            jobs: dict[int, tuple] = {}
+            for ci in sorted({ci for g in groups for ci in g}):
+                found = sorted(clip_dir.glob(f"clip_{ci:03d}_*.wav"))
+                if found:
+                    mine = [w for w in words if w.get("clip_index") == ci]
+                    # the clip's WAV starts at the clip's place on the timeline, which its words carry
+                    origin = (
+                        float(
+                            ((mine[0].get("clip_metadata") or {}).get("timeline_offset_s")) or 0.0
+                        )
+                        if mine
+                        else 0.0
+                    )
+                    jobs[ci] = (found[0], 0.0, None, speech_ranges(mine, origin))
+                else:
+                    problems.append(f"clip_index {ci}: no extracted audio on disk")
+            stats, more = measure_ranges(jobs)
+            problems += more
+        except Exception as exc:  # the audio part never fails the run
+            problems.append(str(exc))
+        return take_evidence_for_groups(words, groups, audio_stats_by_clip=stats), problems
 
     try:
-        run["take_evidence"] = await asyncio.to_thread(compute)
+        run["take_evidence"], audio_problems = await asyncio.to_thread(compute)
+        if audio_problems:
+            cuts.add_unverified(
+                run,
+                [
+                    cuts.Unverified(
+                        what="take audio evidence (level, clipping, noise floor)",
+                        why="not measured for " + "; ".join(audio_problems[:3]),
+                    )
+                ],
+            )
     except Exception as exc:
         log.warning("take evidence failed: %s", exc)
         cuts.add_unverified(
@@ -1040,6 +1092,7 @@ async def run_analyze(
     mix_tracks: bool = False,
     stt_model: str | None = None,
     stt_language: str | None = None,
+    stt_refresh: bool = False,
 ) -> None:
     """Top-level analyze orchestrator.
 
@@ -1235,6 +1288,7 @@ async def run_analyze(
                 audio_track=picked_audio,
                 stt_model=stt_model,
                 stt_language=stt_language,
+                stt_refresh=stt_refresh,
             )
             if words is None:
                 await _abort_chain("per_clip_stt_failed", "halted on per-clip STT")

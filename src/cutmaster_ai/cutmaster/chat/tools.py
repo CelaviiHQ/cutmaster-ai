@@ -39,6 +39,7 @@ from ...errors import (
 from ...resolve import _boilerplate
 from ...utils.model_backend import usd_text
 from ..analysis.audio_cues import analyze_audio_cues
+from ..analysis.take_audio import measure_ranges, speech_ranges
 from ..analysis.take_dedup import detect_take_groups
 from ..analysis.take_ranking import take_evidence_for_groups
 from ..core import cache_sig, state
@@ -138,16 +139,46 @@ def _stt_settings() -> tuple[str, str]:
     return deepgram.DEFAULT_MODEL, deepgram.DEFAULT_LANGUAGE
 
 
-def _stt_cache_path(wav: Path) -> Path:
+def _stt_diarize_model() -> str:
+    from ..stt import deepgram
+
+    return deepgram.diarize_model()
+
+
+def _stt_cache_path(wav: Path, legacy: bool = False) -> Path:
+    """Where the transcript of ``wav`` is cached.
+
+    ``legacy=True`` is the key of a transcript made before the diarize model was part of it (the
+    deprecated ``diarize=true``): it is a valid hit, not a miss, because it was paid for and is as
+    good as it was; its words just carry no ``speaker_confidence``. A transcript labelled by a
+    *different* diarize model is a miss: its key differs.
+    """
+    from ..stt import deepgram
+
     model, language = _stt_settings()
     sig = cache_sig.signature(
         "chat_stt",
         provider=STT_PROVIDER,
         model=model,
         language=language,
+        diarize_model=None if legacy else deepgram.diarize_model(),
         audio_sha1=_file_sha1(wav),
     )
     return state.RUN_ROOT / "chat-stt" / f"{sig}.json"
+
+
+def _legacy_cache_ok() -> bool:
+    """A transcript cached before the diarize model was recorded is served only while the user has
+    not named a model (``CUTMASTER_DEEPGRAM_DIARIZE_MODEL``): naming one asks for that model."""
+    from ..stt import deepgram
+
+    return not deepgram.diarize_model_pinned()
+
+
+def _stt_cached(wav: Path) -> bool:
+    return _stt_cache_path(wav).exists() or (
+        _legacy_cache_ok() and _stt_cache_path(wav, legacy=True).exists()
+    )
 
 
 def _transcribe_words(wav: Path) -> list[dict]:
@@ -156,14 +187,28 @@ def _transcribe_words(wav: Path) -> list[dict]:
     return _words_of(transcribe_audio(wav, None, STT_PROVIDER))
 
 
-def _cached_transcribe(hits: list[bool]):
-    """``wav -> words`` through the local cache; ``hits`` collects whether each call was served from it."""
+def _cached_transcribe(
+    hits: list[bool], legacy_hits: list[bool] | None = None, refresh: bool = False
+):
+    """``wav -> words`` through the local cache; ``hits`` collects whether each call was served from it.
+
+    A transcript cached before the diarize model was recorded is served (and noted in
+    ``legacy_hits``). ``refresh`` ignores the cache and transcribes again, overwriting the
+    current entry.
+    """
 
     def run(wav: Path) -> list[dict]:
         path = _stt_cache_path(Path(wav))
-        if path.exists():
-            hits.append(True)
-            return json.loads(path.read_text())["words"]
+        if not refresh:
+            if path.exists():
+                hits.append(True)
+                return json.loads(path.read_text())["words"]
+            old = _stt_cache_path(Path(wav), legacy=True)
+            if _legacy_cache_ok() and old.exists():
+                hits.append(True)
+                if legacy_hits is not None:
+                    legacy_hits.append(True)
+                return json.loads(old.read_text())["words"]
         words = _transcribe_words(Path(wav))
         model, _ = _stt_settings()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -172,6 +217,18 @@ def _cached_transcribe(hits: list[bool]):
         return words
 
     return run
+
+
+def _check_diarize_model_setting() -> None:
+    """Refuse a bad ``CUTMASTER_DEEPGRAM_DIARIZE_MODEL`` up front, before any Resolve read or estimate."""
+    try:
+        _stt_diarize_model()
+    except ValueError as exc:
+        raise CutRefused(
+            str(exc),
+            code="BAD_DIARIZE_MODEL",
+            remediation="set it to v1, v2 or latest, or unset it for the default",
+        ) from exc
 
 
 def _require_deepgram() -> None:
@@ -289,11 +346,18 @@ def prepare_cut(
     pause_min_s: float = 0.0,
     page_words: int = D.PAGE_WORDS,
     audio_tracks: list[int] | None = None,
+    refresh_transcript: bool = False,
 ) -> dict:
-    """Transcribe and analyse a timeline; store the run; return the overview and the first page."""
+    """Transcribe and analyse a timeline; store the run; return the overview and the first page.
+
+    ``refresh_transcript`` buys the transcription again even when it is cached (priced against
+    ``max_cost_usd`` like a first one): the way to get ``speaker_confidence`` into a transcript
+    cached before the diarize model was recorded.
+    """
     if preset not in guidance.preset_keys():
         raise InvalidAddress(f"unknown preset {preset!r}: choose from {guidance.preset_keys()}")
     _require_deepgram()
+    _check_diarize_model_setting()
     guide = guidance.preset_guidance(preset)
     params = guidance.scrub_params_for(preset)
     wanted = list(dict.fromkeys(int(t) for t in audio_tracks or []))
@@ -368,6 +432,7 @@ def prepare_cut(
             )
 
         hits: list[bool] = []
+        legacy_hits: list[bool] = []
         wav = None
         cues = None
         silence_method = None
@@ -375,9 +440,9 @@ def prepare_cut(
             wav = state.audio_path_for(run["run_id"])
             audio_s = float(write_segments_wav(segments, wav, 16000, 1)["duration_s"])
             cost = estimate_transcription(audio_s, STT_PROVIDER, model)
-            if not _stt_cache_path(wav).exists():
+            if refresh_transcript or not _stt_cached(wav):
                 refuse_if_dear(audio_s)
-            words = _cached_transcribe(hits)(wav)
+            words = _cached_transcribe(hits, legacy_hits, refresh_transcript)(wav)
             words = [
                 w for w in words if w["end_time"] <= audio_s + 0.25
             ]  # a provider can run past the end
@@ -391,7 +456,7 @@ def prepare_cut(
             state.audio_path_for(run["run_id"]).parent / run["run_id"],
             mode="separate",
             provider=STT_PROVIDER,
-            transcribe_fn=_cached_transcribe(hits),
+            transcribe_fn=_cached_transcribe(hits, legacy_hits, refresh_transcript),
         )
         words = [w for w in merged["words"] if w["end_time"] <= audio_s + 0.25]
         for track, why in (merged.get("left_out") or {}).items():
@@ -442,7 +507,35 @@ def prepare_cut(
         where = D.word_item_indexes(words, items)
         tagged = [{**w, "clip_index": where[i]} for i, w in enumerate(words)]
         groups = detect_take_groups(tagged)
-        evidence = take_evidence_for_groups(tagged, groups)
+        audio_stats: dict[int, dict] = {}
+        if groups and wav is not None:
+            span = {int(it["index"]): (float(it["start_s"]), float(it["end_s"])) for it in items}
+            by_take: dict[int, list[dict]] = {}
+            for w in tagged:
+                by_take.setdefault(int(w["clip_index"]), []).append(w)
+            jobs = {
+                ci: (wav, *span[ci], speech_ranges(by_take.get(ci, [])))
+                for g in groups
+                for ci in g
+                if ci in span
+            }
+            with resolve_gate.released():
+                audio_stats, audio_problems = measure_ranges(jobs)
+            if audio_problems:
+                unverified.append(
+                    {
+                        "what": "take audio evidence (level, clipping, noise floor)",
+                        "why": "not measured for " + "; ".join(audio_problems[:3]),
+                    }
+                )
+        elif groups:
+            unverified.append(
+                {
+                    "what": "take audio evidence (level, clipping, noise floor)",
+                    "why": "needs one audio track; with several tracks only pace and Deepgram confidence are given",
+                }
+            )
+        evidence = take_evidence_for_groups(tagged, groups, audio_stats_by_clip=audio_stats)
     elif len(items) > 60:
         unverified.append(
             {
@@ -457,6 +550,10 @@ def prepare_cut(
         "provider": STT_PROVIDER,
         "model": model,
         "language": language,
+        # "legacy": served from a transcript cached before the diarize model was recorded, so its
+        # words carry no speaker_confidence (refresh_transcript=True buys it again)
+        "diarize_model": "legacy" if legacy_hits else _stt_diarize_model(),
+        "speaker_confidence": not legacy_hits,
         "cached": cached,
         "audio_s": round(audio_s, 1),
         "tracks": wanted if multi else [a_track],
@@ -940,9 +1037,17 @@ def broll_proposals(
                 for i, (r, p) in enumerate(zip(recorded, placed, strict=False))
                 if r != p
             ]
+            what = []
+            if len(placed) != len(recorded):
+                what.append(
+                    f"{len(placed)} item(s) now against {len(recorded)} placed by the build "
+                    f"({'added' if len(placed) > len(recorded) else 'removed'}: "
+                    f"{abs(len(placed) - len(recorded))})"
+                )
+            if moved:
+                what.append(f"changed (item, built, now): {moved[:3]}")
             raise CutRefused(
-                f"V1 of {timeline['name']!r} is not as the build left it "
-                f"({len(recorded)} item(s) recorded, {len(placed)} now; changed: {moved[:3]})",
+                f"V1 of {timeline['name']!r} is not as the build left it ({'; '.join(what)})",
                 code="TIMELINE_CHANGED",
                 remediation="ask for cutaways on a timeline as the build left it, or build again",
             )
@@ -959,7 +1064,7 @@ def broll_proposals(
             prefix = _bin_path(mp, folder).rpartition("/")[0]
         else:
             folder, prefix = mp.GetRootFolder(), ""
-        entries, rows_by_path, facts, unindexed = [], {}, {}, 0
+        entries, rows_by_path, facts, missing = [], {}, {}, []
         for path, clip in _walk_with_prefix(folder, prefix):
             props = compat.get_clip_property(clip)
             if "Video" not in (props.get("Type") or "") and props.get("Type") != "Still":
@@ -974,30 +1079,65 @@ def broll_proposals(
                 facts[row["unique_id"]] = {}
             entry = vi.lookup(row.get("file_path") or "", model) if row.get("file_path") else None
             if entry is None:
-                unindexed += 1
+                missing.append(row.get("file_path") or "")
                 continue
             entries.append(entry)
             rows_by_path.setdefault(entry.path, []).append(row)
+    offline, online_missing = vi.split_offline(missing)
+    unindexed = len(online_missing)
+    elsewhere = vi.indexed_elsewhere(online_missing, model)
     if not entries:
-        raise vi.IndexNotBuilt(
-            f"none of the {unindexed} video clip(s) in scope is indexed under {model}: "
-            "run cutmaster_index_clips on the bin first"
-        )
+        vi.raise_nothing_to_search(model, unindexed, offline, elsewhere)
     rows = broll.request_rows(requests, words, pieces, float(timeline["fps"]))
-    embedder = vi.get_embedder(model)
+    # Every Resolve read is done (the V1 check, the pool): the model loads and ranks with the gate
+    # released, as a content search does, so other Resolve calls are not blocked meanwhile.
+    # The embedder is borrowed for the whole loop: a content search with another model, meanwhile,
+    # cannot close it between two stretches.
+    with resolve_gate.released(strict=False), vi.borrow_embedder(model) as embedder:
 
-    def search(query: str, n: int) -> dict:
-        ranked = vi.search_entries(query, entries, embedder)
-        matches = []
-        for hit in ranked[:n]:
-            # The same file can sit in two bins: both rows share the hit.
-            for row in rows_by_path[hit["path"]][:1]:
-                matches.append({**row, **{k: v for k, v in hit.items() if k != "path"}})
-        return {"matches": matches, "unindexed": unindexed}
+        def search(query: str, n: int) -> dict:
+            ranked = vi.search_entries(query, entries, embedder)
+            matches = []
+            # One row per pool item, as a content search gives: a file imported twice (two bins) is
+            # two entries and two hits, and each hit takes the next of its file's rows.
+            remaining = {path: list(rows) for path, rows in rows_by_path.items()}
+            for hit in ranked[:n]:
+                pool_rows = remaining.get(hit["path"]) or []
+                if pool_rows:
+                    matches.append(
+                        {**pool_rows.pop(0), **{k: v for k, v in hit.items() if k != "path"}}
+                    )
+            return {"matches": matches, "unindexed": unindexed}
 
-    out = broll.proposal(rows, search, limit, timeline, facts)
+        out = broll.proposal(rows, search, limit, timeline, facts)
+    # The gate was open while the pictures were ranked: V1 must still be what the build left.
+    with resolve_gate.hold("cut_broll"):
+        _, project_now, _ = _boilerplate()
+        tl_now = find_timeline(project_now, timeline["id"], timeline["name"])
+        placed_now = [tuple(p) for p in _placed_video_items(tl_now)] if tl_now is not None else None
+    if placed_now is None:
+        raise CutRefused(
+            f"the built timeline {timeline['name']!r} is gone (deleted while the pictures were "
+            "being ranked)",
+            code="TIMELINE_CHANGED",
+            remediation="build the plan again, then ask for cutaways on the new timeline",
+        )
+    if placed_now != placed:
+        raise CutRefused(
+            f"V1 of {timeline['name']!r} changed while the pictures were being ranked "
+            f"({len(placed)} item(s) before, {len(placed_now)} now)",
+            code="TIMELINE_CHANGED",
+            remediation="ask for cutaways again on the timeline as it is now, or build again",
+        )
     out["model"] = model
+    out.update(vi.ranked_index(entries))
+    out["score_kind"] = "probability" if getattr(embedder, "calibrated", False) else "cosine"
     out["indexed"] = len(entries)
+    out["offline"] = offline
+    out["indexed_other_models"] = elsewhere
+    out.update(vi.recovery_fields(model))
+    if elsewhere:
+        out["note"] = vi.elsewhere_note(elsewhere, model)
     return out
 
 
@@ -1022,6 +1162,7 @@ def cutmaster_cut_prepare(
     pause_min_s: float = 0.0,
     page_words: int = 1500,
     audio_tracks: list[int] | None = None,
+    refresh_transcript: bool = False,
 ) -> str:
     """Transcribe a timeline with Deepgram and return a compact digest to cut from chat. DEEPGRAM_API_KEY.
 
@@ -1047,6 +1188,10 @@ def cutmaster_cut_prepare(
         estimate_only: Price the transcription and stop.
         pause_min_s: Shortest gap that is a pause candidate; 0 = the preset's.
         page_words: Words on the first page.
+        refresh_transcript: Transcribe again even when cached (billed, and priced against
+            ``max_cost_usd``). A transcript cached before the diarizer was recorded is served as
+            is (``stt.diarize_model`` reads ``legacy``, no ``speaker_confidence``); use this to
+            get the confidences, for ``cutmaster_speaker_switch`` or take evidence.
     """
     return _json(
         prepare_cut(
@@ -1059,6 +1204,7 @@ def cutmaster_cut_prepare(
             pause_min_s,
             page_words,
             audio_tracks,
+            refresh_transcript=refresh_transcript,
         )
     )
 
@@ -1145,9 +1291,12 @@ def cutmaster_cut_broll(
     last built, maps each stretch to the record frame where it plays there and its length (a
     passage that plays twice lists its other places under ``also_plays_at``), and ranks the
     indexed clips in the bin against the sentence through the local picture index
-    (``cutmaster_index_clips`` first; SigLIP, nothing leaves the machine; the first call loads
-    the model that index run downloaded). Each candidate carries the best frame's
-    ``frame_path`` (look at it), its ``frame_time``, and ``start_frame`` / ``end_frame`` in the
+    (``cutmaster_index_clips`` first; the model that index was built with, nothing leaves the
+    machine; the first call loads the model that index run downloaded; scores are comparable
+    within one stretch only). Each candidate carries the best frame's
+    ``frame_path`` (look at it), its ``frame_time``, the clip's ``description`` and the ``shot``
+    the frame sits in (when the index was captioned with a Qwen3.5 model), ``reused_in`` (other
+    stretches this clip also tops: vary the picks), and ``start_frame`` / ``end_frame`` in the
     clip's own frames, scaled to its rate and shifted to fit (``too_short`` in ``note`` when it
     cannot), so one ``cutmaster_add_clips_to_track`` call per pick places it on V2. A stretch
     the cut does not keep is reported, not placed; a built timeline whose V1 was edited since

@@ -35,6 +35,7 @@ _REASONS = {
     "extra_hash": "extra_changed",
     "provider": "provider_changed",
     "language": "language_changed",
+    "diarize_model": "diarize_model_changed",
     "source_size": "source_modified",
     "source_mtime_ns": "source_modified",
 }
@@ -92,6 +93,16 @@ def build_meta(kind: str, **parts: Any) -> dict:
     """
     body = {k: v for k, v in parts.items() if v is not None}
     body = {"kind": kind, "schema_version": SCHEMA_VERSION, **body}
+    return {**body, "signature": _digest(body)}
+
+
+def without(meta: dict, *parts: str) -> dict:
+    """``meta`` as it would read had it been built without ``parts`` (signature recomputed).
+
+    Lets a cache accept an entry written before a part existed (a legacy hit) while a different
+    value of that part is still a miss.
+    """
+    body = {k: v for k, v in meta.items() if k != "signature" and k not in parts}
     return {**body, "signature": _digest(body)}
 
 

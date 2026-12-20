@@ -455,7 +455,7 @@ def test_deepgram_keeps_filler_words_by_default(monkeypatch, tmp_path):
     2026-12-12: the same spoken sentence gave no fillers without it and um, uh, um with it."""
     params = _post_params(monkeypatch, tmp_path)
     assert params["filler_words"] == "true"
-    assert params["smart_format"] == "true" and params["diarize"] == "true"
+    assert params["smart_format"] == "true" and params["diarize_model"] == "v2"
 
 
 def test_filler_words_can_be_turned_off(monkeypatch, tmp_path):

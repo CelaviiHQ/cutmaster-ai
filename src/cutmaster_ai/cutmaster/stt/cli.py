@@ -13,7 +13,8 @@ Contract (the three ``celavii-shows`` wrappers' contract, unchanged):
 * output, compact (default): ``{"provider": "deepgram", "words": [[word, start, end], ...]}``,
   times in seconds rounded to milliseconds;
 * output, ``--full``: ``{"provider": ..., "words": [{"word", "speaker_id", "start_time",
-  "end_time", "confidence"}, ...]}`` (``TranscriptResponse.model_dump()`` plus the provider);
+  "end_time", "confidence"[, "speaker_confidence"]}, ...]}`` (``TranscriptResponse.model_dump()``
+  plus the provider; ``speaker_confidence`` appears only when the engine reports it);
 * without ``-o`` the JSON goes to stdout and **nothing else does** (logs and messages go to
   stderr); with ``-o`` the file is written atomically and stdout stays empty;
 * exit codes: ``0`` ok, ``1`` usage error or unexpected failure, ``2`` the provider is
@@ -96,7 +97,15 @@ def _say(message: str) -> None:
 
 def _shape(provider: str, words: list[dict], full: bool) -> dict:
     if full:
-        return {"provider": provider, "words": words}
+        # ``speaker_confidence`` is an optional addition (Deepgram diarize_model v2): left out
+        # when the engine gave none, so the contract's other keys read exactly as before.
+        return {
+            "provider": provider,
+            "words": [
+                {k: v for k, v in w.items() if not (k == "speaker_confidence" and v is None)}
+                for w in words
+            ],
+        }
     return {
         "provider": provider,
         "words": [

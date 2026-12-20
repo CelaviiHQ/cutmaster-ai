@@ -358,14 +358,68 @@ def cache_meta(
 ) -> dict:
     """The signature meta a transcript of ``spec`` made now would carry (``core.cache_sig``)."""
     from ..core import cache_sig
+    from . import registry
 
     return cache_sig.build_meta(
         "per_clip_stt",
         provider=(provider or "").lower() or None,
         model=model,
         language=language,
+        # who-spoke-when depends on the diarizer: v1-labelled entries are a miss, not a stale hit
+        diarize_model=registry.default_diarize_model(provider or ""),
         **cache_sig.source_parts(*(seg[0] for seg in spec.segments)),
     )
+
+
+def _diarize_pinned() -> bool:
+    """A user who names a diarize model gets that model: a legacy transcript is not served for it."""
+    from . import deepgram
+
+    return deepgram.diarize_model_pinned()
+
+
+def load_cached_entry(
+    spec: ClipAudioSpec,
+    root: Path | None = None,
+    meta: dict | None = None,
+) -> tuple[list[dict] | None, bool]:
+    """``(words, legacy)``: the cached word list for ``spec`` (None on a miss) and whether it is a legacy hit.
+
+    With ``meta`` (from :func:`cache_meta`) the entry must carry the same signature: a
+    different provider, model, language, diarize model or source file is a miss, logged with
+    the reason. An entry written before the diarize model was part of the signature (it has none)
+    is a **legacy hit**: the transcript is as good as it was, only its words carry no
+    ``speaker_confidence``; nobody pays again for it unless they ask for a refresh, or name a
+    diarize model with ``CUTMASTER_DEEPGRAM_DIARIZE_MODEL`` (then it is a miss).
+    """
+    path = cache_path_for(spec, root)
+    if not path.exists():
+        return None, False
+    try:
+        payload = json.loads(path.read_text())
+    except Exception as exc:
+        log.warning("per-clip cache %s unreadable: %s", path, exc)
+        return None, False
+    words = payload.get("words")
+    if not isinstance(words, list):
+        return None, False
+    if meta is not None:
+        from ..core import cache_sig
+
+        stored = payload.get("meta")
+        if cache_sig.miss_reasons(stored, meta):
+            legacy = (
+                "diarize_model" in meta
+                and not _diarize_pinned()
+                and isinstance(stored, dict)
+                and "diarize_model" not in stored
+                and stored.get("signature") == cache_sig.without(meta, "diarize_model")["signature"]
+            )
+            if legacy:
+                return words, True
+            cache_sig.check(stored, meta, f"per-clip STT {spec.source_name}")
+            return None, False
+    return words, False
 
 
 def load_cached_words(
@@ -373,28 +427,8 @@ def load_cached_words(
     root: Path | None = None,
     meta: dict | None = None,
 ) -> list[dict] | None:
-    """Return the cached word list for ``spec`` or None on miss.
-
-    With ``meta`` (from :func:`cache_meta`) the entry must carry the same signature: a
-    different provider, model, language or source file is a miss, logged with the reason.
-    """
-    path = cache_path_for(spec, root)
-    if not path.exists():
-        return None
-    try:
-        payload = json.loads(path.read_text())
-    except Exception as exc:
-        log.warning("per-clip cache %s unreadable: %s", path, exc)
-        return None
-    words = payload.get("words")
-    if not isinstance(words, list):
-        return None
-    if meta is not None:
-        from ..core import cache_sig
-
-        if cache_sig.check(payload.get("meta"), meta, f"per-clip STT {spec.source_name}"):
-            return None
-    return words
+    """Return the cached word list for ``spec`` or None on miss (see :func:`load_cached_entry`)."""
+    return load_cached_entry(spec, root, meta)[0]
 
 
 def save_cached_words(
@@ -448,6 +482,8 @@ def _stitch_one(spec: ClipAudioSpec, clip_words: list[dict]) -> list[dict]:
         }
         if w.get("confidence") is not None:
             out["confidence"] = w["confidence"]
+        if w.get("speaker_confidence") is not None:
+            out["speaker_confidence"] = w["speaker_confidence"]
         stitched.append(out)
     return stitched
 
@@ -484,6 +520,7 @@ async def transcribe_per_clip(
     specs: list[ClipAudioSpec],
     *,
     use_cache: bool = True,
+    refresh: bool = False,
     cache_root: Path | None = None,
     max_concurrency: int = 4,
     transcribe_fn=None,
@@ -511,7 +548,12 @@ async def transcribe_per_clip(
     ``model`` and ``language`` are passed to the provider and are part of the cache signature,
     as are the provider and each source file's size and mtime (:func:`cache_meta`).
 
-    Stats: ``{"cache_hits": n, "cache_misses": n, "dropped": n}``.
+    ``refresh`` transcribes every clip again (and overwrites its cache entry): the explicit way
+    to get ``speaker_confidence`` for transcripts cached before the diarize model was recorded.
+
+    Stats: ``{"cache_hits": n, "cache_misses": n, "legacy_cache_hits": n, "dropped": n}``;
+    ``legacy_cache_hits`` (present only when there was one) counts hits whose entry has no
+    diarize model (no ``speaker_confidence``).
     """
     if transcribe_fn is None:
         transcribe_fn = _make_default_transcribe(provider, model, language)
@@ -530,11 +572,13 @@ async def transcribe_per_clip(
     async def _one(i: int, spec: ClipAudioSpec) -> None:
         # A caller that names no provider (a test with its own ``transcribe_fn``) gets no signature.
         meta = cache_meta(spec, provider, model, language) if (provider or language) else None
-        if use_cache:
-            cached = load_cached_words(spec, cache_root, meta)
+        if use_cache and not refresh:
+            cached, legacy = load_cached_entry(spec, cache_root, meta)
             if cached is not None:
                 results[i] = cached
                 stats["cache_hits"] += 1
+                if legacy:
+                    stats["legacy_cache_hits"] = stats.get("legacy_cache_hits", 0) + 1
                 return
         stats["cache_misses"] += 1
         async with sem:

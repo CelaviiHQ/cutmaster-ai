@@ -52,6 +52,9 @@ class ProviderSpec:
     #: ``() -> str | None``: the language used when the caller passes none (``None``: the engine
     #: takes no language). Named so a cache can be keyed on it.
     default_language: Callable[[], str | None] | None = None
+    #: ``() -> str | None``: the diarizer the engine asks for (``None``: it does not diarize).
+    #: Named so a cache can be keyed on it, as it is on the language.
+    default_diarize_model: Callable[[], str | None] | None = None
 
 
 _registry: dict[str, ProviderSpec] = {}
@@ -144,6 +147,17 @@ def default_language(name: str) -> str | None:
         return None
 
 
+def default_diarize_model(name: str) -> str | None:
+    """The diarizer ``name`` asks for, or None (unknown provider, or it does not diarize)."""
+    spec = _registry.get((name or "").lower())
+    if spec is None or spec.default_diarize_model is None:
+        return None
+    try:
+        return spec.default_diarize_model()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Built-ins: Gemini and Deepgram. Every call goes through the provider module's attribute so a
 # patched ``deepgram.transcribe`` or ``gemini.is_configured`` is honoured.
@@ -208,6 +222,11 @@ def _deepgram_default_language() -> str | None:
     return getattr(_mod("deepgram"), "DEFAULT_LANGUAGE", None)
 
 
+def _deepgram_default_diarize_model() -> str | None:
+    fn = getattr(_mod("deepgram"), "diarize_model", None)
+    return fn() if callable(fn) else None
+
+
 def _register_builtins() -> None:
     register(
         ProviderSpec(
@@ -231,6 +250,7 @@ def _register_builtins() -> None:
             unavailable_reason=_deepgram_reason,
             default_model=_deepgram_default_model,
             default_language=_deepgram_default_language,
+            default_diarize_model=_deepgram_default_diarize_model,
         ),
         replace=True,
     )
