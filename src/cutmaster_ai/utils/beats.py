@@ -48,8 +48,10 @@ What it does, and the choices that came out of measuring it on real music (docs/
   window moves by it for timeline items and clips and the result reports it. WAV, AAC and MP3
   without the header need none.
 
-madmom (BSD code, CC BY-NC-SA models) has a downbeat tracker but version 0.16.1 does not import on
-Python 3.12 (``from collections import MutableSequence``), so it is not wired.
+This is the librosa engine (``model="librosa"``): since L7 swaps #2 the default is Beat This!
+(``utils/beat_this.py``), which has real downbeats and imports ``_tempo_of``, ``_tempo_segments`` and
+``_regularity`` from here. madmom (BSD code, CC BY-NC-SA models, release 0.16.1 does not import on
+Python 3.12) is only an optional DBN postprocessing of Beat This!'s output, never loaded by this module.
 
 ``numpy`` and ``librosa`` are imported on first use: ``pip install 'cutmaster-ai[beats]'``.
 ``require()`` checks the packages before any audio is decoded.
@@ -62,6 +64,7 @@ import importlib
 import importlib.util
 import os
 import tempfile
+from pathlib import Path
 
 from ..errors import InvalidAddress, ResolveError
 from . import proc
@@ -69,6 +72,9 @@ from .lazy_numpy import np
 
 __all__ = [
     "BeatsUnavailable",
+    "cold_start_s",
+    "require_decode",
+    "machine_scale",
     "LATENCY_S",
     "LIBRARY",
     "analyse",
@@ -115,6 +121,40 @@ CHANGE_TOL = 0.06
 _SEGMENT_SHIFT = 0.06
 _SEGMENT_RUN = 4
 
+#: The cores of the machine the register's speeds were measured on (an Apple M4 Pro).
+MEASURED_ON_CORES = 12
+#: librosa's numba code compiles on the first analysis after an install (measured about 25 s).
+COLD_COMPILE_S = 25.0
+_WARM = False
+
+
+def _cpu_count() -> int:
+    return os.cpu_count() or 1
+
+
+def machine_scale(floor: float) -> float:
+    """How much of the measured speed this machine is expected to have: its cores over the
+    measuring machine's, at most 1, at least ``floor``. A rough guess, only for refusing a run
+    that would not finish in time."""
+    return max(floor, min(1.0, _cpu_count() / MEASURED_ON_CORES))
+
+
+def cold_start_s() -> float:
+    """Seconds the first librosa analysis adds while numba compiles: 0 once this process has run
+    one or when numba's cache files (``*.nbi``) are on disk, else ``COLD_COMPILE_S``."""
+    if _WARM:
+        return 0.0
+    spec = importlib.util.find_spec("librosa")
+    roots = list(spec.submodule_search_locations or []) if spec else []
+    if os.environ.get("NUMBA_CACHE_DIR"):
+        roots.append(os.environ["NUMBA_CACHE_DIR"])
+    for root in roots:
+        with contextlib.suppress(OSError):
+            if next(Path(root).rglob("*.nbi"), None) is not None:
+                return 0.0
+    return COLD_COMPILE_S
+
+
 LIBRARY = {
     "name": "librosa",
     "licence": "ISC",
@@ -145,6 +185,13 @@ def library_status() -> dict:
 
             out["version"] = version("librosa")
     return out
+
+
+def require_decode() -> None:
+    """Raise ``BeatsUnavailable`` unless numpy and soundfile (what the ffmpeg decode reads with) exist."""
+    missing = [name for name in ("numpy", "soundfile") if importlib.util.find_spec(name) is None]
+    if missing:
+        raise BeatsUnavailable(f"{', '.join(missing)} not installed")
 
 
 def require() -> None:
@@ -180,7 +227,7 @@ def decode_mono(
     """
     if start_s < 0 or (duration_s is not None and duration_s <= 0):
         raise InvalidAddress("the window must start at 0 or later and have a positive length")
-    require()
+    require_decode()  # librosa is not needed to decode: the Beat This! engine runs without it
     ffmpeg = proc.which_tool("ffmpeg")
     if not ffmpeg:
         raise BeatsUnavailable("ffmpeg was not found on PATH; it decodes the audio")
@@ -698,6 +745,8 @@ def analyse(
     elif downbeat_at_s is not None:
         notes.append("too few beats to place bars; downbeat_at_s ignored")
 
+    global _WARM
+    _WARM = True
     return {
         "tempo_bpm": round(tempo, 2),
         "tempo_alternatives": {"half": round(tempo / 2, 2), "double": round(tempo * 2, 2)},

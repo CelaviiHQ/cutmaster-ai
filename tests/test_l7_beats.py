@@ -28,6 +28,13 @@ needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs 
 SR = 22050
 
 
+@pytest.fixture(autouse=True)
+def _no_beat_this_weights(tmp_path, monkeypatch):
+    """These tests are about the librosa engine and the tools around it: an empty model cache keeps
+    ``model="auto"`` on librosa whatever weights the developer has downloaded."""
+    monkeypatch.setenv("CUTMASTER_MODEL_CACHE", str(tmp_path / "no-weights"))
+
+
 # ---------------------------------------------------------------------------
 # Synthetic music
 # ---------------------------------------------------------------------------

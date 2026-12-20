@@ -44,6 +44,35 @@ class SourceSegment:
     source_fps: float
 
 
+def _source_start_frame(item, src_fps: float, timeline_fps: float) -> int:
+    """The first source frame an item shows, from ``GetSourceStartFrame`` corrected by ``GetLeftOffset``.
+
+    ``GetSourceStartFrame`` reads back one frame off on some items (an item placed after another
+    one read 239 where ``GetLeftOffset`` and the clip's own in point were 240: the ledger's
+    upstream_traps entry), which puts a beat marker or a cut a frame late. ``GetLeftOffset`` is
+    exact, but it counts timeline frames and is warped by a retime, so it replaces the value only
+    where both are source frames of the same rate: an item at 100 % speed (the source range is as
+    long as the timeline duration) whose clip runs at the timeline's rate, and where the two agree
+    to within 2 frames (a bigger gap means a different origin, such as a start timecode, and the
+    old value stays). Anything else keeps ``GetSourceStartFrame`` as before.
+    """
+    try:
+        start = int(item.GetSourceStartFrame() or 0)
+    except Exception:
+        return 0
+    try:
+        left = item.GetLeftOffset()
+        if left is None or isinstance(left, bool) or abs(src_fps - timeline_fps) > 0.01:
+            return start
+        shown = int(item.GetSourceEndFrame()) - start
+        if abs(shown - int(item.GetDuration())) > 1:  # retimed: the two read different domains
+            return start
+        exact = int(round(float(left)))
+    except Exception:
+        return start
+    return exact if abs(exact - start) <= 2 else start
+
+
 def _find_timeline_by_name(project, name: str):
     """Return the first project timeline whose name matches ``name``, else None."""
     for i in range(1, project.GetTimelineCount() + 1):
@@ -111,13 +140,10 @@ def resolve_item_to_segments(
     # ``_source_fps(mp_item)`` reports the correct fps for either case
     # (Resolve serves source fps for files, inner-timeline fps for
     # compounds), so dividing gives the correct seconds-offset regardless.
-    try:
-        src_start_frame = int(item.GetSourceStartFrame() or 0)
-    except Exception:
-        src_start_frame = 0
     src_fps = _source_fps(mp_item, fallback=outer_fps)
     if src_fps <= 0:
         src_fps = outer_fps
+    src_start_frame = _source_start_frame(item, src_fps, outer_fps)
     src_start_s = src_start_frame / src_fps
 
     return _resolve(
@@ -207,13 +233,10 @@ def _resolve(
         inner_mp = inner_item.GetMediaPoolItem()
         if inner_mp is None:
             return []
-        try:
-            inner_src_start_frame = int(inner_item.GetSourceStartFrame() or 0)
-        except Exception:
-            inner_src_start_frame = 0
         inner_src_fps = _source_fps(inner_mp, fallback=inner_fps)
         if inner_src_fps <= 0:
             inner_src_fps = inner_fps
+        inner_src_start_frame = _source_start_frame(inner_item, inner_src_fps, inner_fps)
         inner_item_src_start_s = inner_src_start_frame / inner_src_fps
         offset_into_inner_s = (slice_start_frame - i_start) / inner_fps
         slice_src_start_s = inner_item_src_start_s + offset_into_inner_s

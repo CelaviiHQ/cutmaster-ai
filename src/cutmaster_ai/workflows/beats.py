@@ -13,9 +13,12 @@ write does not go through ``cutmaster_add_timeline_markers`` from the caller's s
 three minute track at 120 BPM is 360 rows to carry through the model's context, so the write tool
 runs the analysis itself and writes server side with the same checks (colour, existing frame).
 
-The analysis is ``utils/beats.py`` (librosa, ISC licence, no model weights). Resolve is read in
-one scope first; decoding and analysis (seconds, and about 25 s on the first run after an install
-while numba compiles) run after it with the Resolve call gate released, so other calls are not
+The analysis is ``utils/beat_this.py`` (Beat This!, MIT, the default once its weights are
+downloaded with ``cutmaster-ai models fetch``; a tool never downloads) or ``utils/beats.py``
+(librosa, ISC licence, no model weights, a choice and the fallback). Both read the samples that
+ffmpeg decodes, so the MP3 encoder-delay shift applies to either. Resolve is read in
+one scope first; decoding and analysis (seconds, and about 25 s on the first run of librosa after
+an install while numba compiles) run after it with the Resolve call gate released, so other calls are not
 held up (``CUTMASTER_GATE=1`` holds the gate for the body of a write tool otherwise). The write
 takes the gate again. ``cutmaster_detect_beats`` holds the gate only around its Resolve reads, and
 only when the gate is on.
@@ -44,7 +47,7 @@ from ..resolve import _boilerplate
 from ..tools import audio_qc
 from ..tools.markers import DEFAULT_MARKER_NAME, _check_color, _markers_of
 from ..tools.timeline_edit import _timeline_scope
-from ..utils import beats
+from ..utils import beat_this, beats
 
 #: Written into every marker so the beats can be found, and removed, again.
 MARKER_TAG = "cm-beat"
@@ -55,6 +58,13 @@ _UNITS = ("auto", "seconds", "frames", "both")
 PAD_S = 4.0
 #: The longest span analysed in one call (about 150 MB of samples and minutes of work above it).
 MAX_SPAN_S = 900.0
+#: ``model`` choices: ``auto`` is Beat This! when it can run here, else librosa.
+_MODELS = ("auto", "beat_this", "beat_this_dbn", "librosa")
+#: A call refuses before decoding when its estimated run (load + span / speed) is over this many
+#: seconds (MCP clients give up at 60). librosa's figures are measured: 45 s for 15 minutes.
+MAX_RUN_S = 40.0
+LIBRARY_X_REALTIME, LIBRARY_LOAD_S = 20.0, 2.0
+LIBROSA_ID = "librosa-beats"
 #: The most markers one call writes (or lists in a dry run); ``every`` or a range brings it down.
 MAX_MARKERS = 500
 
@@ -221,17 +231,93 @@ def _locate_item(project, tl, item) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _choose_engine(model: str) -> tuple[str, list[str]]:
+    """``(engine, notes)``: ``beat_this``, ``beat_this_dbn`` or ``librosa`` for a ``model`` argument.
+
+    Refuses before anything is decoded: an unknown name, a chosen model that cannot run (the
+    weights are not downloaded: ``BEATS_MODEL_MISSING``; torch or madmom missing). ``auto`` falls
+    back to librosa and says why. The weights are never downloaded here.
+    """
+    if model not in _MODELS:
+        raise InvalidAddress(f"model must be one of {_MODELS}")
+    if model == "librosa":
+        return "librosa", []
+    if model == "auto":
+        st = beat_this.status(verify=True)  # a file that is not the pinned one is not used
+        if st["available"]:
+            return "beat_this", []
+        return "librosa", [
+            f"Beat This! was not used ({st['reason']}), so librosa tracked the beats and its bar "
+            "starts are a heuristic"
+        ]
+    beat_this.require(dbn=model == "beat_this_dbn")
+    return model, []
+
+
+def _require_for(model: str) -> tuple[str, list[str]]:
+    """``_choose_engine`` plus the packages that engine needs: librosa only for the librosa engine."""
+    engine, notes = _choose_engine(model)
+    if engine == "librosa":
+        beats.require()
+    else:
+        beats.require_decode()
+    return engine, notes
+
+
+def _guard_run_time(engine: str, span_s: float) -> None:
+    """Refuse a span the engine could not finish inside a client's timeout (the tools are synchronous).
+
+    The speeds are the register's, measured on an Apple M4 Pro, scaled down for a machine with fewer
+    cores; the start-up is added (librosa: its numba compile on the first run after an install;
+    Beat This!: reading the model and, the first time, importing torch).
+    """
+    if engine == "librosa":
+        speed = LIBRARY_X_REALTIME * beats.machine_scale(0.25)
+        load = LIBRARY_LOAD_S + beats.cold_start_s()
+    else:
+        speed, load = beat_this.x_realtime(), beat_this.load_seconds()
+    estimate = span_s / speed + load
+    if estimate > MAX_RUN_S:
+        longest = max(0.0, (MAX_RUN_S - load) * speed)
+        raise InvalidAddress(
+            f"{span_s:.0f} s of audio would take about {estimate:.0f} s with {engine} on this "
+            f"machine, over the {MAX_RUN_S:.0f} s one call may take: narrow the window to about "
+            f"{longest:.0f} s (window_start_s and window_end_s, or from_s and to_s for "
+            "cutmaster_mark_beats)"
+            + (
+                ", or use model='beat_this'"
+                if engine == "librosa" and beat_this.status()["available"]
+                else ""
+            )
+            + (
+                "; the first librosa run after an install also compiles its numba code (about "
+                f"{beats.COLD_COMPILE_S:.0f} s), which a shorter window pays once"
+                if engine == "librosa" and beats.cold_start_s()
+                else ""
+            )
+        )
+
+
+def _model_fields(analysis: dict) -> dict:
+    """The model a result names; the librosa path also keeps ``library`` (the music record reads it)."""
+    out = {"model": analysis["model"]}
+    if analysis["model"]["id"] == LIBROSA_ID:
+        out["library"] = beats.LIBRARY
+    return out
+
+
 def _analyse(
     loc: dict,
     *,
-    beats_per_bar: int,
+    beats_per_bar: int | None,
     bpm_hint: float | None,
     min_bpm: float,
     max_bpm: float,
     downbeat_at_s: float | None,
+    model: str = "auto",
 ) -> dict:
     """Decode the located window and analyse it; times come back in seconds of the source file."""
-    beats.require()
+    engine, engine_notes = _require_for(model)
     info = audio_qc.probe_media(loc["path"])
     duration = info.get("duration_seconds")
     # Times here are Resolve's: for a timeline item or a clip, Resolve plays an MP3 that carries
@@ -255,6 +341,7 @@ def _analyse(
             f"the {MAX_SPAN_S:.0f} s limit of one call: give window_start_s and window_end_s "
             "(cutmaster_detect_beats) or from_s and to_s (cutmaster_mark_beats) for a part of it"
         )
+    _guard_run_time(engine, end - start)
     # Four seconds of music either side (where the file has it) keep the tracker's start-up and
     # tail out of the part asked for: measured on a 30 s excerpt, the first beats were off by up
     # to 0.24 s without it and within 5 ms with it.
@@ -264,14 +351,33 @@ def _analyse(
     shift = decode_start + offset  # Resolve time of the first decoded sample
     samples = beats.decode_mono(loc["path"], decode_start, (end + tail - offset) - decode_start)
     anchor = None if downbeat_at_s is None else float(downbeat_at_s) - shift
-    result = beats.analyse(
-        samples,
-        beats_per_bar=beats_per_bar,
-        bpm_hint=bpm_hint,
-        min_bpm=min_bpm,
-        max_bpm=max_bpm,
-        downbeat_at_s=anchor,
-    )
+    if engine == "librosa":
+        result = beats.analyse(
+            samples,
+            beats_per_bar=beats_per_bar or beats.DEFAULT_BEATS_PER_BAR,
+            bpm_hint=bpm_hint,
+            min_bpm=min_bpm,
+            max_bpm=max_bpm,
+            downbeat_at_s=anchor,
+        )
+        result["model"] = {
+            "id": LIBROSA_ID,
+            "label": "librosa beat tracker",
+            "licence": beats.LIBRARY["licence"],
+            "postprocessing": "tempo-curve tracking; bar starts by heuristic",
+            "weights_sha256": None,
+        }
+    else:
+        result = beat_this.analyse(
+            samples,
+            beats_per_bar=beats_per_bar,
+            bpm_hint=bpm_hint,
+            min_bpm=min_bpm,
+            max_bpm=max_bpm,
+            downbeat_at_s=anchor,
+            dbn=engine == "beat_this_dbn",
+        )
+    result["notes"] = [*engine_notes, *result["notes"]]
 
     def keep(times):
         return [round(t + shift, 4) for t in times if start <= t + shift < end]
@@ -337,7 +443,7 @@ def to_timeline_frames(times_s, loc: dict) -> list[tuple[float, int]]:
 def _report(loc: dict, analysis: dict, units: str) -> dict:
     out = {
         "source": {k: loc.get(k) for k in ("kind", "id", "name", "path")},
-        "library": beats.LIBRARY,
+        **_model_fields(analysis),
         "tempo_bpm": analysis["tempo_bpm"],
         "tempo_alternatives": analysis["tempo_alternatives"],
         "steady": analysis["steady"],
@@ -353,7 +459,7 @@ def _report(loc: dict, analysis: dict, units: str) -> dict:
         "bar_count": len(analysis["bar_starts_s"]),
         "notes": list(analysis["notes"]),
     }
-    if analysis["downbeat_source"] == "heuristic":
+    if analysis["downbeat_source"] == "heuristic" and analysis["model"]["id"] == LIBROSA_ID:
         out["notes"].append(_BAR_WARNING)
     frames = None
     if loc["kind"] == "item":
@@ -409,16 +515,17 @@ def detect_beats(
     timeline: str = "",
     window_start_s: float | None = None,
     window_end_s: float | None = None,
-    beats_per_bar: int = beats.DEFAULT_BEATS_PER_BAR,
+    beats_per_bar: int | None = None,
     bpm_hint: float | None = None,
     min_bpm: float = beats.DEFAULT_MIN_BPM,
     max_bpm: float = beats.DEFAULT_MAX_BPM,
     downbeat_at_s: float | None = None,
     units: str = "auto",
+    model: str = "auto",
 ) -> dict:
     if units not in _UNITS:
         raise InvalidAddress(f"units must be one of {_UNITS}")
-    beats.require()
+    _require_for(model)  # before Resolve is read or anything decoded
     loc = _locate(source, timeline, window_start_s, window_end_s)
     analysis = _analyse(
         loc,
@@ -427,6 +534,7 @@ def detect_beats(
         min_bpm=min_bpm,
         max_bpm=max_bpm,
         downbeat_at_s=downbeat_at_s,
+        model=model,
     )
     return _report(loc, analysis, units)
 
@@ -438,12 +546,13 @@ def cutmaster_detect_beats(
     timeline: str = "",
     window_start_s: float | None = None,
     window_end_s: float | None = None,
-    beats_per_bar: int = 4,
+    beats_per_bar: int | None = None,
     bpm_hint: float | None = None,
     min_bpm: float = 70.0,
     max_bpm: float = 160.0,
     downbeat_at_s: float | None = None,
     units: str = "auto",
+    model: str = "auto",
 ) -> str:
     """Find the tempo, beats and bar starts of a music file, media pool clip or timeline item, and map them to frames.
 
@@ -458,25 +567,27 @@ def cutmaster_detect_beats(
     ``confidence`` (0 to 1) is how regular the beats are times how much stronger the onsets are
     on the beats than elsewhere: about 0.95 for steady music, near 0.3 for noise.
 
-    Method: librosa (ISC licence; signal processing, no model weights, nothing downloaded) on the
-    percussive part of the audio. The tempo is read from the tracked beats, folded into
-    ``min_bpm`` to ``max_bpm`` (a tracker may read double or half time; ``tempo_alternatives``
-    lists both, and ``bpm_hint`` forces one). A tempo change shows in ``tempo_segments``. The first
-    run after install compiles librosa's numba code and can take about 25 s; later runs take a few
-    seconds for a three minute track. A clear tempo change (say 100 to 130 BPM) is followed and
-    shows in ``tempo_segments``; the place of the change is only approximate, a short or gradual
-    change is not followed, and ``notes`` says when the local tempo looks unsteady: analyse each
-    part with ``bpm_hint`` and a window then. The beats of a quiet or beatless intro are not
-    reported, and ``notes`` says when the first or last beat is far from where the audio
-    starts or stops; ``confidence`` scores the beats found, not the beats missing, so read those
-    notes and check the first and last beats by ear before trusting it. For a timeline item or
+    Method: Beat This! (MIT, a neural net on the CPU: seconds for a song) by default, with real
+    downbeats and the metre it hears (3/4 needs no telling); ``model="librosa"`` is the signal
+    processing fallback (and the only tracker on an Intel Mac, with bars by a heuristic).
+    ``model="auto"`` uses Beat This! once its 81 MB of weights are downloaded (run
+    ``cutmaster-ai models fetch beat-this-final0`` once; a tool never downloads) and says in
+    ``notes`` when it fell back. ``model="beat_this_dbn"`` adds the madmom DBN (steady grid in 3/4
+    or 4/4) for a user who installed madmom from git. The tempo is read from the beats and folded
+    into ``min_bpm`` to ``max_bpm`` (``tempo_alternatives`` lists half and double; with Beat This!
+    ``bpm_hint`` only picks the octave, librosa forces a grid). A tempo change shows in
+    ``tempo_segments``; the place of a change is approximate. Beats under a quiet or beatless
+    intro are not reported, and ``notes`` says when the first or last beat is far from where the
+    audio starts or stops; ``confidence`` scores the beats found, not the beats missing, so check
+    the first and last beats by ear. Beats are within about 10 ms of the sound (the model's own
+    20 ms steps, refined to a fraction). A call that would take over 40 s (librosa on more than
+    about 12 minutes) is refused before decoding: give a window. For a timeline item or
     clip an MP3 with LAME encoder delay is placed later by the amount Resolve plays it later
     than ffmpeg decodes it (about 47 ms at 48 kHz, 51 ms at 44.1 kHz; ``resolve_offset_s`` in
-    the result): a WAV or AAC copy has none. Bar starts are a heuristic and the weakest part (librosa has
-    no downbeat tracker; one real track came out one beat off): ``beats_per_bar`` assumes the
-    metre, and ``downbeat_at_s`` (a source second you know is a bar start, such as a drop) pins
-    which beat starts a bar; later bars follow the beats, so a missed beat or a tempo change
-    moves them. Needs ``pip install 'cutmaster-ai[beats]'`` and ffmpeg.
+    the result): a WAV or AAC copy has none. ``beats_per_bar`` (omit = the model's own bars; 4
+    for librosa) re-derives bars as every Nth beat, and ``downbeat_at_s`` (a source second you know
+    is a bar start, such as a drop) pins which beat starts a bar. Needs
+    ``pip install 'cutmaster-ai[beats]'`` and ffmpeg.
 
     Args:
         source: Absolute file path, media pool clip id or timeline item id.
@@ -484,12 +595,13 @@ def cutmaster_detect_beats(
         window_start_s: Start of the part to analyse, seconds of the source file (on an item,
             cut to what the item shows).
         window_end_s: End of the part to analyse, seconds of the source file.
-        beats_per_bar: Beats in a bar (4 assumed).
-        bpm_hint: Force this tempo (also its octave); omit to detect.
+        beats_per_bar: Beats in a bar; omit to take the model's (4 for librosa).
+        bpm_hint: Pick this tempo's octave (librosa: force the tempo); omit to detect.
         min_bpm: Lowest tempo the detected one is folded up to.
         max_bpm: Highest tempo the detected one is folded down to.
         downbeat_at_s: A source second that starts a bar; the nearest beat becomes bar 1.
         units: ``auto``, ``seconds``, ``frames`` or ``both``.
+        model: ``auto``, ``beat_this``, ``beat_this_dbn`` (needs madmom) or ``librosa``.
     """
     return _dumps(
         detect_beats(
@@ -503,6 +615,7 @@ def cutmaster_detect_beats(
             max_bpm=max_bpm,
             downbeat_at_s=downbeat_at_s,
             units=units,
+            model=model,
         )
     )
 
@@ -548,19 +661,20 @@ def cutmaster_mark_beats(
     downbeat_color: str = "",
     from_s: float | None = None,
     to_s: float | None = None,
-    beats_per_bar: int = 4,
+    beats_per_bar: int | None = None,
     bpm_hint: float | None = None,
     downbeat_at_s: float | None = None,
     dry_run: bool = False,
     timeline: str = "",
+    model: str = "auto",
 ) -> str:
     """Put timeline markers on the beats or bar starts of a music item, and read them back.
 
     Runs the analysis of ``cutmaster_detect_beats`` on the timeline item ``item`` (the part of the
     music file it shows, with its offsets and speed) and adds one marker per chosen beat at the
-    timeline frame where it plays. ``which`` is ``beats`` or ``downbeats`` (bar starts, a
-    heuristic: see ``cutmaster_detect_beats``). ``every`` keeps every Nth of the chosen beats (or
-    bars) counted from the first one in the range. ``from_s`` and ``to_s`` limit the range, in
+    timeline frame where it plays. ``which`` is ``beats`` or ``downbeats`` (bar
+    starts: the model's own bars, a heuristic with librosa; see ``cutmaster_detect_beats``). ``every`` keeps every Nth of the
+    chosen beats (or bars) counted from the first one in the range. ``from_s`` and ``to_s`` limit the range, in
     seconds from the timeline start (the convention of ``cutmaster_add_timeline_markers``). An item
     longer than 15 minutes needs a range, and only that part is analysed (numbers then count from
     its first beat). With
@@ -573,9 +687,9 @@ def cutmaster_mark_beats(
     (Resolve's ``AddMarker`` returns False for it without saying why); beats that fall on one
     frame at a low frame rate, or past the item's last frame, are counted in ``beats_dropped``.
     The markers are read back and the call raises when any did not land, saying how to remove
-    the ones that did. ``dry_run`` lists the frames without writing. Method, licence and limits
-    as ``cutmaster_detect_beats`` (librosa, ISC). Remove the markers with
-    ``cutmaster_delete_timeline_markers_by_color`` or by ``cm-beat`` custom data.
+    the ones that did. ``dry_run`` lists the frames without writing. Method, licence, weights
+    download and limits as ``cutmaster_detect_beats`` (Beat This!, MIT; librosa as a choice).
+    Remove the markers with ``cutmaster_delete_timeline_markers_by_color`` or by ``cm-beat`` custom data.
 
     Args:
         item: Timeline item id of the music clip.
@@ -585,11 +699,12 @@ def cutmaster_mark_beats(
         downbeat_color: Colour for bar starts among the beats; empty = same as ``color``.
         from_s: Range start, seconds from the timeline start.
         to_s: Range end (exclusive), seconds from the timeline start.
-        beats_per_bar: Beats in a bar (4 assumed).
-        bpm_hint: Force this tempo; omit to detect.
+        beats_per_bar: Beats in a bar; omit to take the model's (4 for librosa).
+        bpm_hint: Pick this tempo's octave (librosa: force the tempo); omit to detect.
         downbeat_at_s: A source second that starts a bar; pins the bar phase.
         dry_run: List what would be written, write nothing.
         timeline: Timeline name or id; empty = the current timeline.
+        model: ``auto``, ``beat_this``, ``beat_this_dbn`` (needs madmom) or ``librosa``.
     """
     if which not in _WHICH:
         raise InvalidAddress(f"which must be one of {_WHICH}")
@@ -600,7 +715,7 @@ def cutmaster_mark_beats(
         _check_color(downbeat_color)
     if from_s is not None and to_s is not None and to_s <= from_s:
         raise InvalidAddress("to_s must be after from_s")
-    beats.require()
+    _require_for(model)  # before Resolve is read or anything decoded
 
     loc = _locate(item, timeline, None, None)
     if loc["kind"] != "item":
@@ -617,6 +732,7 @@ def cutmaster_mark_beats(
             min_bpm=beats.DEFAULT_MIN_BPM,
             max_bpm=beats.DEFAULT_MAX_BPM,
             downbeat_at_s=downbeat_at_s,
+            model=model,
         )
     if not analysis["beats_s"]:
         raise InvalidAddress(f"no beats found in {loc['name']!r}: {'; '.join(analysis['notes'])}")
@@ -647,11 +763,15 @@ def cutmaster_mark_beats(
         for _, frame, is_bar, n in rows
     ]
     notes = list(analysis["notes"])
-    if analysis["downbeat_source"] == "heuristic" and (which == "downbeats" or downbeat_color):
+    if (
+        analysis["downbeat_source"] == "heuristic"
+        and analysis["model"]["id"] == LIBROSA_ID
+        and (which == "downbeats" or downbeat_color)
+    ):
         notes.append(_BAR_WARNING)
     base = {
         "item": {"id": loc["id"], "name": loc["name"]},
-        "library": beats.LIBRARY,
+        **_model_fields(analysis),
         "tempo_bpm": analysis["tempo_bpm"],
         "confidence": analysis["confidence"],
         "downbeat_source": analysis["downbeat_source"],
