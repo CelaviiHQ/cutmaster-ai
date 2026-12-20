@@ -1,26 +1,35 @@
 """A local visual index of media files: search clips by what is in them, find near-duplicate takes (L7-O-016, L7-O-017).
 
 Everything here runs on the machine. A few frames of each file are decoded with ffmpeg, embedded
-with SigLIP 2 (text and image share one space, so a sentence can be scored against a frame) and,
-if asked, captioned with Florence-2 so a result carries a description a person can read. Nothing
-is sent anywhere; the only network use is the one-time download of the model weights from
-Hugging Face by the ``transformers`` library.
+with SigLIP 2 or EmbeddingGemma 2 (text and image share one space, so a sentence can be scored
+against a frame) and, if asked, captioned (Florence-2, or a Qwen3.5 model through ``utils.describe``)
+so a result carries a description a person can read. Nothing is sent anywhere; the only network
+use is the one-time download of the model weights from Hugging Face by the ``transformers``
+library, and a search never downloads.
 
 Models (recorded in docs/THIRD_PARTY.md), all through ``transformers`` and the same cache the SAM
-and depth models use (``CUTMASTER_MODEL_CACHE`` or the Hugging Face cache):
+and depth models use (``CUTMASTER_MODEL_CACHE`` or the Hugging Face cache). Each known model is
+loaded at a pinned revision from safetensors:
 
-* ``google/siglip2-base-patch16-224`` (Apache-2.0), the default: 224 px, fast, good at objects and scenes.
+* ``google/siglip2-base-patch16-224`` (Apache-2.0), ``base``, the default of a light machine: 224 px, fast.
 * ``google/siglip2-so400m-patch14-384`` (Apache-2.0), ``large``: 384 px, slower, better at small things.
+* ``google/embeddinggemma-2`` (Apache-2.0), ``gemma``: slower to index, better at matching a spoken
+  line to a picture; the default of a standard or heavy machine (chosen by ``cutmaster_index_clips``).
 * captions: ``florence-community/Florence-2-base-ft`` (MIT); ``large`` is the Large checkpoint (MIT).
 
-Any other Hugging Face id is accepted as given and its licence is reported as unknown.
+Any other Hugging Face id is accepted as given (unpinned) and its licence is reported as unknown.
+
+Index versioning: vectors of two models (or two revisions of one) are not comparable, so a search
+ranks only the active index (``active.json``) and reports how many clips sit under another model.
+Each entry's ``meta.json`` records ``model``, ``revision``, ``dim``, ``backend`` and ``space``.
 
 The index is a folder of small entries, one per media file, in ``<cache>/<model>/<key>/`` where the
 key hashes the file's path, size and modification time: a changed or moved file is a new entry and
 an unchanged one is never decoded again. An entry holds ``meta.json``, the embeddings as ``.npy`` and
 the sampled frames as small JPEGs (the frame a search result points at). ``CUTMASTER_INDEX_DIR``
 moves the cache; the default is the user cache folder of the platform. Entries of files that
-changed, moved or were deleted are never pruned: delete the folder to start again.
+changed, moved or were deleted are never pruned: delete the folder to start again. An entry made
+before revisions were recorded has none and is still accepted (its weights are the pinned ones).
 
 Install the optional extra: ``pip install 'cutmaster-ai[search]'``. Nothing here imports torch
 until an embedder is built, so the rest of the package and the offline tests never need it.
@@ -41,38 +50,57 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from ..errors import InvalidAddress, ResolveError
+from ..errors import AddressNotFound, InvalidAddress, ResolveError
 from . import proc, sam
+from .hf_offline import hf_offline, hf_online
 from .lazy_numpy import np
 
 __all__ = [
     "CAPTION_LICENCES",
     "DEFAULT_MODEL",
     "DEFAULT_THRESHOLD",
+    "DUPLICATE_THRESHOLDS",
+    "EMBED_DIMS",
+    "EMBED_FAMILIES",
     "EMBED_LICENCES",
+    "EMBED_REVISIONS",
     "Entry",
+    "IndexJobRunning",
     "IndexNotBuilt",
     "VisualIndexUnavailable",
+    "active_index",
     "active_model",
+    "active_space",
     "cache_root",
+    "borrow_embedder",
     "caption_model_id",
+    "describe_elsewhere",
     "duplicate_groups",
     "embed_model_id",
     "file_key",
     "group_sheet",
     "index_files",
+    "index_inventory",
+    "indexed_elsewhere",
     "licence_note",
     "licence_of",
     "lookup",
     "plan_times",
+    "ranked_index",
+    "raise_nothing_to_search",
+    "recovery_fields",
     "release",
     "search_entries",
+    "space_of",
+    "split_offline",
     "status",
+    "threshold_for",
 ]
 
 EMBED_SIZES = {
     "base": "google/siglip2-base-patch16-224",
     "large": "google/siglip2-so400m-patch14-384",
+    "gemma": "google/embeddinggemma-2",
 }
 CAPTION_SIZES = {
     "base": "florence-community/Florence-2-base-ft",
@@ -81,6 +109,30 @@ CAPTION_SIZES = {
 EMBED_LICENCES = {
     "google/siglip2-base-patch16-224": "Apache-2.0",
     "google/siglip2-so400m-patch14-384": "Apache-2.0",
+    "google/embeddinggemma-2": "Apache-2.0",
+}
+#: Pinned commits (read on the Hugging Face API 2026-12-17); tests/test_model_register.py checks
+#: them against ``utils.model_register``. A Hugging Face id that is not here loads unpinned.
+EMBED_REVISIONS = {
+    "google/siglip2-base-patch16-224": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
+    "google/siglip2-so400m-patch14-384": "e8e487298228002f3d8a82e0cd5c8ea9c567f57f",
+    "google/embeddinggemma-2": "f9972ac22e696a105c482202646979e33e4b5a1e",
+}
+CAPTION_REVISIONS = {
+    "florence-community/Florence-2-base-ft": "0b03b6f15a4a211370fb204aee4e7dd48887ea37",
+    "florence-community/Florence-2-large-ft": "26b734a54fdfbf9c398351eedfabb7f27fc470b7",
+}
+#: Which loader a model uses; a Hugging Face id that is not here is taken to be SigLIP style.
+EMBED_FAMILIES = {
+    "google/siglip2-base-patch16-224": "siglip",
+    "google/siglip2-so400m-patch14-384": "siglip",
+    "google/embeddinggemma-2": "gemma",
+}
+#: Vector size of the known models (an index entry records its own).
+EMBED_DIMS = {
+    "google/siglip2-base-patch16-224": 768,
+    "google/siglip2-so400m-patch14-384": 1152,
+    "google/embeddinggemma-2": 768,
 }
 CAPTION_LICENCES = {
     "florence-community/Florence-2-base-ft": "MIT",
@@ -91,7 +143,29 @@ DEFAULT_MODEL = "base"
 #: Measured on real footage: retakes of one framing score 0.96 and up, the same place from another
 #: angle or a different shot in it 0.89 to 0.94.
 DEFAULT_THRESHOLD = 0.95
+#: The duplicate threshold of each model, used when a caller gives none (``DEFAULT_THRESHOLD`` for a
+#: model not listed). Measured on nine public space clips with the same clip re-encoded, trimmed
+#: 2 s and trimmed 8 s (a heavy trim), against every pair of different clips:
+#:
+#: * SigLIP 2 base: different clips score 0.78 at most; a 2 s trim 0.955; an 8 s trim 0.887.
+#: * EmbeddingGemma 2: different clips 0.82 at most; a 2 s trim 0.952; an 8 s trim 0.920.
+#:
+#: At 0.95 the 2 s trims clear by 0.002 to 0.005 and the 8 s trims are missed. 0.88 (SigLIP) and
+#: 0.90 (EmbeddingGemma 2) keep 0.10 and 0.08 above the highest different-clip pair and still catch
+#: both trims. On real footage SigLIP 2 base once scored a different shot of the same place 0.89 to
+#: 0.94, so a person who wants only true repeats raises ``threshold`` (0.95 or more). The so400m
+#: model was not measured and takes the base value.
+DUPLICATE_THRESHOLDS = {
+    "google/siglip2-base-patch16-224": 0.88,
+    "google/siglip2-so400m-patch14-384": 0.88,
+    "google/embeddinggemma-2": 0.90,
+}
+#: Seconds to decode one sampled frame with ffmpeg (a seek and a scale), measured on an M4 Pro, and
+#: to load a model that is already in the cache; both add to the embedding time in an estimate.
+DECODE_SECONDS_PER_FRAME = 0.075
+MODEL_LOAD_SECONDS = {"siglip": 3.0, "gemma": 4.0}
 DEFAULT_CAPTION_MODEL = "base"
+_GEMMA_MIN_TRANSFORMERS = (5, 19)
 
 #: One sampled frame per this many seconds of footage, never fewer than MIN or more than MAX.
 AUTO_STEP_SECONDS = 4.0
@@ -115,6 +189,11 @@ class VisualIndexUnavailable(ResolveError):
         "pillow). The model weights download once on first use."
     )
 
+    @classmethod
+    def missing(cls, names) -> VisualIndexUnavailable:
+        """The error for missing packages, with the install line in its message."""
+        return cls(f"missing: {', '.join(names)}. {cls.remediation}")
+
 
 class IndexNotBuilt(ResolveError):
     """No clip in scope has been indexed, so there is nothing to search or compare."""
@@ -129,6 +208,14 @@ class IndexNotBuilt(ResolveError):
     def __init__(self, message: str = "", **kw):
         # The default error format shows only the message, so the instruction goes in the message.
         super().__init__(f"{message.rstrip('. ')}. {self.remediation}", **kw)
+
+
+class IndexJobRunning(ResolveError):
+    """An index job is already running; a second would race it for the active index."""
+
+    code = "INDEX_JOB_RUNNING"
+    category = "not_applied"
+    remediation = "Poll cutmaster_job_status for the running job, then call again."
 
 
 @dataclass
@@ -151,6 +238,39 @@ class Entry:
         caps = self.meta.get("captions")
         return caps[i] if caps else None
 
+    @property
+    def space(self) -> str:
+        """The vector space this entry lives in (``space_of``); a legacy entry has no revision."""
+        if isinstance(self.meta.get("space"), str) and self.meta["space"]:
+            return self.meta["space"]
+        dim = int(self.emb.shape[1]) if getattr(self.emb, "ndim", 0) == 2 else None
+        model = self.meta.get("model") or "?"
+        # An entry made before revisions were recorded was built from the pinned weights.
+        return space_of(
+            self.meta.get("backend") or "local",
+            model,
+            self.meta.get("revision") or EMBED_REVISIONS.get(model),
+            dim,
+        )
+
+    @property
+    def revision(self) -> str | None:
+        return self.meta.get("revision") or EMBED_REVISIONS.get(self.meta.get("model") or "")
+
+    @property
+    def description(self) -> str | None:
+        return self.meta.get("description") or None
+
+    def shot_at(self, t: float) -> dict | None:
+        """The ``{start, end, description}`` of the shot covering ``t`` seconds, when shots were written."""
+        for shot in self.meta.get("shots") or []:
+            try:
+                if float(shot["start"]) <= t <= float(shot["end"]):
+                    return {k: shot[k] for k in ("start", "end", "description") if k in shot}
+            except (KeyError, TypeError, ValueError):
+                continue
+        return None
+
 
 # ---------------------------------------------------------------------------
 # Models and cache
@@ -163,7 +283,63 @@ def embed_model_id(model: str = DEFAULT_MODEL) -> str:
 
 
 def caption_model_id(model: str = DEFAULT_CAPTION_MODEL) -> str:
-    return _model_id(model or DEFAULT_CAPTION_MODEL, CAPTION_SIZES, "caption_model")
+    """The Hugging Face id for ``base``, ``large`` or a Qwen3.5 key (``utils.describe``), or an id as given."""
+    key = (model or DEFAULT_CAPTION_MODEL).strip()
+    d = _describe()
+    if d is not None and d.is_describe_model(key):
+        return d.DESCRIBE_MODELS[key]
+    return _model_id(key, CAPTION_SIZES, "caption_model")
+
+
+def _describe():
+    """``utils.describe`` (the local Qwen3.5 describer; imports no torch), or None where it is absent."""
+    try:
+        from . import describe
+    except ImportError:
+        return None
+    return describe
+
+
+def is_vlm_caption(cap_name: str | None) -> bool:
+    """True when ``cap_name`` (a repo) is a Qwen3.5 describer, which writes one description per clip."""
+    d = _describe()
+    return bool(cap_name and d is not None and cap_name in d.DESCRIBE_MODELS.values())
+
+
+def revision_of(model_name: str | None) -> str | None:
+    """The pinned commit of a known embedding or caption model, else None (an unpinned id)."""
+    if not model_name:
+        return None
+    pin = EMBED_REVISIONS.get(model_name) or CAPTION_REVISIONS.get(model_name)
+    if pin:
+        return pin
+    d = _describe()
+    return d.REVISIONS.get(model_name) if d is not None else None
+
+
+def embed_family(model_name: str) -> str:
+    """``siglip`` or ``gemma``: the loader for ``model_name`` (an unknown id is taken to be SigLIP style)."""
+    return EMBED_FAMILIES.get(model_name, "siglip")
+
+
+def score_kind_of(model_name: str) -> str | None:
+    """``probability`` (SigLIP's calibrated 0..1), ``cosine`` (EmbeddingGemma 2), None for an unknown id."""
+    family = EMBED_FAMILIES.get(model_name)
+    return {"siglip": "probability", "gemma": "cosine"}.get(family)
+
+
+def threshold_for(model_name: str | None) -> float:
+    """The duplicate threshold of ``model_name`` (``DEFAULT_THRESHOLD`` for a model without its own)."""
+    return DUPLICATE_THRESHOLDS.get(model_name or "", DEFAULT_THRESHOLD)
+
+
+def space_of(backend: str, model_name: str, revision: str | None, dim: int | None) -> str:
+    """The vector space an index lives in: ``backend:repo@revision:dim``.
+
+    Two indexes with the same space can be searched together; any difference means the scores are not
+    comparable. A model whose revision is not known reads ``unpinned``.
+    """
+    return f"{backend}:{model_name}@{revision or 'unpinned'}:{dim if dim else '?'}"
 
 
 def _model_id(model: str, sizes: dict, label: str) -> str:
@@ -196,16 +372,19 @@ def check_frames_per_clip(value) -> int:
     return value
 
 
+def _known_licences() -> dict:
+    d = _describe()
+    return EMBED_LICENCES | CAPTION_LICENCES | (dict(d.LICENCES) if d is not None else {})
+
+
 def licence_of(model_name: str) -> str:
     """The licence of a model this module knows, else a pointer to its model card."""
-    return (EMBED_LICENCES | CAPTION_LICENCES).get(
-        model_name, "unknown: read the model card on huggingface.co"
-    )
+    return _known_licences().get(model_name, "unknown: read the model card on huggingface.co")
 
 
 def licence_note(model_name: str) -> str | None:
     """A one-line warning when the model's licence is not one this module knows to be permissive."""
-    lic = (EMBED_LICENCES | CAPTION_LICENCES).get(model_name)
+    lic = _known_licences().get(model_name)
     if lic is None:
         return (
             f"{model_name} is not a model CutMaster knows; check its licence before commercial use."
@@ -219,7 +398,7 @@ def status() -> dict:
 
     missing = [
         name
-        for name in ("torch", "transformers", "PIL", "numpy")
+        for name in ("torch", "torchvision", "transformers", "PIL", "numpy")
         if importlib.util.find_spec(name) is None
     ]
     return {"available": not missing, "missing": missing}
@@ -265,33 +444,298 @@ def _entry_dir(model_name: str, key: str) -> str:
     return os.path.join(cache_root(), _slug(model_name), key)
 
 
-def active_model() -> str | None:
-    """The embedding model of the last index run, which a content search must use too."""
+def _read_active() -> dict:
     try:
         with open(os.path.join(cache_root(), "active.json"), encoding="utf-8") as fh:
-            return json.load(fh).get("model")
+            data = json.load(fh)
     except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _recovered_model() -> str | None:
+    """The model whose index folder was written to last (newest entry), or None.
+
+    Used only when ``active.json`` is missing, unreadable or names a model with no index: an index
+    that exists is never replaced by the tier's default model because a file was damaged. The one
+    written to last is the one a person was using; the number of clips decides only a tie.
+    """
+    best = None
+    for model, folder in _model_folders().items():
+        count, newest = 0, 0.0
+        try:
+            with os.scandir(folder) as it:
+                for entry in it:
+                    if ".tmp-" in entry.name or not entry.is_dir():
+                        continue
+                    count += 1
+                    newest = max(newest, entry.stat().st_mtime)
+        except OSError:
+            continue
+        if count and (best is None or (newest, count) > best[:2]):
+            best = (newest, count, model)
+    return best[2] if best else None
+
+
+def _usable_model_id(model: object) -> bool:
+    """True for a model id an index can belong to: a known model, or one that has an index folder."""
+    if not isinstance(model, str) or not model:
+        return False
+    return model in EMBED_FAMILIES or model in _model_folders()
+
+
+def active_index() -> dict | None:
+    """``{model, revision, space, recovered, note}`` of the index searches use, read once; None before any run.
+
+    ``recovered`` is True (and ``note`` says why) when ``active.json`` was missing, unreadable or
+    named a model that has no index, and the model was taken from the index folders instead. An
+    ``active.json`` written before spaces were recorded holds only the model: its revision is the
+    model's pin, which the earlier runs used.
+    """
+    data = _read_active()
+    model = data.get("model")
+    if _usable_model_id(model):
+        revision = data.get("revision") if isinstance(data.get("revision"), str) else None
+        revision = revision or EMBED_REVISIONS.get(model)
+        space = data.get("space")
+        if not (isinstance(space, str) and space):
+            space = space_of("local", model, revision, EMBED_DIMS.get(model))
+        return {
+            "model": model,
+            "revision": revision,
+            "space": space,
+            "recovered": False,
+            "note": None,
+        }
+    found = _recovered_model()
+    if found is None:
         return None
+    revision = EMBED_REVISIONS.get(found)
+    why = (
+        f"active.json names {model!r}, which has no index"
+        if model
+        else "active.json was missing or unreadable"
+    )
+    return {
+        "model": found,
+        "revision": revision,
+        "space": space_of("local", found, revision, EMBED_DIMS.get(found)),
+        "recovered": True,
+        "note": (
+            f"{why}, so the most recently indexed model ({found}) is used. "
+            "Run cutmaster_index_clips to write it again."
+        ),
+    }
 
 
-def _set_active(model_name: str) -> None:
+def active_model() -> str | None:
+    """The embedding model of the last index run, which a content search must use too."""
+    active = active_index()
+    return active["model"] if active else None
+
+
+def active_space() -> str | None:
+    """The vector space of the active index (``space_of``), or None before any index run."""
+    active = active_index()
+    return active["space"] if active else None
+
+
+def ranked_index(entries: list) -> dict:
+    """``{revision, space}`` of the entries a search ranked (so a report names what was really used)."""
+    first = entries[0] if entries else None
+    return {
+        "revision": getattr(first, "revision", None),
+        "space": getattr(first, "space", None),
+    }
+
+
+def recovery_fields(model_name: str | None) -> dict:
+    """``{index_recovered, index_note}`` for a result, when the active model was recovered (else ``{}``)."""
+    active = active_index()
+    if active and active["recovered"] and active["model"] == model_name:
+        return {"index_recovered": True, "index_note": active["note"]}
+    return {}
+
+
+def describe_elsewhere(elsewhere: dict[str, int]) -> str:
+    """``{model: n}`` as words: ``3 under google/siglip2-base-patch16-224, 1 under ...``."""
+    return ", ".join(f"{n} under {m}" for m, n in sorted(elsewhere.items()))
+
+
+def split_offline(paths: list[str]) -> tuple[int, list[str]]:
+    """``(offline, online)``: of clip file paths with no usable entry, those whose file is not on disk and the rest."""
+    online = [p for p in paths if p and os.path.isfile(p)]
+    return len(paths) - len(online), online
+
+
+def raise_nothing_to_search(model_name: str, unindexed: int, offline: int, elsewhere: dict) -> None:
+    """Raise why no clip in scope can be searched: all offline (no advice to give), or not indexed (with it)."""
+    if unindexed == 0:
+        raise AddressNotFound(
+            f"every video clip in scope ({offline}) is offline: its file is not on disk, so there "
+            "is nothing to search"
+        )
+    other = f"; {describe_elsewhere(elsewhere)} sit under another model" if elsewhere else ""
+    gone = f"; {offline} more are offline" if offline else ""
+    raise IndexNotBuilt(
+        f"none of the {unindexed} online video clip(s) in scope is indexed under {model_name}, "
+        f"the model of the last index run{other}{gone}"
+    )
+
+
+def _set_active(model_name: str, dim: int | None = None, revision: str | None = None) -> None:
+    """Record the active index: written aside and renamed, so a crash never leaves a torn file."""
     os.makedirs(cache_root(), exist_ok=True)
-    with open(os.path.join(cache_root(), "active.json"), "w", encoding="utf-8") as fh:
-        json.dump({"model": model_name}, fh)
+    revision = revision or EMBED_REVISIONS.get(model_name)
+    target = os.path.join(cache_root(), "active.json")
+    tmp = f"{target}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    "model": model_name,
+                    "revision": revision,
+                    "space": space_of(
+                        "local", model_name, revision, dim or EMBED_DIMS.get(model_name)
+                    ),
+                    "set_at": time.time(),
+                },
+                fh,
+            )
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+def _local_commit(model_name: str) -> str | None:
+    """The commit the local Hugging Face cache resolves ``main`` to for ``model_name``, or None."""
+    root = sam._cache_dir()
+    if not root:
+        try:
+            from huggingface_hub import constants
+
+            root = constants.HF_HUB_CACHE
+        except ImportError:
+            return None
+    try:
+        with open(
+            os.path.join(root, "models--" + model_name.replace("/", "--"), "refs", "main"),
+            encoding="utf-8",
+        ) as fh:
+            value = fh.read().strip()
+    except OSError:
+        return None
+    return value if re.fullmatch(r"[0-9a-f]{40}", value) else None
+
+
+def _expected_revision(model_name: str) -> str | None:
+    """The revision an entry of ``model_name`` must have been built from to be used now.
+
+    A known model's pin. A model that has none (a Hugging Face id given by the user) follows the
+    weights actually in the local cache, else the revision the active index recorded, so a weight
+    update never leaves vectors of two versions in one search.
+    """
+    pin = EMBED_REVISIONS.get(model_name)
+    if pin:
+        return pin
+    local = _local_commit(model_name)
+    if local:
+        return local
+    data = _read_active()
+    if data.get("model") == model_name and isinstance(data.get("revision"), str):
+        return data["revision"] or None
+    return None
 
 
 def lookup(path: str, model_name: str) -> Entry | None:
-    """The entry for an unchanged file under ``model_name``, or None (never indexed, or changed)."""
+    """The entry for an unchanged file under ``model_name``, or None (never indexed, or changed).
+
+    An entry built from another revision than the one in use (the pin, or for a model with none the
+    weights in the local cache) is stale (None, so it is indexed again); one with no revision
+    recorded predates pins and is accepted.
+    """
     try:
         key, _, _ = file_key(path)
     except OSError:
         return None
-    return _read_entry(_entry_dir(model_name, key), os.path.abspath(path))
+    return _read_entry(_entry_dir(model_name, key), os.path.abspath(path), model_name)
+
+
+def _model_folders() -> dict[str, str]:
+    """``{model id: folder}`` for every model that has an index folder under ``cache_root()``."""
+    root = cache_root()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return {}
+    return {
+        n.replace("--", "/"): os.path.join(root, n)
+        for n in names
+        if os.path.isdir(os.path.join(root, n))
+    }
+
+
+def models_by_path(paths: list[str]) -> dict[str, list[str]]:
+    """``{path: [model id, ...]}``: which models hold an entry for each unchanged file.
+
+    Cheap: one ``stat`` per path and one ``isfile`` per (path, model folder); no embedding is read.
+    A path that is not a file on disk is left out.
+    """
+    out: dict[str, list[str]] = {}
+    folders = None
+    for path in paths:
+        try:
+            key, _, _ = file_key(path)
+        except OSError:
+            continue
+        if folders is None:
+            folders = _model_folders()
+        out[path] = [
+            model
+            for model, folder in folders.items()
+            if os.path.isfile(os.path.join(folder, key, "meta.json"))
+        ]
+    return out
+
+
+def index_inventory(paths: list[str]) -> dict[str, int]:
+    """``{model id: number of the files indexed under it}`` for ``paths`` (models with none are left out)."""
+    counts: dict[str, int] = {}
+    for models in models_by_path(paths).values():
+        for model in models:
+            counts[model] = counts.get(model, 0) + 1
+    return counts
+
+
+def indexed_elsewhere(paths: list[str], model_name: str) -> dict[str, int]:
+    """For files not found under ``model_name``: ``{other model id: how many are indexed under it}``."""
+    counts: dict[str, int] = {}
+    for models in models_by_path(paths).values():
+        if model_name in models:
+            continue
+        for model in models:
+            counts[model] = counts.get(model, 0) + 1
+    return counts
+
+
+def elsewhere_note(elsewhere: dict[str, int], model_name: str) -> str | None:
+    """What to tell the user when clips in scope sit under another model (None when none do)."""
+    if not elsewhere:
+        return None
+    others = describe_elsewhere(elsewhere)
+    return (
+        f"Searched the active index ({model_name}) only. Clips indexed under another model are not "
+        f"searched ({others}); run cutmaster_index_clips on them to bring them in (the active "
+        "model stays the default), or switch with cutmaster_index_clips(model=...)."
+    )
 
 
 def captions_for(path: str, model_name: str | None = None) -> list[str]:
-    """The captions the active index holds for an unchanged file, in time order; ``[]`` when none.
+    """What the active index says about an unchanged file, in time order; ``[]`` when nothing.
 
+    The sentences of its shots when a Qwen3.5 description was written, else the per-frame captions.
     Reads ``meta.json`` only (never the embeddings), so it is cheap enough for a digest to call
     per clip; a file that was never indexed, changed since, or was indexed without captions
     gives ``[]``.
@@ -307,11 +751,18 @@ def captions_for(path: str, model_name: str | None = None) -> list[str]:
         return []
     if not isinstance(meta, dict) or meta.get("format") != _FORMAT:
         return []
+    shots = meta.get("shots")
+    if isinstance(shots, list) and shots:
+        found = [
+            str(x.get("description")) for x in shots if isinstance(x, dict) and x.get("description")
+        ]
+        if found:
+            return found
     caps = meta.get("captions")
     return [str(c) for c in caps if c] if isinstance(caps, list) else []
 
 
-def _read_entry(directory: str, path: str) -> Entry | None:
+def _read_entry(directory: str, path: str, model_name: str | None = None) -> Entry | None:
     try:
         with open(os.path.join(directory, "meta.json"), encoding="utf-8") as fh:
             meta = json.load(fh)
@@ -322,6 +773,9 @@ def _read_entry(directory: str, path: str) -> Entry | None:
         return None
     if emb.shape[0] != len(meta.get("times") or []):
         return None
+    want = _expected_revision(model_name) if model_name else None
+    if want and meta.get("revision") and meta["revision"] != want:
+        return None  # built from other weights than the ones in use: the vectors are not comparable
     return Entry(path=path, dir=directory, meta=meta, emb=emb)
 
 
@@ -499,26 +953,73 @@ def _features(out):
     return getattr(out, "pooler_output", out)
 
 
-class Embedder:
+@contextlib.contextmanager
+def _hub_scope(local_only: bool):
+    """A search's model load makes no Hub request; an index run's load may download.
+
+    ``local_files_only`` stops ``transformers`` looking for weights, but ``huggingface_hub`` still
+    asks the Hub about the agent harness while it builds a user-agent, so a search with the weights
+    missing made a connection. ``utils.hf_offline`` switches the Hub off for the load (and puts it
+    back, across threads). While an index run downloads, a search waits a few seconds and then says
+    so, rather than switching it off under the download.
+    """
+    if not local_only:
+        with hf_online():
+            yield
+        return
+    stack = contextlib.ExitStack()
+    try:
+        stack.enter_context(hf_offline(timeout=5))
+    except TimeoutError as exc:
+        raise VisualIndexUnavailable(
+            "a model is downloading for an index run right now; repeat the search in a moment"
+        ) from exc
+    with stack:
+        yield
+
+
+def _commit_of(model) -> str | None:
+    """The commit a model was loaded from (``config._commit_hash``), for a model with no pin."""
+    value = getattr(getattr(model, "config", None), "_commit_hash", None)
+    return value if isinstance(value, str) and value else None
+
+
+def _hub_kwargs(model_name: str, local_only: bool = False, pins: dict | None = None) -> dict:
+    """Arguments for every ``from_pretrained``: cache folder, the pinned revision, safetensors only.
+
+    A Hugging Face id that has no pin loads unpinned (as the user asked for it). ``local_only``
+    is a search: it must never contact huggingface.co.
+    """
+    cache = sam._cache_dir()
+    kwargs: dict = {"cache_dir": cache} if cache else {}
+    pin = (pins or {**EMBED_REVISIONS, **CAPTION_REVISIONS}).get(model_name)
+    if pin:
+        kwargs["revision"] = pin
+    kwargs["use_safetensors"] = True  # never unpickle weights
+    if local_only:
+        kwargs["local_files_only"] = True
+    return kwargs
+
+
+class SiglipEmbedder:
     """SigLIP 2 through ``transformers``: unit-length image and text vectors in one space."""
+
+    family = "siglip"
 
     def __init__(self, model: str, device: str, local_only: bool = False):
         try:
             import torch
             from transformers import AutoModel, AutoProcessor
         except ImportError as exc:
-            raise VisualIndexUnavailable(f"{exc.name or exc} is not installed") from exc
+            raise VisualIndexUnavailable.missing([str(exc.name or exc)]) from exc
         os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
         self.torch = torch
         self.device = device
         self.model_name = embed_model_id(model)
-        cache = sam._cache_dir()
-        kwargs = {"cache_dir": cache} if cache else {}
-        if local_only:
-            kwargs["local_files_only"] = True  # a search must never contact huggingface.co
+        kwargs = _hub_kwargs(self.model_name, local_only)
         self._lock = threading.Lock()
         try:
-            with _quiet_config_warnings():
+            with _hub_scope(local_only), _quiet_config_warnings():
                 self.processor = AutoProcessor.from_pretrained(self.model_name, **kwargs)
                 self.model = (
                     AutoModel.from_pretrained(self.model_name, **kwargs)
@@ -527,6 +1028,7 @@ class Embedder:
                 )
         except (OSError, ValueError) as exc:
             raise VisualIndexUnavailable(_load_failure(self.model_name, local_only, exc)) from exc
+        self.revision = EMBED_REVISIONS.get(self.model_name) or _commit_of(self.model)
         if not callable(getattr(self.model, "get_text_features", None)):
             raise InvalidAddress(
                 f"{self.model_name} has no text tower; the model must be a SigLIP or CLIP style one"
@@ -587,6 +1089,169 @@ class Embedder:
                 torch.mps.empty_cache()
 
 
+#: The old name of ``SiglipEmbedder`` (it was the only embedder).
+Embedder = SiglipEmbedder
+
+#: EmbeddingGemma 2 puts its prompt in front of a search sentence (the model card's
+#: ``SearchQuery`` prompt); a picture is the image token alone.
+GEMMA_QUERY_PREFIX = "task: search result | query: "
+GEMMA_IMAGE_PROMPT = "<|image|>"
+_GEMMA_BATCH = 8
+
+
+def gemma_dtype_name(device: str, requested: str | None = None, bf16_ok: bool = True) -> str:
+    """``bfloat16`` on mps/cuda, ``float32`` on cpu; float16 is refused.
+
+    EmbeddingGemma 2's activations overflow in float16 and the vectors come out NaN (model card),
+    so a request for it is an error, not a silent substitution. ``bf16_ok`` is False for a CUDA
+    card without bfloat16.
+    """
+    if requested is not None:
+        name = str(requested).replace("torch.", "").lower()
+        if name in ("float16", "fp16", "half"):
+            raise InvalidAddress(
+                "EmbeddingGemma 2 must not run in float16 (its activations overflow and the "
+                "vectors are NaN, per the model card); use bfloat16 or float32"
+            )
+        if name in ("bfloat16", "bf16", "float32", "fp32"):
+            return "bfloat16" if name in ("bfloat16", "bf16") else "float32"
+        raise InvalidAddress(f"unknown dtype {requested!r}; use bfloat16 or float32")
+    if device == "cpu":
+        return "float32"
+    return "bfloat16" if bf16_ok else "float32"
+
+
+def _transformers_version() -> tuple[int, ...]:
+    import importlib.metadata
+
+    try:
+        raw = importlib.metadata.version("transformers")
+    except importlib.metadata.PackageNotFoundError:
+        return ()
+    parts = []
+    for piece in raw.split(".")[:2]:
+        digits = re.match(r"\d+", piece)
+        parts.append(int(digits.group()) if digits else 0)
+    return tuple(parts)
+
+
+def gemma_supported() -> bool:
+    """True when the installed ``transformers`` has EmbeddingGemma 2 (5.19 and later)."""
+    return _transformers_version() >= _GEMMA_MIN_TRANSFORMERS
+
+
+class GemmaEmbedder:
+    """EmbeddingGemma 2 through ``transformers``: unit-length image and text vectors in one space.
+
+    Native classes, no remote code and no sentence-transformers: ``AutoModel`` and ``AutoProcessor``,
+    mean pooling of the last hidden state over the attention mask, then L2 normalisation (identical
+    vectors to the sentence-transformers wrapper). It has no calibrated probability, so a result
+    carries ``cosine`` only. ``text_only`` drops the vision tower (270M parameters instead of 740M)
+    for a search, which only embeds the sentence. The audio tower is never loaded here
+    (``audio_config=None``); the audio and sound-effect search loads the same model with it, so
+    this is the one place to turn it on.
+    """
+
+    family = "gemma"
+    calibrated = False
+
+    def __init__(
+        self,
+        model: str,
+        device: str,
+        local_only: bool = False,
+        text_only: bool = False,
+        dtype: str | None = None,
+    ):
+        try:
+            import torch
+            from transformers import AutoModel, AutoProcessor
+        except ImportError as exc:
+            raise VisualIndexUnavailable.missing([str(exc.name or exc)]) from exc
+        if not gemma_supported():
+            raise VisualIndexUnavailable(
+                "EmbeddingGemma 2 needs transformers 5.19 or later; update it "
+                "(pip install -U 'cutmaster-ai[search]') or index with model='base' (SigLIP 2)"
+            )
+        os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+        self.torch = torch
+        self.device = device
+        self.text_only = text_only
+        self.model_name = embed_model_id(model)
+        bf16_ok = device != "cuda" or bool(getattr(torch.cuda, "is_bf16_supported", lambda: True)())
+        self.dtype = getattr(torch, gemma_dtype_name(device, dtype, bf16_ok))
+        kwargs = _hub_kwargs(self.model_name, local_only)
+        extra = {"audio_config": None, "dtype": self.dtype}
+        if text_only:
+            extra["vision_config"] = None
+        self._lock = threading.Lock()
+        try:
+            with _hub_scope(local_only), _quiet_config_warnings():
+                self.processor = AutoProcessor.from_pretrained(self.model_name, **kwargs)
+                self.model = (
+                    AutoModel.from_pretrained(self.model_name, **kwargs, **extra).to(device).eval()
+                )
+        except (OSError, ValueError) as exc:
+            raise VisualIndexUnavailable(_load_failure(self.model_name, local_only, exc)) from exc
+        self.revision = EMBED_REVISIONS.get(self.model_name) or _commit_of(self.model)
+
+    def _to_device(self, inputs: dict) -> dict:
+        return {
+            k: v.to(self.device, dtype=self.dtype) if v.is_floating_point() else v.to(self.device)
+            for k, v in inputs.items()
+        }
+
+    def _pool(self, inputs: dict):
+        """Mean of the last hidden state over the attention mask, accumulated in float32, then unit length."""
+        inputs = self._to_device(inputs)
+        hidden = self.model(**inputs).last_hidden_state.float()
+        mask = inputs["attention_mask"].unsqueeze(-1).float()
+        pooled = (hidden * mask).sum(dim=1) / mask.sum(dim=1).clamp_min(1.0)
+        pooled = pooled / pooled.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+        return pooled.cpu().numpy()
+
+    def embed_images(self, paths: list[str]):
+        from PIL import Image
+
+        if self.text_only:
+            raise InvalidAddress("this EmbeddingGemma 2 was loaded text-only (for a search)")
+        out = []
+        with self._lock, self.torch.inference_mode():
+            for i in range(0, len(paths), _GEMMA_BATCH):
+                images = []
+                for p in paths[i : i + _GEMMA_BATCH]:
+                    with Image.open(p) as im:
+                        images.append(im.convert("RGB"))
+                inputs = self.processor(
+                    text=[GEMMA_IMAGE_PROMPT] * len(images),
+                    images=[[im] for im in images],
+                    padding=True,
+                    return_tensors="pt",
+                )
+                out.append(self._pool(dict(inputs)))
+        return np.concatenate(out, axis=0).astype(np.float32)
+
+    def embed_text(self, queries: list[str]):
+        with self._lock, self.torch.inference_mode():
+            inputs = self.processor(
+                text=[GEMMA_QUERY_PREFIX + q for q in queries],
+                padding=True,
+                return_tensors="pt",
+            )
+            return self._pool(dict(inputs)).astype(np.float32)
+
+    def probability(self, cosine):
+        """None: EmbeddingGemma 2 has no calibration, so a result carries ``cosine`` only."""
+        return None
+
+    def close(self) -> None:
+        with self._lock:
+            torch = self.torch
+            self.model = self.processor = None
+            if self.device == "mps" and hasattr(torch, "mps"):
+                torch.mps.empty_cache()
+
+
 class Captioner:
     """Florence-2 through ``transformers``: one short sentence per frame."""
 
@@ -597,20 +1262,20 @@ class Captioner:
             import torch
             from transformers import AutoProcessor, Florence2ForConditionalGeneration
         except ImportError as exc:
-            raise VisualIndexUnavailable(f"{exc.name or exc} is not installed") from exc
+            raise VisualIndexUnavailable.missing([str(exc.name or exc)]) from exc
         os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
         self.torch = torch
         self.device = device
         self.model_name = caption_model_id(model)
-        cache = sam._cache_dir()
-        kwargs = {"cache_dir": cache} if cache else {}
+        kwargs = _hub_kwargs(self.model_name)
         try:
-            self.processor = AutoProcessor.from_pretrained(self.model_name, **kwargs)
-            self.model = (
-                Florence2ForConditionalGeneration.from_pretrained(self.model_name, **kwargs)
-                .to(device, dtype=torch.float32)
-                .eval()
-            )
+            with _hub_scope(False):
+                self.processor = AutoProcessor.from_pretrained(self.model_name, **kwargs)
+                self.model = (
+                    Florence2ForConditionalGeneration.from_pretrained(self.model_name, **kwargs)
+                    .to(device, dtype=torch.float32)
+                    .eval()
+                )
         except (OSError, ValueError) as exc:
             raise VisualIndexUnavailable(_load_failure(self.model_name, False, exc)) from exc
 
@@ -635,7 +1300,35 @@ class Captioner:
             torch.mps.empty_cache()
 
 
+class VlmCaptioner:
+    """A Qwen3.5 model (``utils.describe``): one description and its shots per clip, not per frame."""
+
+    def __init__(self, model: str, device: str):
+        d = _describe()
+        if d is None:
+            raise VisualIndexUnavailable("the local describer (utils.describe) is not available")
+        self.model_name = caption_model_id(model)
+        key = next(k for k, repo in d.DESCRIBE_MODELS.items() if repo == self.model_name)
+        self.device = device
+        self._d = d
+        self.describer = d.load_describer(
+            key, device
+        )  # DescribeUnavailable when the extra is missing
+
+    def describe_clip(self, frame_paths: list[str], times: list[float]) -> dict:
+        """``{description, shots, captions, note, model, revision, raw}`` (shot times in file seconds)."""
+        return self._d.describe_clip(self.describer, frame_paths, times)
+
+    def close(self) -> None:
+        self.describer.close()
+
+
 def _load_failure(model_name: str, local_only: bool, exc: Exception) -> str:
+    if "safetensors" in str(exc).lower():
+        return (
+            f"{model_name} has no safetensors weights, and CutMaster loads safetensors only "
+            f"(never pickled files): choose a model that ships model.safetensors ({exc})"
+        )
     if local_only:
         return (
             f"{model_name} is not in the local model cache, and a search never downloads: run "
@@ -644,18 +1337,37 @@ def _load_failure(model_name: str, local_only: bool, exc: Exception) -> str:
     return f"could not load {model_name} (first use downloads it from huggingface.co): {exc}"
 
 
-def load_embedder(model: str, device: str, local_only: bool = False) -> Embedder:
-    """Build the real embedder. Tests replace this to run without torch."""
-    return Embedder(model, device, local_only)
+def load_embedder(model: str, device: str, local_only: bool = False, text_only: bool = False):
+    """Build the real embedder for the model's family. Tests replace this to run without torch.
+
+    ``text_only`` (a search, which only embeds a sentence) loads just the text side where the model
+    allows it (EmbeddingGemma 2); SigLIP always loads whole.
+    """
+    name = embed_model_id(model)
+    if embed_family(name) == "gemma":
+        return GemmaEmbedder(model, device, local_only, text_only)
+    return SiglipEmbedder(model, device, local_only)
 
 
-def load_captioner(model: str, device: str) -> Captioner:
-    """Build the real captioner. Tests replace this to run without torch."""
+def load_captioner(model: str, device: str):
+    """Build the real captioner (Florence-2 per frame, or a Qwen3.5 model per clip). Tests replace this."""
+    if is_vlm_caption(caption_model_id(model)):
+        return VlmCaptioner(model, device)
     return Captioner(model, device)
 
 
 _cached: dict = {}
-_cached_lock = threading.Lock()
+_cached_lock = threading.RLock()
+_leases: dict[int, int] = {}  # id(embedder) -> borrowers
+_retired: dict[int, object] = {}  # replaced while borrowed: closed when the last borrower is done
+
+
+def _retire(embedder) -> None:
+    """Close a replaced shared embedder now, or when its last borrower lets go (caller holds the lock)."""
+    if _leases.get(id(embedder)):
+        _retired[id(embedder)] = embedder
+    else:
+        embedder.close()
 
 
 def get_embedder(model: str = DEFAULT_MODEL, device: str = "auto"):
@@ -663,7 +1375,9 @@ def get_embedder(model: str = DEFAULT_MODEL, device: str = "auto"):
 
     A search loads from the local model cache only (``VisualIndexUnavailable`` when the weights are
     not there). An index run does not use this: it builds and closes its own with ``load_embedder``,
-    so a search with another model cannot close the model an index run is using.
+    so a search with another model cannot close the model an index run is using. A caller that
+    embeds more than once (a b-roll proposal) uses ``borrow_embedder`` so another search that
+    changes the model cannot close it in between.
     """
     name = embed_model_id(model)
     chosen = pick_device(device)
@@ -672,19 +1386,42 @@ def get_embedder(model: str = DEFAULT_MODEL, device: str = "auto"):
         if held is not None and held[0] == (name, chosen):
             return held[1]
         if held is not None:
-            held[1].close()
+            _retire(held[1])
             _cached.clear()
-        emb = load_embedder(model, chosen, local_only=True)
+        # A search only embeds its sentence: EmbeddingGemma 2 then loads without its vision tower.
+        extra = {"text_only": True} if embed_family(name) == "gemma" else {}
+        emb = load_embedder(model, chosen, local_only=True, **extra)
         _cached["embedder"] = ((name, chosen), emb)
         return emb
+
+
+@contextlib.contextmanager
+def borrow_embedder(model: str = DEFAULT_MODEL, device: str = "auto"):
+    """The shared embedder, kept open until the block ends even if another search replaces it."""
+    with _cached_lock:
+        emb = get_embedder(model) if device == "auto" else get_embedder(model, device)
+        _leases[id(emb)] = _leases.get(id(emb), 0) + 1
+    try:
+        yield emb
+    finally:
+        with _cached_lock:
+            left = _leases.get(id(emb), 1) - 1
+            if left > 0:
+                _leases[id(emb)] = left
+                retired = None
+            else:
+                _leases.pop(id(emb), None)
+                retired = _retired.pop(id(emb), None)
+        if retired is not None:
+            retired.close()
 
 
 def release() -> None:
     """Drop the shared search embedder (frees its memory; the next search loads it again)."""
     with _cached_lock:
         held = _cached.pop("embedder", None)
-    if held is not None:
-        held[1].close()
+        if held is not None:
+            _retire(held[1])
 
 
 # ---------------------------------------------------------------------------
@@ -737,10 +1474,7 @@ def index_files(
         if (
             entry is not None
             and (not frames_per_clip or entry.meta.get("n_frames") == frames_per_clip)
-            and (
-                not caption
-                or (entry.meta.get("captions") and entry.meta.get("caption_model") == cap_name)
-            )
+            and (not caption or _captioned(entry, cap_name))
         ):
             row.update(status="cached", frames=len(entry.times))
             continue
@@ -751,15 +1485,30 @@ def index_files(
     done = total - len(todo)
     if progress:
         progress(done, total)
+    embedder = None
     if todo:
         chosen = pick_device(device)
         used_device = chosen
-        # This run's own models: never the shared search embedder, which a search with another
-        # model or device may close at any time.
-        embedder = load_embedder(model, chosen)
-        captioner = None
+
+        def load_pair(dev: str):
+            # This run's own models: never the shared search embedder, which a search with another
+            # model or device may close at any time.
+            emb = load_embedder(model, dev)
+            try:
+                return emb, (load_captioner(caption_model, dev) if caption else None)
+            except BaseException:
+                emb.close()
+                raise
+
         try:
-            captioner = load_captioner(caption_model, chosen) if caption else None
+            embedder, captioner = load_pair(chosen)
+        except (RuntimeError, TypeError) as exc:  # the accelerator failed while loading
+            if chosen != "mps":
+                raise
+            notes.append(f"mps failed to load ({type(exc).__name__}: {exc}); repeated on cpu")
+            used_device = "cpu"
+            embedder, captioner = load_pair("cpu")
+        try:
             for item, row in todo:
                 t0 = time.monotonic()
                 try:
@@ -775,8 +1524,7 @@ def index_files(
                         if captioner is not None:
                             captioner.close()
                         used_device = "cpu"
-                        embedder = load_embedder(model, "cpu")
-                        captioner = load_captioner(caption_model, "cpu") if caption else None
+                        embedder, captioner = load_pair("cpu")
                         try:
                             _index_one(
                                 row,
@@ -799,8 +1547,26 @@ def index_files(
             embedder.close()
             if captioner is not None:
                 captioner.close()
-    if any(r["status"] in ("indexed", "cached") for r in rows):
-        _set_active(model_name)  # a fully cached re-run still makes this the model searches use
+    dim = None
+    done_rows = [r for r in rows if r["status"] in ("indexed", "cached")]
+    if done_rows:
+        for r in done_rows:  # the vector size of what this run indexed (one entry read is enough)
+            found = lookup(r["path"], model_name)
+            if found is not None:
+                dim = int(found.emb.shape[1])
+                break
+    # The weights this run used: the pin, else the commit the loaded model came from, else (every
+    # entry was cached, nothing loaded) the revision those entries are held to.
+    revision = (
+        EMBED_REVISIONS.get(model_name)
+        or getattr(embedder, "revision", None)
+        or _expected_revision(model_name)
+    )
+    if done_rows:
+        _set_active(model_name, dim, revision)  # a fully cached re-run still makes this active
+    for r in rows:
+        if r.get("caption_note"):
+            notes.append(f"{r['name']}: {r['caption_note']}")
     counts = {
         s: sum(1 for r in rows if r["status"] == s)
         for s in ("indexed", "cached", "skipped", "failed")
@@ -808,9 +1574,15 @@ def index_files(
     indexed_rows = [r for r in rows if r["status"] == "indexed"]
     return {
         "model": model_name,
+        "revision": revision,
+        "dim": dim or EMBED_DIMS.get(model_name),
+        "backend": "local",
+        "space": space_of("local", model_name, revision, dim or EMBED_DIMS.get(model_name)),
+        "score_kind": score_kind_of(model_name),
         "licence": licence_of(model_name),
         "licence_note": licence_note(model_name),
         "caption_model": cap_name,
+        "caption_revision": revision_of(cap_name) if cap_name else None,
         "caption_licence": licence_of(cap_name) if cap_name else None,
         "caption_licence_note": licence_note(cap_name) if cap_name else None,
         "device": used_device,
@@ -833,11 +1605,52 @@ def _is_device_error(exc: Exception) -> bool:
     return any(w in text for w in ("mps", "metal", "not implemented", "unsupported"))
 
 
+def _captioned(entry: Entry, cap_name: str | None) -> bool:
+    """True when the entry already holds captions or a description written by ``cap_name``."""
+    meta = entry.meta
+    return meta.get("caption_model") == cap_name and bool(
+        meta.get("captions") or meta.get("description")
+    )
+
+
+def _caption_fields(captioner, cap_name: str, frames: list[str], times: list[float]) -> dict:
+    """The ``meta.json`` fields a captioner writes for one clip.
+
+    Florence-2 writes one sentence per frame (``captions``). A Qwen3.5 describer is called once per
+    clip and also gives ``description`` and ``shots`` (``{start, end, description}`` in file
+    seconds); ``captions[i]`` is then the description of the shot covering ``times[i]``. When the
+    model's JSON could not be read, ``description`` is its raw text, ``shots`` is empty, ``captions``
+    is None and ``caption_note`` says so.
+    """
+    fields: dict = {
+        "caption_model": cap_name,
+        "caption_revision": revision_of(cap_name),
+        "description": None,
+        "shots": [],
+        "description_model": None,
+        "description_revision": None,
+    }
+    if hasattr(captioner, "describe_clip"):
+        res = captioner.describe_clip(frames, times)
+        fields.update(
+            captions=res.get("captions"),
+            description=res.get("description"),
+            shots=list(res.get("shots") or []),
+            description_model=cap_name,
+            description_revision=res.get("revision") or revision_of(cap_name),
+        )
+        if res.get("note"):
+            fields["caption_note"] = res["note"]
+    else:
+        fields["captions"] = captioner.caption(frames)
+    return fields
+
+
 def _index_one(row, item, model_name, cap_name, embedder, captioner, frames_per_clip) -> None:
     path = row["path"]
     key, size, mtime_ns = file_key(path)
     directory = _entry_dir(model_name, key)
-    prior = _read_entry(directory, path)
+    prior = _read_entry(directory, path, model_name)
     t0 = time.monotonic()
     try:
         info = probe(path)
@@ -849,13 +1662,16 @@ def _index_one(row, item, model_name, cap_name, embedder, captioner, frames_per_
         and captioner is not None
         and (not frames_per_clip or prior.meta.get("n_frames") == frames_per_clip)
     ):
-        # Same frames, captions missing: caption them without decoding or embedding again.
+        # Same frames, captions missing or from another model: caption them without decoding or
+        # embedding again.
         meta = dict(prior.meta)
+        meta.pop("caption_note", None)
         frames = [os.path.join(directory, n) for n in meta["frames"]]
-        meta["captions"] = captioner.caption(frames)
-        meta["caption_model"] = cap_name
+        meta.update(_caption_fields(captioner, cap_name, frames, list(meta["times"])))
         _write_entry(directory, meta, prior.emb)
         row.update(status="indexed", frames=len(frames), captioned_only=True)
+        if meta.get("caption_note"):
+            row["caption_note"] = meta["caption_note"]
         return
     times = plan_times(info["duration"], info["fps"], frames_per_clip)
     # Build beside the final folder and rename into place, so a reader never sees half an entry
@@ -867,14 +1683,22 @@ def _index_one(row, item, model_name, cap_name, embedder, captioner, frames_per_
         frames = [os.path.join(work, n) for n in names]
         emb = embedder.embed_images(frames)
         t_embed = time.monotonic()
-        captions = captioner.caption(frames) if captioner is not None else None
+        fields = (
+            _caption_fields(captioner, cap_name, frames, times) if captioner is not None else {}
+        )
         t_cap = time.monotonic()
+        revision = getattr(embedder, "revision", None) or EMBED_REVISIONS.get(model_name)
+        dim = int(emb.shape[1])
         meta = {
             "format": _FORMAT,
             "path": path,
             "size": size,
             "mtime_ns": mtime_ns,
             "model": model_name,
+            "revision": revision,
+            "dim": dim,
+            "backend": "local",
+            "space": space_of("local", model_name, revision, dim),
             "n_frames": len(times) if frames_per_clip else 0,
             "times": times,
             "frames": names,
@@ -882,10 +1706,13 @@ def _index_one(row, item, model_name, cap_name, embedder, captioner, frames_per_
             "fps": info["fps"],
             "width": info["width"],
             "height": info["height"],
-            "captions": captions,
-            "caption_model": cap_name if captions else None,
+            "captions": None,
+            "caption_model": None,
             "created": time.time(),
         }
+        meta.update(fields)
+        if not (meta.get("captions") or meta.get("description")):
+            meta["caption_model"] = None
         _write_entry(work, meta, emb)
         shutil.rmtree(directory, ignore_errors=True)
         try:
@@ -893,7 +1720,7 @@ def _index_one(row, item, model_name, cap_name, embedder, captioner, frames_per_
         except OSError:
             # Another run finished this file between the two steps: keep theirs.
             shutil.rmtree(work, ignore_errors=True)
-            if _read_entry(directory, path) is None:
+            if _read_entry(directory, path, model_name) is None:
                 raise
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
@@ -903,8 +1730,10 @@ def _index_one(row, item, model_name, cap_name, embedder, captioner, frames_per_
         frames=len(times),
         decode_seconds=round(t_decode - t0, 3),
         embed_seconds=round(t_embed - t_decode, 3),
-        caption_seconds=round(t_cap - t_embed, 3) if captions else None,
+        caption_seconds=round(t_cap - t_embed, 3) if fields else None,
     )
+    if meta.get("caption_note"):
+        row["caption_note"] = meta["caption_note"]
 
 
 # ---------------------------------------------------------------------------
@@ -918,7 +1747,11 @@ def search_entries(
     """Score ``query`` against every frame of every entry; one row per entry, best first.
 
     ``score`` is SigLIP's probability (0..1) that the text and the best frame belong together
-    (absent for a model that is not SigLIP, which has only ``cosine``, the raw similarity). ``frame_time`` is seconds from the start of the file.
+    (absent for a model that is not SigLIP, which has only ``cosine``, the raw similarity: compare
+    cosines within one result only). ``frame_time`` is seconds from the start of the file.
+    ``description`` (the clip's) and ``shot`` (the ``{start, end, description}`` the best frame sits
+    in) are there when the index was captioned with a Qwen3.5 model; they are for a person or Claude
+    to read, never part of the ranking.
     """
     if not (query or "").strip():
         raise InvalidAddress("query must not be empty")
@@ -931,17 +1764,21 @@ def search_entries(
         score = None if prob is None else float(prob)
         if score is not None and score < min_score:
             continue
-        rows.append(
-            {
-                "path": e.path,
-                **({} if score is None else {"score": round(score, 4)}),
-                "cosine": round(float(cos[i]), 4),
-                "frame_time": e.times[i],
-                "frame": int(round(e.times[i] * (e.meta.get("fps") or 0))),
-                "frame_path": e.frame_path(i),
-                "caption": e.caption(i),
-            }
-        )
+        row = {
+            "path": e.path,
+            **({} if score is None else {"score": round(score, 4)}),
+            "cosine": round(float(cos[i]), 4),
+            "frame_time": e.times[i],
+            "frame": int(round(e.times[i] * (e.meta.get("fps") or 0))),
+            "frame_path": e.frame_path(i),
+            "caption": e.caption(i),
+        }
+        if e.description:
+            row["description"] = e.description
+        shot = e.shot_at(e.times[i])
+        if shot:
+            row["shot"] = shot
+        rows.append(row)
     rows.sort(key=lambda r: -r["cosine"])  # the sigmoid is monotonic, so cosine orders both
     return rows
 

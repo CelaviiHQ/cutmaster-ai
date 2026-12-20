@@ -22,11 +22,32 @@ from PIL import Image
 from cutmaster_ai.tools import media_pool as mpt
 from cutmaster_ai.utils import jobs
 from cutmaster_ai.utils import visual_index as vi
+from cutmaster_ai.utils.machine import MachineProfile
 from cutmaster_ai.workflows import local_search as ls
 
 pytestmark = pytest.mark.skipif(
     subprocess.run(["which", "ffmpeg"], capture_output=True).returncode != 0,
     reason="needs ffmpeg and ffprobe",
+)
+
+LIGHT = MachineProfile(
+    device="cpu",
+    ram_total_gb=8.0,
+    gpu_memory_gb=None,
+    gpu_name=None,
+    os="linux",
+    arch="x86_64",
+    chip="",
+)
+STANDARD = MachineProfile(
+    device="mps",
+    ram_total_gb=16.0,
+    gpu_memory_gb=None,
+    gpu_name=None,
+    os="macos",
+    arch="arm64",
+    chip="Apple M1",
+    extras={"search": True},
 )
 
 WORDS = {"red": (1.0, 0.0, 0.0), "green": (0.0, 1.0, 0.0), "blue": (0.0, 0.0, 1.0)}
@@ -45,9 +66,11 @@ class FakeEmbedder:
     on_embed = None  # a hook a test sets to act in the middle of an index run
     calibrated = True
 
-    def __init__(self, model, device, fail_on=(), local_only=False):
+    def __init__(self, model, device, fail_on=(), local_only=False, text_only=False):
         self.model_name, self.device, self.fail_on = model, device, fail_on
-        self.local_only, self.closed = local_only, False
+        self.local_only, self.closed, self.text_only = local_only, False, text_only
+        if vi.embed_family(vi.embed_model_id(model)) == "gemma":
+            self.calibrated = False  # EmbeddingGemma 2 has a cosine only
         self.logit_scale, self.logit_bias = 40.0, -30.0
         self.images_seen = 0
         FakeEmbedder.instances.append(self)
@@ -114,13 +137,16 @@ def local(monkeypatch, tmp_path):
     monkeypatch.setattr(
         vi,
         "load_embedder",
-        lambda model, device, local_only=False: FakeEmbedder(model, device, local_only=local_only),
+        lambda model, device, local_only=False, text_only=False: FakeEmbedder(
+            model, device, local_only=local_only, text_only=text_only
+        ),
     )
     monkeypatch.setattr(vi, "load_captioner", lambda model, device: FakeCaptioner(model, device))
     monkeypatch.setattr(
         vi, "pick_device", lambda request="auto": "cpu" if request == "auto" else request
     )
     monkeypatch.setattr(vi, "status", lambda: {"available": True, "missing": []})
+    monkeypatch.setattr(ls, "_profile", lambda: LIGHT)  # model="auto" must not depend on this Mac
     jobs.clear_jobs()
     yield tmp_path
     vi.release()
@@ -444,7 +470,7 @@ def test_content_search_through_search_clips(pool):
     run_index(caption=True)
     out = json.loads(mpt.cutmaster_search_clips("something red", content=True, limit=3))
     assert out["mode"] == "content" and out["licence"] == "Apache-2.0"
-    assert out["indexed"] == 5 and out["unindexed"] == 1  # the offline clip
+    assert out["indexed"] == 5 and out["unindexed"] == 0 and out["offline"] == 1  # offline apart
     top = out["matches"][0]
     assert top["name"] in ("red1.mp4", "red2.mp4", "red1_copy.mp4")
     assert top["score"] > 0.9 and os.path.isfile(top["frame_path"])
@@ -484,7 +510,8 @@ def test_find_duplicate_takes_groups_writes_a_sheet_and_changes_nothing(pool, lo
     out = json.loads(
         ls.cutmaster_find_duplicate_takes(output_dir=str(local / "dups"), threshold=0.95)
     )
-    assert out["groups_found"] == 1 and out["clips_compared"] == 4 and out["unindexed"] == 1
+    assert out["groups_found"] == 1 and out["clips_compared"] == 4
+    assert out["unindexed"] == 0 and out["offline"] == 1
     g = out["groups"][0]
     assert {c["name"] for c in g["clips"]} == {"red1.mp4", "red2.mp4"}
     assert g["min_score"] >= 0.95 and g["pairs"][0]["score"] >= 0.95
@@ -863,3 +890,1087 @@ def test_the_config_warning_filter_restores_the_log_level():
     with vi._quiet_config_warnings():
         assert hf_logging.get_verbosity() == hf_logging.ERROR
     assert hf_logging.get_verbosity() == before
+
+
+# ---------------------------------------------------------------------------
+# #4: pinned models, EmbeddingGemma 2, index versioning
+# ---------------------------------------------------------------------------
+
+BASE = "google/siglip2-base-patch16-224"
+LARGE = "google/siglip2-so400m-patch14-384"
+GEMMA = "google/embeddinggemma-2"
+
+
+def test_every_known_model_has_a_pin_a_family_a_vector_size_and_a_threshold():
+    for key, repo in vi.EMBED_SIZES.items():
+        assert len(vi.EMBED_REVISIONS[repo]) == 40, key
+        assert vi.EMBED_FAMILIES[repo] in ("siglip", "gemma")
+        assert vi.EMBED_DIMS[repo] > 0 and 0.5 < vi.DUPLICATE_THRESHOLDS[repo] < 1
+        assert vi.licence_of(repo) == "Apache-2.0" and vi.licence_note(repo) is None
+    for repo in vi.CAPTION_SIZES.values():
+        assert len(vi.CAPTION_REVISIONS[repo]) == 40
+    assert vi.embed_model_id("gemma") == GEMMA and vi.embed_family(GEMMA) == "gemma"
+    assert vi.embed_family("someorg/some-siglip") == "siglip"  # an unknown id is SigLIP style
+    assert vi.revision_of("someorg/some-siglip") is None
+    assert vi.score_kind_of(GEMMA) == "cosine" and vi.score_kind_of(BASE) == "probability"
+    assert vi.score_kind_of("someorg/some-siglip") is None
+    assert vi.threshold_for("someorg/some-siglip") == vi.DEFAULT_THRESHOLD
+
+
+@pytest.fixture
+def fake_hf(monkeypatch):
+    """Fake ``torch`` and ``transformers`` modules that record every ``from_pretrained``."""
+    import sys
+    import types
+    from types import SimpleNamespace
+
+    calls: list = []
+    import huggingface_hub.constants  # noqa: F401  (the real one: the load must switch it)
+
+    class Obj:
+        logit_scale = SimpleNamespace(exp=lambda: SimpleNamespace(item=lambda: 1.0))
+        logit_bias = SimpleNamespace(item=lambda: 0.0)
+
+        def to(self, *a, **k):
+            return self
+
+        def eval(self):
+            return self
+
+        def get_text_features(self, **k):
+            return None
+
+    def loader(kind):
+        class Loader:
+            @staticmethod
+            def from_pretrained(name, **kw):
+                hub = sys.modules["huggingface_hub.constants"].HF_HUB_OFFLINE
+                calls.append((kind, name, {**kw, "_hub_offline": hub}))  # the Hub switch, as seen
+                return Obj()
+
+        return Loader
+
+    tf = types.ModuleType("transformers")
+    tf.AutoModel, tf.AutoProcessor = loader("model"), loader("processor")
+    tf.Florence2ForConditionalGeneration = loader("florence")
+    tf_utils, tf_logging = types.ModuleType("transformers.utils"), types.ModuleType("x")
+    tf_logging.get_verbosity = lambda: 0
+    tf_logging.set_verbosity = tf_logging.set_verbosity_error = lambda *a: None
+    tf_utils.logging, tf.utils = tf_logging, tf_utils
+    torch = types.ModuleType("torch")
+    torch.float32, torch.bfloat16 = "float32", "bfloat16"
+    torch.cuda = SimpleNamespace(is_bf16_supported=lambda: True)
+    for name, mod in (
+        ("transformers", tf),
+        ("transformers.utils", tf_utils),
+        ("transformers.utils.logging", tf_logging),
+        ("torch", torch),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(vi, "gemma_supported", lambda: True)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "repo, local_only", [(BASE, False), (LARGE, True), (GEMMA, False), (GEMMA, True)]
+)
+def test_every_load_is_pinned_to_safetensors_and_a_search_stays_local(fake_hf, repo, local_only):
+    emb = vi.load_embedder(repo, "cpu", local_only=local_only)
+    assert emb.model_name == repo
+    assert {k for k, *_ in fake_hf} == {"processor", "model"}
+    for kind, name, kw in fake_hf:
+        assert name == repo and kw["revision"] == vi.EMBED_REVISIONS[repo], kind
+        assert kw["use_safetensors"] is True and "trust_remote_code" not in kw
+        assert kw.get("local_files_only", False) is local_only  # both the processor and the model
+    model_kw = next(kw for kind, _, kw in fake_hf if kind == "model")
+    if vi.embed_family(repo) == "gemma":
+        assert model_kw["audio_config"] is None and "vision_config" not in model_kw
+        assert model_kw["dtype"] == "float32"  # cpu: never half precision
+
+
+def test_a_text_only_load_drops_the_vision_tower_and_search_loads_that_way(fake_hf):
+    vi.release()
+    emb = vi.get_embedder("gemma", "cpu")
+    assert emb.text_only is True
+    model_kw = next(kw for kind, _, kw in fake_hf if kind == "model")
+    assert model_kw["vision_config"] is None and model_kw["audio_config"] is None
+    assert all(kw["local_files_only"] is True for _, _, kw in fake_hf)
+    from cutmaster_ai.errors import InvalidAddress
+
+    with pytest.raises(InvalidAddress, match="text-only"):
+        emb.embed_images(["x.jpg"])
+    vi.release()
+
+
+def test_captioner_and_an_unknown_id_load_as_pinned_or_as_given(fake_hf):
+    vi.load_captioner("large", "cpu")
+    _, name, kw = next(c for c in fake_hf if c[0] == "florence")
+    assert kw["revision"] == vi.CAPTION_REVISIONS[name] and kw["use_safetensors"] is True
+    fake_hf.clear()
+    vi.load_embedder("someorg/some-siglip", "cpu")
+    assert all("revision" not in kw and kw["use_safetensors"] is True for _, _, kw in fake_hf)
+
+
+def test_gemma_refuses_float16_and_needs_a_new_enough_transformers(fake_hf, monkeypatch):
+    from cutmaster_ai.errors import InvalidAddress
+
+    for device in ("mps", "cuda", "cpu"):
+        with pytest.raises(InvalidAddress, match="float16"):
+            vi.gemma_dtype_name(device, "float16")
+    assert vi.gemma_dtype_name("cpu") == "float32" and vi.gemma_dtype_name("mps") == "bfloat16"
+    assert vi.gemma_dtype_name("cuda", bf16_ok=False) == "float32"
+    with pytest.raises(InvalidAddress, match="float16"):
+        vi.GemmaEmbedder(GEMMA, "mps", dtype="float16")
+    monkeypatch.setattr(vi, "gemma_supported", lambda: False)
+    with pytest.raises(vi.VisualIndexUnavailable, match="5.19"):
+        vi.GemmaEmbedder(GEMMA, "cpu")
+
+
+def test_status_names_torchvision_when_it_is_missing(monkeypatch):
+    import importlib.util
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: None if name == "torchvision" else real(name, *a),
+    )
+    st = vi.status()
+    assert not st["available"] and st["missing"] == ["torchvision"]
+
+
+def _bare(cls, torch, **attrs):
+    import threading
+
+    emb = object.__new__(cls)
+    emb.torch, emb.device, emb._lock = torch, "cpu", threading.Lock()
+    for k, v in attrs.items():
+        setattr(emb, k, v)
+    return emb
+
+
+def test_gemma_prefixes_queries_only_and_pools_over_the_attention_mask(tmp_path):
+    torch = pytest.importorskip("torch")
+    from types import SimpleNamespace
+
+    seen = []
+
+    class Proc:
+        def __call__(self, text, images=None, padding=None, return_tensors=None):
+            seen.append((list(text), images))
+            return {"attention_mask": torch.tensor([[1, 1, 0]] * len(text))}
+
+    class Model:
+        def __call__(self, attention_mask=None, **k):
+            # two real positions [2, 0] and [0, 0]; the padded third position is huge and must not count
+            h = torch.tensor([[[2.0, 0.0], [0.0, 0.0], [100.0, 100.0]]] * attention_mask.shape[0])
+            return SimpleNamespace(last_hidden_state=h)
+
+    emb = _bare(
+        vi.GemmaEmbedder,
+        torch,
+        dtype=torch.float32,
+        text_only=False,
+        processor=Proc(),
+        model=Model(),
+    )
+    q = emb.embed_text(["a dog"])
+    assert seen[-1][0] == ["task: search result | query: a dog"] and seen[-1][1] is None
+    assert np.allclose(
+        q, [[1.0, 0.0]], atol=1e-6
+    )  # the padded position was ignored, then unit length
+    pic = tmp_path / "p.jpg"
+    Image.new("RGB", (8, 8), "red").save(pic)
+    v = emb.embed_images([str(pic), str(pic)])
+    texts, images = seen[-1]
+    assert texts == ["<|image|>", "<|image|>"] and len(images) == 2 and len(images[0]) == 1
+    assert v.shape == (2, 2) and v.dtype == np.float32
+    assert emb.calibrated is False and emb.probability(0.5) is None
+
+
+def test_siglip_still_lowercases_its_text(tmp_path):
+    torch = pytest.importorskip("torch")
+    seen = []
+
+    class Proc:
+        def __call__(self, text=None, **k):
+            seen.append(list(text))
+            return {"input_ids": torch.tensor([[1]])}
+
+    class Model:
+        def get_text_features(self, **k):
+            return torch.tensor([[3.0, 4.0]])
+
+    emb = _bare(vi.SiglipEmbedder, torch, processor=Proc(), model=Model())
+    out = emb.embed_text(["A Red Door"])
+    assert seen == [["a red door"]] and np.allclose(out, [[0.6, 0.8]])
+
+
+def test_entries_record_revision_dim_backend_and_space(local, clips):
+    vi.index_files([{"path": clips["red1"]}])
+    entry = vi.lookup(clips["red1"], BASE)
+    pin = vi.EMBED_REVISIONS[BASE]
+    assert entry.meta["revision"] == pin and entry.meta["dim"] == 3
+    assert entry.meta["backend"] == "local" and entry.meta["format"] == 1
+    assert entry.meta["space"] == f"local:{BASE}@{pin}:3" == entry.space == vi.active_space()
+    with open(os.path.join(vi.cache_root(), "active.json")) as fh:
+        active = json.load(fh)
+    assert active["model"] == BASE and active["revision"] == pin and active["set_at"] > 0
+    assert vi.active_model() == BASE
+
+
+def _rewrite_meta(entry, **changes):
+    path = os.path.join(entry.dir, "meta.json")
+    with open(path) as fh:
+        meta = json.load(fh)
+    for k, v in changes.items():
+        if v is None:
+            meta.pop(k, None)
+        else:
+            meta[k] = v
+    with open(path, "w") as fh:
+        json.dump(meta, fh)
+
+
+def test_a_legacy_entry_is_found_and_an_entry_of_another_revision_is_reindexed(local, clips):
+    items = [{"path": clips["red1"], "name": "red1"}]
+    vi.index_files(items)
+    entry = vi.lookup(clips["red1"], BASE)
+    _rewrite_meta(entry, revision=None, dim=None, backend=None, space=None)
+    old = vi.lookup(clips["red1"], BASE)
+    assert old is not None and old.space == f"local:{BASE}@{vi.EMBED_REVISIONS[BASE]}:3"  # the pin
+    assert vi.index_files(items)["counts"]["cached"] == 1  # no forced re-index for existing users
+    with open(os.path.join(vi.cache_root(), "active.json"), "w") as fh:
+        json.dump({"model": BASE}, fh)  # written before spaces existed
+    assert vi.active_space() == f"local:{BASE}@{vi.EMBED_REVISIONS[BASE]}:768"
+
+    _rewrite_meta(old, revision="0" * 40)  # built from other weights than the pinned ones
+    assert vi.lookup(clips["red1"], BASE) is None
+    rep = vi.index_files(items)
+    assert rep["counts"]["indexed"] == 1
+    assert vi.lookup(clips["red1"], BASE).meta["revision"] == vi.EMBED_REVISIONS[BASE]
+
+
+def test_auto_keeps_the_active_index_else_the_machine_tier(local, clips, monkeypatch):
+    monkeypatch.setattr(vi, "gemma_supported", lambda: True)
+    assert ls.resolve_embed_model("auto") == (BASE, "machine tier")  # the light machine
+    monkeypatch.setattr(ls, "_profile", lambda: STANDARD)
+    assert ls.resolve_embed_model("auto") == (GEMMA, "machine tier")
+    assert ls.resolve_embed_model("large") == ("large", "requested")
+    vi.index_files([{"path": clips["red1"]}], model="base")
+    assert ls.resolve_embed_model("auto") == (BASE, "active index")  # sticky, even on this machine
+    monkeypatch.setattr(vi, "active_index", lambda: None)
+    monkeypatch.setattr(vi, "gemma_supported", lambda: False)  # a transformers without Gemma 2
+    assert ls.resolve_embed_model("auto") == ("base", "default")
+
+
+def test_auto_without_a_tier_default_is_siglip_base(local, monkeypatch):
+    import dataclasses
+
+    from cutmaster_ai.utils import model_register
+
+    monkeypatch.setattr(vi, "gemma_supported", lambda: True)
+    monkeypatch.setattr(ls, "_profile", lambda: STANDARD)
+    rows = tuple(
+        dataclasses.replace(m, tier_default=()) if m.id == "embeddinggemma-2" else m
+        for m in model_register.MODELS
+    )
+    monkeypatch.setattr(model_register, "MODELS", rows)
+    assert ls.resolve_embed_model("auto")[0] == BASE
+
+
+def test_index_clips_says_which_rule_chose_the_model_and_the_index_it_makes(pool, monkeypatch):
+    monkeypatch.setattr(vi, "gemma_supported", lambda: True)
+    started, result = run_index()
+    assert started["model_chosen_by"] == "machine tier" and started["model"] == BASE
+    assert result["model"] == BASE and result["backend"] == "local" and result["dim"] == 3
+    assert result["revision"] == vi.EMBED_REVISIONS[BASE] and result["score_kind"] == "probability"
+    assert result["space"] == f"local:{BASE}@{vi.EMBED_REVISIONS[BASE]}:3"
+    assert "switched_from" not in started
+
+
+def test_a_new_index_on_a_standard_machine_uses_embeddinggemma(pool, monkeypatch):
+    monkeypatch.setattr(vi, "gemma_supported", lambda: True)
+    monkeypatch.setattr(ls, "_profile", lambda: STANDARD)
+    started, result = run_index()
+    assert started["model"] == GEMMA and started["model_chosen_by"] == "machine tier"
+    assert started["revision"] == vi.EMBED_REVISIONS[GEMMA] and started["dim"] == 768
+    assert started["score_kind"] == "cosine" and result["score_kind"] == "cosine"
+    out = json.loads(mpt.cutmaster_search_clips("a red thing", content=True, limit=2))
+    assert out["model"] == GEMMA and out["score_kind"] == "cosine"
+    assert "score" not in out["matches"][0] and out["matches"][0]["cosine"] > 0.9
+    assert out["indexed_other_models"] == {} and "note" not in out
+    searchers = [e for e in FakeEmbedder.instances if e.local_only]
+    assert searchers and all(e.text_only for e in searchers)  # no vision tower to search
+
+
+def test_switching_models_keeps_the_old_index_and_says_what_is_not_in_the_new(pool, clips):
+    run_index(model="base")
+    started, result = run_index(model="gemma")
+    assert started["switched_from"] == BASE and started["still_under_previous"] == 4
+    assert "go back" in started["switch_note"] and "instant" in started["switch_note"]
+    assert vi.active_model() == GEMMA and result["counts"]["indexed"] == 4
+    # the old index is untouched, so going back costs nothing
+    started, result = run_index(model="base")
+    assert started["switched_from"] == GEMMA and started["still_under_previous"] == 0
+    assert result["counts"] == {"indexed": 0, "cached": 4, "skipped": 1, "failed": 0}
+    assert vi.active_model() == BASE
+
+
+def test_a_search_ranks_only_the_active_index_and_reports_the_others(pool, clips):
+    vi.index_files([{"path": clips["red1"]}, {"path": clips["red2"]}], model="base")
+    vi.index_files([{"path": clips["green"]}], model="gemma")  # the active one: a single clip
+    out = json.loads(mpt.cutmaster_search_clips("red", content=True))
+    assert out["model"] == GEMMA and out["indexed"] == 1
+    assert [m["name"] for m in out["matches"]] == ["green.mp4"]  # nothing from the other space
+    assert out["indexed_other_models"] == {BASE: 2}
+    assert out["unindexed"] == 4 and out["offline"] == 1  # online but not searchable; offline apart
+    assert "cutmaster_index_clips" in out["note"] and BASE in out["note"]
+    assert vi.index_inventory([clips["red1"], clips["green"], clips["blue"]]) == {BASE: 1, GEMMA: 1}
+
+
+def test_nothing_searchable_names_the_other_models(pool, clips):
+    vi.index_files([{"path": clips["red1"]}], model="base")
+    vi.index_files([{"path": clips["blue"]}], model="gemma")
+    os.remove(clips["blue"])
+    text = err(mpt.cutmaster_search_clips, "red", content=True)
+    assert text.startswith("INDEX_NOT_BUILT") and BASE in text
+
+
+def test_a_remote_backend_is_refused_before_resolve_or_anything_else(local, monkeypatch):
+    def touched():
+        raise AssertionError("Resolve was read")
+
+    monkeypatch.setattr(ls, "_boilerplate", touched)
+    monkeypatch.setattr(
+        vi, "status", lambda: (_ for _ in ()).throw(AssertionError("extra checked"))
+    )
+    for backend in ("replicate", "runpod"):
+        assert err(ls.cutmaster_index_clips, backend=backend).startswith("BACKEND_UNAVAILABLE")
+    assert err(ls.cutmaster_index_clips, backend="nonsense").startswith("INVALID_ADDRESS")
+
+
+def test_duplicate_threshold_zero_means_the_models_own(pool, local, monkeypatch):
+    run_index()
+    out = json.loads(ls.cutmaster_find_duplicate_takes(output_dir=str(local / "dups")))
+    assert out["threshold_used"] == vi.DUPLICATE_THRESHOLDS[BASE] == 0.88
+    assert out["groups_found"] == 1 and out["revision"] == vi.EMBED_REVISIONS[BASE]
+    monkeypatch.setitem(vi.DUPLICATE_THRESHOLDS, BASE, 0.2)
+    out = json.loads(ls.cutmaster_find_duplicate_takes(output_dir=str(local / "dups")))
+    assert out["threshold_used"] == 0.2 and out["groups_found"] >= 1
+    out = json.loads(
+        ls.cutmaster_find_duplicate_takes(output_dir=str(local / "dups"), threshold=0.97)
+    )
+    assert out["threshold_used"] == 0.97
+    assert "INVALID_ADDRESS" in err(ls.cutmaster_find_duplicate_takes, threshold=-0.5)
+
+
+def test_duplicates_report_clips_that_sit_under_another_model(pool, clips, local):
+    vi.index_files([{"path": clips["red1"]}, {"path": clips["red2"]}], model="base")
+    vi.index_files([{"path": clips["green"]}], model="gemma")
+    text = err(ls.cutmaster_find_duplicate_takes, output_dir=str(local / "dups"))
+    assert text.startswith("INDEX_NOT_BUILT") and BASE in text
+
+
+# ---------------------------------------------------------------------------
+# #6 hand-off: captions written by a Qwen3.5 model (index side)
+# ---------------------------------------------------------------------------
+
+
+class FakeVlm:
+    """Stands in for ``VlmCaptioner``: one description per clip, two shots, a caption per frame."""
+
+    instances: list = []
+    broken = False
+
+    def __init__(self, model, device):
+        self.model_name, self.device = model, device
+        FakeVlm.instances.append(self)
+
+    def describe_clip(self, frames, times):
+        base = {"model": "qwen3.5-2b", "revision": "r" * 40}
+        if FakeVlm.broken:
+            return {
+                **base,
+                "description": "{not json",
+                "shots": [],
+                "captions": None,
+                "raw": "{not json",
+                "note": "the model's answer was not valid JSON for a clip",
+            }
+        split = times[0] + (times[-1] - times[0]) / 2
+        shots = [
+            {"start": 0.0, "end": round(split, 2), "description": "a wide shot of a wall"},
+            {
+                "start": round(split, 2),
+                "end": round(times[-1] + 1, 2),
+                "description": "a close shot",
+            },
+        ]
+        caps = [shots[0]["description"] if t <= split else shots[1]["description"] for t in times]
+        return {
+            **base,
+            "description": "A wall, then a close shot.",
+            "shots": shots,
+            "captions": caps,
+            "raw": None,
+            "note": None,
+        }
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def vlm(local, monkeypatch):
+    from cutmaster_ai.utils import describe
+
+    FakeVlm.instances, FakeVlm.broken = [], False
+    monkeypatch.setattr(describe, "status", lambda: {"available": True, "missing": []})
+    monkeypatch.setattr(
+        vi,
+        "load_captioner",
+        lambda model, device: (
+            FakeVlm(model, device)
+            if vi.is_vlm_caption(vi.caption_model_id(model))
+            else FakeCaptioner(model, device)
+        ),
+    )
+
+
+def test_a_qwen_caption_model_is_a_describer_with_a_pin_and_a_licence(vlm):
+    from cutmaster_ai.utils import describe
+
+    repo = describe.DESCRIBE_MODELS["qwen3.5-2b"]
+    assert vi.caption_model_id("qwen3.5-2b") == repo and vi.is_vlm_caption(repo)
+    assert not vi.is_vlm_caption(vi.caption_model_id("base"))
+    assert vi.licence_of(repo) == "Apache-2.0" and vi.licence_note(repo) is None
+    assert vi.revision_of(repo) == describe.REVISIONS[repo]
+
+
+def test_the_index_stores_description_shots_and_captions_from_one_call_per_clip(vlm, clips):
+    rep = vi.index_files(items_of(clips), caption=True, caption_model="qwen3.5-2b")
+    assert rep["counts"]["indexed"] == 4 and rep["caption_revision"] == vi.revision_of(
+        vi.caption_model_id("qwen3.5-2b")
+    )
+    assert len(FakeVlm.instances) == 1  # loaded once for the whole run
+    entry = vi.lookup(clips["blue"], BASE)  # 9 s: three frames, two shots
+    assert entry.meta["description"] == "A wall, then a close shot."
+    assert [s["description"] for s in entry.meta["shots"]] == [
+        "a wide shot of a wall",
+        "a close shot",
+    ]
+    assert entry.caption(0) == "a wide shot of a wall" and entry.caption(2) == "a close shot"
+    assert entry.meta["description_model"] == vi.caption_model_id("qwen3.5-2b")
+    assert entry.meta["description_revision"] == "r" * 40 and "caption_note" not in entry.meta
+    assert vi.captions_for(clips["blue"]) == ["a wide shot of a wall", "a close shot"]
+    rows = vi.search_entries("blue", [entry], vi.get_embedder("base"))
+    assert rows[0]["description"] == "A wall, then a close shot."
+    assert rows[0]["shot"] == {
+        "start": 0.0,
+        "end": entry.meta["shots"][0]["end"],
+        "description": "a wide shot of a wall",
+    }
+    assert (
+        vi.index_files(items_of(clips), caption=True, caption_model="qwen3.5-2b")["counts"][
+            "cached"
+        ]
+        == 4
+    )
+
+
+def test_an_unreadable_answer_keeps_the_raw_text_and_says_so(vlm, clips):
+    FakeVlm.broken = True
+    rep = vi.index_files(
+        [{"path": clips["red1"], "name": "red1"}], caption=True, caption_model="qwen3.5-2b"
+    )
+    entry = vi.lookup(clips["red1"], BASE)
+    assert entry.meta["description"] == "{not json" and entry.meta["shots"] == []
+    assert entry.meta["captions"] is None and "valid JSON" in entry.meta["caption_note"]
+    assert "valid JSON" in rep["clips"][0]["caption_note"] and any(
+        "red1" in n for n in rep["notes"]
+    )
+    assert vi.captions_for(clips["red1"]) == []
+    rows = vi.search_entries("red", [entry], vi.get_embedder("base"))
+    assert (
+        rows[0]["description"] == "{not json"
+        and "shot" not in rows[0]
+        and rows[0]["caption"] is None
+    )
+
+
+def test_changing_the_caption_model_recaptions_without_embedding_again(vlm, clips):
+    vi.index_files(items_of(clips), caption=True, caption_model="qwen3.5-2b")
+    seen = sum(e.images_seen for e in FakeEmbedder.instances)
+    rep = vi.index_files(items_of(clips), caption=True, caption_model="base")
+    assert (
+        rep["counts"]["indexed"] == 4 and sum(e.images_seen for e in FakeEmbedder.instances) == seen
+    )
+    entry = vi.lookup(clips["red1"], BASE)
+    assert entry.meta["description"] is None and entry.meta["shots"] == []
+    assert entry.caption(0) == "a red picture" and entry.meta[
+        "caption_model"
+    ] == vi.caption_model_id("base")
+    back = vi.index_files(items_of(clips), caption=True, caption_model="qwen3.5-2b")
+    assert back["counts"]["indexed"] == 4 and vi.lookup(clips["red1"], BASE).meta["shots"]
+
+
+def test_the_vlm_captioner_hands_frames_and_times_to_the_describer(monkeypatch):
+    from cutmaster_ai.utils import describe
+
+    calls = {}
+
+    class Describer:
+        def close(self):
+            calls["closed"] = True
+
+    monkeypatch.setattr(
+        describe,
+        "load_describer",
+        lambda model, device: (calls.update(load=(model, device)), Describer())[1],
+    )
+    monkeypatch.setattr(
+        describe,
+        "describe_clip",
+        lambda d, frames, times: calls.update(clip=(frames, times)) or {"description": "x"},
+    )
+    cap = vi.load_captioner("Qwen/Qwen3.5-2B", "cpu")  # a repo id works as well as the key
+    assert isinstance(cap, vi.VlmCaptioner) and calls["load"] == ("qwen3.5-2b", "cpu")
+    assert cap.describe_clip(["a.jpg", "b.jpg"], [1.0, 3.0]) == {"description": "x"}
+    assert calls["clip"] == (["a.jpg", "b.jpg"], [1.0, 3.0])
+    cap.close()
+    assert calls["closed"]
+
+
+def test_caption_model_auto_is_florence_on_light_and_qwen_on_standard(vlm, monkeypatch):
+    from cutmaster_ai.utils import describe
+
+    assert ls.resolve_caption_model("auto") == ("base", None)
+    assert ls.resolve_caption_model("large") == ("large", None)
+    monkeypatch.setattr(ls, "_profile", lambda: STANDARD)
+    key, note = ls.resolve_caption_model("auto")
+    assert key in describe.DESCRIBE_MODELS and note is None
+    monkeypatch.setattr(
+        describe, "status", lambda: {"available": False, "missing": ["torchvision"]}
+    )
+    key, note = ls.resolve_caption_model("auto")
+    assert key == "base" and "[describe]" in note
+
+
+def test_index_clips_with_a_qwen_model_needs_the_describe_extra(pool, monkeypatch):
+    from cutmaster_ai.utils import describe
+
+    monkeypatch.setattr(
+        describe, "status", lambda: {"available": False, "missing": ["torchvision"]}
+    )
+    text = err(ls.cutmaster_index_clips, caption=True, caption_model="qwen3.5-2b")
+    assert text.startswith("DESCRIBE_UNAVAILABLE")
+
+
+def test_index_clips_reports_the_caption_revision(pool, vlm):
+    started, result = run_index(caption=True, caption_model="qwen3.5-2b")
+    assert started["caption_licence"] == "Apache-2.0" and started["caption_revision"]
+    assert result["caption_model"] == started["caption_model"]
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: a damaged active.json, one index job, custom ids, estimates
+# ---------------------------------------------------------------------------
+
+
+def _write_active(text: str):
+    os.makedirs(vi.cache_root(), exist_ok=True)
+    with open(os.path.join(vi.cache_root(), "active.json"), "w") as fh:
+        fh.write(text)
+
+
+def test_active_json_is_written_aside_and_a_failed_write_leaves_the_old_one(
+    local, clips, monkeypatch
+):
+    vi.index_files([{"path": clips["red1"]}], model="base")
+    root = vi.cache_root()
+    with open(os.path.join(root, "active.json")) as fh:
+        before = fh.read()
+    monkeypatch.setattr(
+        vi.json, "dump", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+    )
+    with pytest.raises(OSError):
+        vi._set_active(GEMMA, 768)
+    with open(os.path.join(root, "active.json")) as fh:
+        assert fh.read() == before  # the live file was never opened for writing
+    assert not [n for n in os.listdir(root) if n.endswith(".tmp")]
+    replaced = []
+    monkeypatch.undo()
+    real = os.replace
+    monkeypatch.setattr(os, "replace", lambda a, b: (replaced.append((a, b)), real(a, b))[1])
+    vi._set_active(GEMMA, 768)
+    assert replaced and replaced[-1][1].endswith("active.json") and replaced[-1][0].endswith(".tmp")
+
+
+def _stamp(model, when):
+    """Make every entry of one model's index folder (and the folder) look written at ``when``."""
+    folder = vi._model_folders()[model]
+    for n in os.listdir(folder):
+        os.utime(os.path.join(folder, n), (when, when))
+    os.utime(folder, (when, when))
+
+
+@pytest.mark.parametrize("damage", ["{truncated", "", "[]", '{"model": ""}', None])
+def test_a_damaged_active_json_keeps_the_index_in_use_never_the_tier_default(
+    local, clips, monkeypatch, damage
+):
+    vi.index_files([{"path": clips["red1"]}, {"path": clips["red2"]}], model="base")  # two entries
+    vi.index_files([{"path": clips["green"]}], model="gemma")  # one, and active.json says gemma
+    _stamp(BASE, 1_000_000_000)
+    _stamp(GEMMA, 2_000_000_000)  # written to last, though it holds fewer clips
+    if damage is None:
+        os.remove(os.path.join(vi.cache_root(), "active.json"))
+    else:
+        _write_active(damage)
+    monkeypatch.setattr(ls, "_profile", lambda: STANDARD)
+    monkeypatch.setattr(vi, "gemma_supported", lambda: True)
+    active = vi.active_index()
+    assert active["model"] == GEMMA and active["recovered"] is True
+    assert "most recently indexed" in active["note"]
+    assert vi.active_model() == GEMMA and vi.active_space().startswith(f"local:{GEMMA}@")
+    model, rule = ls.resolve_embed_model("auto")
+    assert model == GEMMA and rule.startswith("active index (recovered")
+    # a result says so too, not only an index run
+    assert vi.recovery_fields(GEMMA) == {"index_recovered": True, "index_note": active["note"]}
+    assert vi.recovery_fields(BASE) == {}
+
+
+def test_recovery_prefers_the_newest_index_and_uses_the_clip_count_only_on_a_tie(local, clips):
+    assert vi.active_index() is None and vi.active_model() is None  # a clean cache has none
+    vi.index_files([{"path": clips["red1"]}, {"path": clips["red2"]}], model="base")
+    vi.index_files([{"path": clips["red1"]}], model="gemma")
+    os.remove(os.path.join(vi.cache_root(), "active.json"))
+    _stamp(BASE, 2_000_000_000)
+    _stamp(GEMMA, 1_000_000_000)
+    assert vi.active_model() == BASE  # newest
+    _stamp(BASE, 1_000_000_000)
+    _stamp(GEMMA, 2_000_000_000)
+    assert vi.active_model() == GEMMA  # newest, though it has one clip against two
+    _stamp(BASE, 1_500_000_000)
+    _stamp(GEMMA, 1_500_000_000)
+    assert vi.active_model() == BASE  # a tie: the one with more clips
+
+
+def test_an_active_json_naming_a_model_with_no_index_falls_back_with_a_note(
+    local, clips, monkeypatch
+):
+    vi.index_files([{"path": clips["red1"]}], model="base")
+    with open(os.path.join(vi.cache_root(), "active.json")) as fh:
+        data = json.load(fh)
+    data.update(model="foo/bar", revision="abc")
+    _write_active(json.dumps(data))
+    monkeypatch.setattr(ls, "_profile", lambda: STANDARD)
+    active = vi.active_index()
+    assert active["model"] == BASE and active["recovered"] and "foo/bar" in active["note"]
+    assert ls.resolve_embed_model("auto")[0] == BASE  # an auto run does not try to fetch foo/bar
+    _write_active('{"model": 5}')
+    assert vi.active_model() == BASE
+
+
+def test_an_active_gemma_that_this_transformers_cannot_run_does_not_fail_every_auto_run(
+    local, clips, monkeypatch
+):
+    vi.index_files([{"path": clips["red1"]}], model="gemma")
+    monkeypatch.setattr(vi, "gemma_supported", lambda: False)
+    model, rule = ls.resolve_embed_model("auto")
+    assert model == "base" and rule.startswith("default (") and "5.19" in rule
+
+
+def test_a_damaged_active_json_does_not_start_a_new_index_on_a_standard_machine(
+    pool, clips, monkeypatch
+):
+    vi.index_files(items_of(clips), model="base")
+    _write_active("{torn")
+    monkeypatch.setattr(ls, "_profile", lambda: STANDARD)
+    monkeypatch.setattr(vi, "gemma_supported", lambda: True)
+    started, result = run_index()
+    assert started["model"] == BASE and started["model_chosen_by"].startswith(
+        "active index (recovered"
+    )
+    assert "switched_from" not in started and result["counts"]["cached"] == 4
+    assert vi.active_index()["recovered"] is False  # the run wrote a whole file again
+
+
+def test_a_second_index_job_is_refused_while_one_runs(pool):
+    import threading
+
+    gate = threading.Event()
+    FakeEmbedder.on_embed = lambda: gate.wait(20)  # the first job waits inside its first embed
+    first = json.loads(ls.cutmaster_index_clips())
+    try:
+        text = err(ls.cutmaster_index_clips)
+        assert text.startswith("INDEX_JOB_RUNNING") and first["job_id"] in text
+        assert "cutmaster_job_status" in text
+    finally:
+        gate.set()
+    assert wait_for(first["job_id"])["state"] == "done"
+    again = json.loads(ls.cutmaster_index_clips())  # fine once the first is done
+    assert wait_for(again["job_id"])["state"] == "done"
+
+
+class _Pinned(FakeEmbedder):
+    """A fake embedder that reports the commit its weights came from, as a real one does."""
+
+    revision = "a" * 40
+
+
+def test_a_custom_id_records_the_commit_it_loaded_and_entries_of_other_weights_are_stale(
+    local, clips, monkeypatch
+):
+    custom = "someorg/some-siglip"
+    revisions = {"rev": "a" * 40}
+
+    def load(model, device, local_only=False, text_only=False):
+        emb = FakeEmbedder(model, device, local_only=local_only, text_only=text_only)
+        emb.revision = revisions["rev"]
+        return emb
+
+    monkeypatch.setattr(vi, "load_embedder", load)
+    items = [{"path": clips["red1"], "name": "red1"}]
+    rep = vi.index_files(items, model=custom)
+    assert rep["revision"] == "a" * 40 and rep["space"] == f"local:{custom}@{'a' * 40}:3"
+    entry = vi.lookup(clips["red1"], custom)
+    assert entry.meta["revision"] == "a" * 40 and entry.space == rep["space"]
+    assert vi.active_index()["revision"] == "a" * 40 and vi.active_space() == rep["space"]
+    assert vi.index_files(items, model=custom)["counts"]["cached"] == 1
+
+    # the local cache now holds newer weights of that id: the old vectors are another space
+    cache = local / "hfcache"
+    refs = cache / "models--someorg--some-siglip" / "refs"
+    refs.mkdir(parents=True)
+    (refs / "main").write_text("b" * 40)
+    monkeypatch.setenv("CUTMASTER_MODEL_CACHE", str(cache))
+    assert vi.lookup(clips["red1"], custom) is None
+    revisions["rev"] = "b" * 40
+    rep = vi.index_files(items, model=custom)
+    assert rep["counts"]["indexed"] == 1 and rep["revision"] == "b" * 40
+    assert vi.lookup(clips["red1"], custom).meta["revision"] == "b" * 40
+    assert vi.active_index()["revision"] == "b" * 40
+
+
+def test_without_a_local_ref_the_active_revision_holds_a_custom_id_to_its_weights(
+    local, clips, monkeypatch
+):
+    custom = "someorg/some-siglip"
+    monkeypatch.setattr(
+        vi,
+        "load_embedder",
+        lambda m, d, local_only=False, text_only=False: _set_rev(FakeEmbedder(m, d), "a" * 40),
+    )
+    vi.index_files([{"path": clips["red1"]}], model=custom)
+    assert vi.lookup(clips["red1"], custom) is not None
+    with open(os.path.join(vi.cache_root(), "active.json")) as fh:
+        data = json.load(fh)
+    data["revision"] = "c" * 40  # the active index moved to other weights
+    _write_active(json.dumps(data))
+    assert vi.lookup(clips["red1"], custom) is None
+    assert vi.lookup(clips["red1"], BASE) is None  # nothing under another model either
+
+
+def _set_rev(emb, rev):
+    emb.revision = rev
+    return emb
+
+
+def test_a_custom_id_without_safetensors_gets_a_clear_message():
+    msg = vi._load_failure(
+        "someorg/old",
+        False,
+        OSError("someorg/old does not appear to have a file named model.safetensors"),
+    )
+    assert "no safetensors weights" in msg and "safetensors only" in msg
+    assert "downloads" in vi._load_failure("a/b", False, OSError("no network"))
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, TypeError])
+def test_an_mps_failure_while_loading_is_repeated_on_cpu(local, clips, monkeypatch, failure):
+    monkeypatch.setattr(
+        vi, "pick_device", lambda request="auto": "mps" if request == "auto" else request
+    )
+    loaded = []
+
+    def load(model, device, local_only=False, text_only=False):
+        loaded.append(device)
+        if device == "mps":
+            raise failure("MPS backend out of memory")
+        return FakeEmbedder(model, device)
+
+    monkeypatch.setattr(vi, "load_embedder", load)
+    rep = vi.index_files([{"path": clips["red1"], "name": "red1"}])
+    assert loaded == ["mps", "cpu"] and rep["device"] == "cpu" and rep["counts"]["indexed"] == 1
+    assert any("failed to load" in n for n in rep["notes"])
+
+
+def test_a_captioner_that_fails_on_mps_closes_the_embedder_and_retries_on_cpu(
+    local, clips, monkeypatch
+):
+    monkeypatch.setattr(
+        vi, "pick_device", lambda request="auto": "mps" if request == "auto" else request
+    )
+
+    def load_captioner(model, device):
+        if device == "mps":
+            raise RuntimeError("mps")
+        return FakeCaptioner(model, device)
+
+    monkeypatch.setattr(vi, "load_captioner", load_captioner)
+    rep = vi.index_files([{"path": clips["red1"], "name": "red1"}], caption=True)
+    assert rep["device"] == "cpu" and rep["counts"]["indexed"] == 1
+    assert FakeEmbedder.instances[0].closed  # the half-loaded pair did not leak
+
+
+def test_a_load_failure_that_is_not_the_accelerator_is_not_retried(local, clips, monkeypatch):
+    monkeypatch.setattr(
+        vi, "pick_device", lambda request="auto": "mps" if request == "auto" else request
+    )
+    monkeypatch.setattr(
+        vi,
+        "load_embedder",
+        lambda *a, **k: (_ for _ in ()).throw(vi.VisualIndexUnavailable("not in the cache")),
+    )
+    with pytest.raises(vi.VisualIndexUnavailable):
+        vi.index_files([{"path": clips["red1"]}])
+
+
+def test_the_start_reply_estimates_the_time_and_says_why_gemma_was_picked(pool, monkeypatch):
+    monkeypatch.setattr(vi, "gemma_supported", lambda: True)
+    monkeypatch.setattr(ls, "_profile", lambda: STANDARD)
+    monkeypatch.setattr(ls, "_LONG_RUN_SECONDS", 5)
+    started, _ = run_index()
+    est = started["estimate"]
+    assert est["clips_to_index"] == 4 and est["clips_of_unknown_length"] == 4
+    frames = 4 * ls._GUESS_FRAMES
+    total = frames * 0.268 + frames * vi.DECODE_SECONDS_PER_FRAME + vi.MODEL_LOAD_SECONDS["gemma"]
+    assert est["frames"] == frames and est["seconds"] == round(total, 1)  # decode and load included
+    assert est["parts"] == {
+        "embed": round(frames * 0.268, 1),
+        "decode": round(frames * 0.075, 1),
+        "load": 4.0,
+    }
+    assert est["seconds_other_machine"] == round(
+        total * ls._OTHER_MACHINE_FACTOR, 1
+    )  # not an M4 Pro
+    assert "to embed on mps (measured on Apple M4 Pro)" in est["basis"] and "decode" in est["basis"]
+    assert "may take up to about 3 times" in est["basis"]
+    note = started["slow_note"]
+    assert "about 1 minutes" in note and "slower machine" in note
+    assert "model='base'" in note and "about 4 times as long" in note and "20 times" not in note
+    assert "model_warnings" not in started  # a standard machine runs it comfortably
+
+
+def test_a_known_clip_length_is_planned_and_siglip_on_a_light_machine_has_an_estimate_but_no_notes(
+    pool, monkeypatch
+):
+    blue = next(c for c in pool.root.subs[0].clips if c.GetUniqueId() == "c-blue")
+    blue.props["Frames"] = 2400  # 100 s at 24 fps: the automatic rate caps at 24 frames
+    started, _ = run_index()
+    assert (
+        started["model"] == BASE and "slow_note" not in started and "model_warnings" not in started
+    )
+    est = started["estimate"]  # a cpu estimate exists too, labelled as an estimate
+    frames = 24 + 3 * ls._GUESS_FRAMES
+    assert est["frames"] == frames and "estimate on Apple M4 Pro" in est["basis"]
+    assert est["seconds"] == round(frames * 0.06 + frames * 0.075 + 3.0, 1)
+    monkeypatch.setattr(ls, "_profile", lambda: STANDARD)
+    started, _ = run_index(model="base")
+    est = started["estimate"]  # everything is cached now, so nothing is left to index
+    assert est["clips_to_index"] == 0 and est["frames"] == 0
+    by_path = vi.models_by_path([it["path"] for it in ls._scope_video_clips(pool, "", "")[0]])
+    items, _ = ls._scope_video_clips(pool, "", "")
+    assert next(it for it in items if it["id"] == "c-blue")["duration"] == 100.0
+    assert ls._estimate(GEMMA, items, by_path, 0, "mps", STANDARD)["frames"] == 24 + 3 * 5
+
+
+def test_an_explicit_gemma_on_a_small_machine_carries_the_registers_warnings(pool, monkeypatch):
+    monkeypatch.setattr(vi, "gemma_supported", lambda: True)
+    started, _ = run_index(model="gemma")  # the fixture machine is a light 8 GB one
+    assert started["model_chosen_by"] == "requested"
+    assert any(
+        "EmbeddingGemma 2" in w and "16 GB recommended" in w for w in started["model_warnings"]
+    )
+    assert "to embed on cpu" in started["estimate"]["basis"]
+    assert "slow_note" not in started or "picked for this machine" not in started["slow_note"]
+
+
+def test_search_and_duplicates_report_the_space_they_actually_used(pool, local):
+    run_index()
+    out = json.loads(mpt.cutmaster_search_clips("red", content=True))
+    pin = vi.EMBED_REVISIONS[BASE]
+    assert out["revision"] == pin and out["space"] == f"local:{BASE}@{pin}:3"
+    dup = json.loads(ls.cutmaster_find_duplicate_takes(output_dir=str(local / "dups")))
+    assert dup["space"] == out["space"] and dup["revision"] == pin
+    assert (
+        "threshold" not in dup and dup["threshold_used"] == vi.DUPLICATE_THRESHOLDS[BASE]
+    )  # one key
+
+
+# ---------------------------------------------------------------------------
+# Tester fixes: the Hub stays off for a search, offline counted apart, install line
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("local_only", [True, False])
+def test_a_search_load_switches_the_hub_off_and_an_index_load_does_not(fake_hf, local_only):
+    import huggingface_hub.constants as hub
+
+    vi.load_embedder(BASE, "cpu", local_only=local_only)
+    assert [kw["_hub_offline"] for _, _, kw in fake_hf] == [local_only] * 2  # processor and model
+    assert hub.HF_HUB_OFFLINE is False  # put back
+    fake_hf.clear()
+    vi.load_captioner("base", "cpu")
+    assert [kw["_hub_offline"] for _, _, kw in fake_hf] == [
+        False
+    ] * 2  # a caption load may download
+
+
+def test_a_search_waits_briefly_then_says_so_while_an_index_run_downloads(fake_hf, monkeypatch):
+    from cutmaster_ai.utils import hf_offline as hf
+
+    real = hf.hf_offline
+    monkeypatch.setattr(vi, "hf_offline", lambda timeout=None: real(timeout=0.05))
+    with hf.hf_online():  # an index run is downloading
+        with pytest.raises(vi.VisualIndexUnavailable, match="downloading for an index run"):
+            vi.load_embedder(BASE, "cpu", local_only=True)
+        vi.load_embedder(BASE, "cpu", local_only=False)  # the download itself is not blocked
+
+
+_NO_CONNECTION_SCRIPT = """
+import contextlib, json, os, socket, sys
+attempts = []
+def guard(name):
+    def blocked(*a, **k):
+        attempts.append(name)
+        raise OSError("network blocked: " + name)
+    return blocked
+socket.socket.connect = guard("connect")
+socket.getaddrinfo = guard("getaddrinfo")
+socket.create_connection = guard("create_connection")
+from cutmaster_ai.utils import visual_index as vi
+if os.environ.get("NOFIX"):
+    @contextlib.contextmanager
+    def nothing(local_only):
+        yield
+    vi._hub_scope = nothing
+vi.gemma_supported = lambda: True
+result = {}
+for model in ("google/embeddinggemma-2", "google/siglip2-base-patch16-224"):
+    try:
+        vi.load_embedder(model, "cpu", local_only=True)
+    except vi.VisualIndexUnavailable as exc:
+        result[model] = str(exc)[:300]
+print(json.dumps({"attempts": attempts, "result": result}))
+"""
+
+
+def _run_no_connection_script(tmp_path, **extra_env):
+    import sys
+
+    empty = tmp_path / "emptyhf"  # no weights, and no cached agent-harness list either
+    env = {
+        **os.environ,
+        "HF_HOME": str(empty),
+        "HF_HUB_CACHE": str(empty / "hub"),
+        "CUTMASTER_MODEL_CACHE": str(empty / "hub"),
+        **extra_env,
+    }
+    env.pop("HF_HUB_OFFLINE", None)  # the variable would hide the bug: it is read at import
+    out = subprocess.run(
+        [sys.executable, "-c", _NO_CONNECTION_SCRIPT],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert out.returncode == 0, out.stderr[-1500:]
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_a_search_with_no_weights_makes_no_connection_at_all(tmp_path):
+    """Run in a clean interpreter: Hugging Face asks the Hub about the agent harness while it builds
+    a user-agent, which happened on a search with the weights missing. Sockets are blocked and every
+    connection attempt is recorded."""
+    pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    got = _run_no_connection_script(tmp_path)
+    assert got["attempts"] == []
+    assert len(got["result"]) == 2 and all(
+        "cutmaster_index_clips" in v for v in got["result"].values()
+    )
+
+
+@pytest.mark.skipif(not os.environ.get("CUTMASTER_PROVE_NOFIX"), reason="shows the test can fail")
+def test_the_no_connection_check_fails_without_the_fix(tmp_path):
+    got = _run_no_connection_script(tmp_path, NOFIX="1")
+    assert got["attempts"], "without the switch the load should have tried to connect"
+
+
+def test_missing_packages_come_with_the_install_line_in_the_message():
+    text = str(vi.VisualIndexUnavailable.missing(["torch", "torchvision"]))
+    assert "missing: torch, torchvision" in text and "pip install 'cutmaster-ai[search]'" in text
+
+
+def test_the_tools_raise_missing_packages_with_the_install_line(pool, monkeypatch):
+    run_index()
+    monkeypatch.setattr(vi, "status", lambda: {"available": False, "missing": ["torchvision"]})
+    for call in (
+        lambda: ls.cutmaster_index_clips(),
+        lambda: mpt.cutmaster_search_clips("red", content=True),
+    ):
+        text = err(call)
+        assert (
+            text.startswith("VISUAL_INDEX_UNAVAILABLE")
+            and "pip install 'cutmaster-ai[search]'" in text
+        )
+
+
+def test_offline_clips_are_counted_apart_and_get_no_index_advice(pool, local):
+    run_index()
+    for path in {c.props["File Path"] for c in pool.root.subs[0].clips}:  # every file goes offline
+        os.remove(path)
+    text = err(mpt.cutmaster_search_clips, "red", content=True, bin_path="Day1")
+    assert text.startswith("ADDRESS_NOT_FOUND") and "offline" in text
+    assert "cutmaster_index_clips" not in text
+
+
+def test_nothing_searchable_text_is_readable_and_says_what_is_offline(local):
+    with pytest.raises(vi.IndexNotBuilt) as exc:
+        vi.raise_nothing_to_search(GEMMA, 3, 2, {BASE: 2, LARGE: 1})
+    text = str(exc.value)
+    assert f"2 under {BASE}" in text and f"1 under {LARGE}" in text and "{" not in text
+    assert "2 more are offline" in text and "none of the 3 online" in text
+
+
+def test_indexing_a_bin_with_no_footage_explains_instead_of_starting_a_job(pool):
+    empty = pool.root.add(FFolder("Empty", uid="f-empty"))
+    empty.put(FClip("a1", "tone.wav", "/x/tone.wav", "Audio"))
+    empty.put(FClip("nofile", "nofile.mov", "", "Video"))
+    text = err(ls.cutmaster_index_clips, bin_path="Empty")
+    assert text.startswith("ADDRESS_NOT_FOUND") and "no video clips to index" in text
+    assert "1 clip(s) have no file path" in text and jobs.list_jobs() == []
+
+
+def test_a_recovered_index_is_flagged_on_a_search_result_too(pool, clips, monkeypatch):
+    run_index()
+    _write_active("{torn")
+    out = json.loads(mpt.cutmaster_search_clips("red", content=True, limit=1))
+    assert (
+        out["index_recovered"] is True
+        and "active.json was missing or unreadable" in out["index_note"]
+    )
+    assert out["model"] == BASE and out["matches"]
+    run_index()  # an index run writes a whole file again
+    assert "index_recovered" not in json.loads(
+        mpt.cutmaster_search_clips("red", content=True, limit=1)
+    )
+
+
+def test_the_duplicate_thresholds_sit_between_the_measured_pairs():
+    # different clips scored 0.78 (SigLIP) and 0.82 (gemma) at most; an 8 s trim 0.887 and 0.920
+    assert 0.78 < vi.DUPLICATE_THRESHOLDS[BASE] < 0.887
+    assert 0.82 < vi.DUPLICATE_THRESHOLDS[GEMMA] < 0.920
+    assert vi.threshold_for("someorg/other") == vi.DEFAULT_THRESHOLD == 0.95

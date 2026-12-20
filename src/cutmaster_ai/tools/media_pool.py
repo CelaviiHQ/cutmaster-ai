@@ -807,11 +807,14 @@ def cutmaster_search_clips(
     by ``cutmaster_index_clips`` (run that first; nothing here sends a frame
     anywhere). Rows are ranked best first, and each adds ``score`` (0..1, SigLIP's
     own probability, so most good matches sit well under 0.5; the order is what
-    counts), ``frame_time`` (seconds into the file) and ``frame`` (file frame) of
-    the best-matching frame, ``frame_path`` (a JPEG you can look at) and
-    ``caption`` when the index was built with captions. Use a small ``limit`` (5 to
-    10): every indexed clip is scored, so the tail is noise. ``unindexed`` counts
-    clips in scope the index has not seen. ``licence`` names the model.
+    counts; SigLIP only: other models give ``cosine``, compare within one result
+    only, see ``score_kind``), ``frame_time`` (seconds into the file) and ``frame``
+    (file frame) of the best-matching frame, ``frame_path`` (a JPEG you can look
+    at), ``caption`` and, when the index was captioned with a Qwen3.5 model,
+    ``description`` and ``shot``. Use a small ``limit`` (5 to 10): every indexed
+    clip is scored, so the tail is noise. Only the active index is searched:
+    ``unindexed`` counts online clips it cannot search (``indexed_other_models``: how many sit
+    under another model), ``offline`` those with no file on disk. ``licence`` names the model.
 
     Args:
         query: Search string to match against clip names, or a sentence when content is true.
@@ -862,24 +865,24 @@ def _search_by_content(query: str, clips: list, limit: int) -> dict:
         raise vi.IndexNotBuilt("no clip has been indexed on this machine yet")
     status = vi.status()
     if not status["available"]:
-        raise vi.VisualIndexUnavailable(f"missing: {', '.join(status['missing'])}")
-    entries, rows_by_path, unindexed = [], {}, 0
+        raise vi.VisualIndexUnavailable.missing(status["missing"])
+    entries, rows_by_path, missing = [], {}, []
     for path, clip, props in video:
         file_path = props.get("File Path") or ""
         entry = vi.lookup(file_path, model) if file_path else None
         if entry is None:
-            unindexed += 1
+            missing.append(file_path)
             continue
         entries.append(entry)
         rows_by_path.setdefault(entry.path, []).append(clip_row(path, clip, props))
+    offline, online_missing = vi.split_offline(missing)
+    unindexed = len(online_missing)
+    elsewhere = vi.indexed_elsewhere(online_missing, model)
     if not entries:
-        raise vi.IndexNotBuilt(
-            f"none of the {unindexed} video clip(s) in scope is indexed under {model}, the model "
-            "of the last index run"
-        )
+        vi.raise_nothing_to_search(model, unindexed, offline, elsewhere)
     # The Resolve reads are done: let go of the call gate while the model loads and embeds.
-    with resolve_gate.released(strict=False):
-        ranked = vi.search_entries(query, entries, vi.get_embedder(model))
+    with resolve_gate.released(strict=False), vi.borrow_embedder(model) as embedder:
+        ranked = vi.search_entries(query, entries, embedder)
     matches = []
     for hit in ranked[:limit]:
         row = dict(rows_by_path[hit["path"]].pop(0))
@@ -890,10 +893,16 @@ def _search_by_content(query: str, clips: list, limit: int) -> dict:
         "mode": "content",
         "model": model,
         "licence": vi.licence_of(model),
+        **vi.ranked_index(entries),  # the revision and space of what was ranked
+        "score_kind": "probability" if getattr(embedder, "calibrated", False) else "cosine",
         "total": len(ranked),
         "truncated": len(ranked) > len(matches),
         "indexed": len(entries),
         "unindexed": unindexed,
+        "offline": offline,
+        "indexed_other_models": elsewhere,
+        **vi.recovery_fields(model),
+        **({"note": vi.elsewhere_note(elsewhere, model)} if elsewhere else {}),
         "matches": matches,
     }
 

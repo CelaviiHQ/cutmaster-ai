@@ -305,3 +305,266 @@ def test_the_tool_is_registered_read_only():
     from cutmaster_ai.safety.classes import classify
 
     assert classify("cutmaster_cut_broll").cls == "read"
+
+
+# --- #5: gate release, description and shot, reused clips, mixed indexes -------------------
+
+
+def test_the_gate_is_let_go_while_the_index_ranks_and_held_for_the_timeline_reads(
+    built, monkeypatch, tmp_path
+):
+    from cutmaster_ai import resolve_gate
+    from cutmaster_ai.utils import visual_index as vi
+
+    monkeypatch.setenv("CUTMASTER_GATE", "1")  # the tool's own hold is on, as in the server
+    monkeypatch.setenv("CUTMASTER_GATE_LOCK", str(tmp_path / "gate.lock"))
+    depths = {"v1": [], "embedder": [], "search": []}
+    real_items, real_search, real_embedder = (
+        tools._placed_video_items,
+        vi.search_entries,
+        vi.get_embedder,
+    )
+    monkeypatch.setattr(
+        tools,
+        "_placed_video_items",
+        lambda tl: (depths["v1"].append(resolve_gate._depth), real_items(tl))[1],
+    )
+    monkeypatch.setattr(
+        vi,
+        "get_embedder",
+        lambda m: (depths["embedder"].append(resolve_gate._depth), real_embedder(m))[1],
+    )
+    monkeypatch.setattr(
+        vi,
+        "search_entries",
+        lambda q, e, emb: (depths["search"].append(resolve_gate._depth), real_search(q, e, emb))[1],
+    )
+    after = []
+    with resolve_gate.hold("caller"):  # a caller that already holds it: depth 1 before the tool
+        out = json.loads(
+            tools.cutmaster_cut_broll(
+                built.run_id,
+                [
+                    {"words": [9, 20], "query": "a tiny shop"},
+                    {"words": [30, 40], "query": "a door"},
+                ],
+                bin_path="Master/Job",
+            )
+        )
+        after.append(resolve_gate._depth)
+    assert out["placeable"] == 2
+    assert depths["embedder"] == [0] and depths["search"] == [0, 0]  # model work: gate open
+    assert len(depths["v1"]) == 2 and all(d >= 2 for d in depths["v1"])  # the two V1 reads: held
+    assert after == [1] and resolve_gate._depth == 0  # taken again afterwards, then given back
+
+
+def test_v1_is_read_again_after_the_gate_comes_back(built, monkeypatch):
+    from cutmaster_ai.utils import visual_index as vi
+
+    real_search = vi.search_entries
+
+    def edit_v1_meanwhile(query, entries, embedder):
+        built.tl.tracks["video"] = [[Item(86400, 86400 + 1400)]]  # someone trimmed V1 while ranking
+        return real_search(query, entries, embedder)
+
+    monkeypatch.setattr(vi, "search_entries", edit_v1_meanwhile)
+    with pytest.raises(tools.CutRefused) as exc:
+        tools.broll_proposals(built.run_id, [{"words": [9, 20], "query": "a shop"}])
+    assert exc.value.code == "TIMELINE_CHANGED" and "while the pictures were being ranked" in str(
+        exc.value
+    )
+
+
+def test_a_search_with_another_model_cannot_close_the_embedder_a_proposal_is_using(monkeypatch):
+    from cutmaster_ai.utils import visual_index as vi
+
+    closed = []
+
+    class Emb:
+        def __init__(self, name):
+            self.name = name
+
+        def close(self):
+            closed.append(self.name)
+
+    monkeypatch.setattr(vi, "pick_device", lambda r="auto": "cpu")
+    monkeypatch.setattr(vi, "load_embedder", lambda model, dev, local_only=False, **k: Emb(model))
+    vi.release()
+    with vi.borrow_embedder("base") as mine:
+        other = vi.get_embedder("large")  # a content search with a different model, meanwhile
+        assert other is not mine and closed == []  # the borrowed one is still open
+        again = vi.get_embedder("large")
+        assert again is other
+    assert closed == ["base"]  # closed once its last borrower let go
+    vi.release()
+    assert closed == ["base", "large"]
+
+
+def test_the_timeline_check_still_refuses_before_any_model_work(built, monkeypatch):
+    from cutmaster_ai.utils import visual_index as vi
+
+    monkeypatch.setattr(
+        vi, "get_embedder", lambda m: (_ for _ in ()).throw(AssertionError("loaded"))
+    )
+    built.tl.tracks["video"] = [[Item(86400, 86500), Item(86500, 86600)]]
+    with pytest.raises(tools.CutRefused) as exc:
+        tools.broll_proposals(built.run_id, [{"words": [0, 1], "query": "x"}])
+    assert exc.value.code == "TIMELINE_CHANGED"
+
+
+def test_candidates_carry_the_clips_description_and_shot_only_when_there_are_some():
+    shot = {"start": 2.0, "end": 6.0, "description": "a close shot of a till"}
+    with_both = {"unique_id": "a", "frame_time": 3.0, "description": "A shop", "shot": shot}
+    plain = {"unique_id": "b", "frame_time": 1.0, "caption": "a door"}
+    rows = broll.candidate_rows([with_both, plain], 24, FPS)
+    assert rows[0]["description"] == "A shop" and rows[0]["shot"] == shot
+    assert "description" not in rows[1] and "shot" not in rows[1] and rows[1]["caption"] == "a door"
+    assert (
+        "start_frame inside" in broll.proposal([], lambda q, n: {}, 3, {"fps": FPS})["place_with"]
+    )
+
+
+def test_a_clip_that_tops_two_stretches_is_flagged_in_both(built):
+    out = json.loads(
+        tools.cutmaster_cut_broll(
+            built.run_id,
+            [{"words": [9, 20], "query": "a shop"}, {"words": [30, 40], "query": "a door"}],
+            bin_path="Master/Job",
+        )
+    )
+    # one clip in the pool, so it tops both stretches
+    assert [r["candidates"][0]["reused_in"] for r in out["requests"]] == [[0, 1], [0, 1]]
+
+
+def test_reused_in_is_set_only_for_a_clip_top_ranked_twice():
+    def row(k, *ids):
+        return {"request": k, "candidates": [{"unique_id": u} for u in ids]}
+
+    rows = [row(0, "a", "b"), row(1, "a"), row(2, "c", "a"), {"request": 3, "error": "bad"}]
+    broll.mark_reused(rows)
+    assert rows[0]["candidates"][0]["reused_in"] == [0, 1]
+    assert rows[1]["candidates"][0]["reused_in"] == [0, 1]
+    assert rows[2]["candidates"][1]["reused_in"] == [0, 1]  # also listed lower for another stretch
+    assert (
+        "reused_in" not in rows[0]["candidates"][1] and "reused_in" not in rows[2]["candidates"][0]
+    )
+    single = [row(0, "a"), row(1, "b")]
+    broll.mark_reused(single)
+    assert all("reused_in" not in c for r in single for c in r["candidates"])
+
+
+def test_the_tool_carries_description_shot_and_the_other_models(built, monkeypatch):
+    from cutmaster_ai.utils import visual_index as vi
+
+    shot = {"start": 3.0, "end": 5.0, "description": "the till"}
+    plain = vi.search_entries
+
+    def described(query, entries, embedder):
+        return [
+            {**h, "description": "A shop counter", "shot": shot}
+            for h in plain(query, entries, embedder)
+        ]
+
+    monkeypatch.setattr(vi, "search_entries", described)
+    monkeypatch.setattr(
+        vi, "indexed_elsewhere", lambda paths, model: {"google/siglip2-base-patch16-224": 2}
+    )
+    out = tools.broll_proposals(built.run_id, [{"words": [9, 20], "query": "a shop"}], limit=1)
+    cand = out["requests"][0]["candidates"][0]
+    assert cand["description"] == "A shop counter" and cand["shot"] == shot
+    assert out["indexed_other_models"] == {"google/siglip2-base-patch16-224": 2}
+    assert "cutmaster_index_clips" in out["note"] and out["score_kind"] == "cosine"
+    assert out["indexed"] == 1
+
+
+# --- tester fixes ---------------------------------------------------------------------------
+
+
+class PoolClip:
+    def __init__(self, uid, name):
+        self.uid, self.name = uid, name
+
+    def GetName(self):
+        return self.name
+
+    def GetUniqueId(self):
+        return self.uid
+
+
+def test_one_file_in_two_bins_is_two_candidates_not_the_same_one_twice(built, monkeypatch):
+    from cutmaster_ai import compat
+    from cutmaster_ai.tools import media_pool
+
+    pair = [
+        ("Master/Job", PoolClip("c9", "broll.mov")),
+        ("Master/Other", PoolClip("c10", "broll copy.mov")),
+    ]
+    monkeypatch.setattr(media_pool, "_walk_with_prefix", lambda folder, prefix: pair)
+    monkeypatch.setattr(
+        compat,
+        "get_clip_property",
+        lambda c: {"Type": "Video", "FPS": "30", "Frames": "300", "File Path": "/m/broll.mov"},
+    )
+    out = tools.broll_proposals(
+        built.run_id,
+        [{"words": [9, 20], "query": "a shop"}, {"words": [30, 40], "query": "a door"}],
+        limit=5,
+    )
+    for row in out["requests"]:
+        ids = [c["unique_id"] for c in row["candidates"]]
+        assert ids == ["c9", "c10"] and [c["bin_path"] for c in row["candidates"]] == [
+            "Master/Job",
+            "Master/Other",
+        ]
+
+
+def test_a_changed_item_count_says_what_changed(built):
+    from cutmaster_ai.cutmaster.core import state
+
+    run = state.load(built.run_id)
+    run["chat"]["builds"][-1]["placed"] = [[0, 1440]]
+    state.save(run)
+    built.tl.tracks["video"] = [[Item(86400, 86400 + 1440), Item(86400 + 1440, 86400 + 1500)]]
+    with pytest.raises(tools.CutRefused) as exc:
+        tools.broll_proposals(built.run_id, [{"words": [0, 1], "query": "x"}])
+    text = str(exc.value)
+    assert exc.value.code == "TIMELINE_CHANGED"
+    assert "2 item(s) now against 1 placed by the build (added: 1)" in text
+
+
+def test_a_timeline_deleted_while_ranking_is_reported_as_gone(built, monkeypatch):
+    from cutmaster_ai.utils import visual_index as vi
+
+    real = vi.search_entries
+
+    def delete_meanwhile(query, entries, embedder):
+        built.project.timelines = [
+            t for t in built.project.timelines if t.GetUniqueId() != "tl-new"
+        ]
+        return real(query, entries, embedder)
+
+    monkeypatch.setattr(vi, "search_entries", delete_meanwhile)
+    with pytest.raises(tools.CutRefused) as exc:
+        tools.broll_proposals(built.run_id, [{"words": [9, 20], "query": "a shop"}])
+    assert exc.value.code == "TIMELINE_CHANGED" and "is gone" in str(exc.value)
+
+
+def test_offline_clips_are_counted_apart_and_a_search_result_flags_a_recovered_index(
+    built, monkeypatch
+):
+    from cutmaster_ai.utils import visual_index as vi
+
+    out = tools.broll_proposals(built.run_id, [{"words": [9, 20], "query": "a shop"}], limit=1)
+    assert out["offline"] == 0 and "index_recovered" not in out
+    monkeypatch.setattr(
+        vi,
+        "recovery_fields",
+        lambda model: {"index_recovered": True, "index_note": "active.json was damaged"},
+    )
+    out = tools.broll_proposals(built.run_id, [{"words": [9, 20], "query": "a shop"}], limit=1)
+    assert out["index_recovered"] is True and out["index_note"] == "active.json was damaged"
+    # nothing indexed and the only video clip's file is not on disk: no advice to index it
+    monkeypatch.setattr(vi, "lookup", lambda path, model: None)
+    with pytest.raises(Exception) as exc:  # AddressNotFound
+        tools.broll_proposals(built.run_id, [{"words": [9, 20], "query": "a shop"}])
+    assert "offline" in str(exc.value) and "cutmaster_index_clips" not in str(exc.value)

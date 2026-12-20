@@ -182,23 +182,47 @@ def candidate_rows(
             elif start + need > total:
                 start = total - need
                 note = "shifted back to fit inside the clip"
-        out.append(
-            {
-                "unique_id": m.get("unique_id"),
-                "name": m.get("name"),
-                "bin_path": m.get("bin_path"),
-                "frame_time": m.get("frame_time"),
-                "frame_path": m.get("frame_path"),
-                "caption": m.get("caption"),
-                "score": m.get("score"),
-                "cosine": m.get("cosine"),
-                "clip_fps": clip_fps or None,
-                "start_frame": start,
-                "end_frame": start + need,
-                "note": note,
-            }
-        )
+        row = {
+            "unique_id": m.get("unique_id"),
+            "name": m.get("name"),
+            "bin_path": m.get("bin_path"),
+            "frame_time": m.get("frame_time"),
+            "frame_path": m.get("frame_path"),
+            "caption": m.get("caption"),
+            "score": m.get("score"),
+            "cosine": m.get("cosine"),
+            "clip_fps": clip_fps or None,
+            "start_frame": start,
+            "end_frame": start + need,
+            "note": note,
+        }
+        # What the index wrote about the clip (a Qwen3.5 caption run): to read, not to rank by.
+        if m.get("description"):
+            row["description"] = m["description"]
+        if m.get("shot"):
+            row["shot"] = m["shot"]
+        out.append(row)
     return out
+
+
+def mark_reused(rows: list[dict]) -> None:
+    """Add ``reused_in`` (request indexes) to every candidate whose clip is the top pick of two or more requests.
+
+    So the picker can vary the choices; nothing else changes, and a clip that tops one request
+    only is left alone.
+    """
+    tops: dict[Any, list[int]] = {}
+    for i, row in enumerate(rows):
+        cands = row.get("candidates") or []
+        if cands and cands[0].get("unique_id") is not None:
+            tops.setdefault(cands[0]["unique_id"], []).append(row.get("request", i))
+    shared = {uid: reqs for uid, reqs in tops.items() if len(reqs) > 1}
+    if not shared:
+        return
+    for row in rows:
+        for cand in row.get("candidates") or []:
+            if cand.get("unique_id") in shared:
+                cand["reused_in"] = list(shared[cand["unique_id"]])
 
 
 def proposal(
@@ -219,6 +243,7 @@ def proposal(
             found.get("matches") or [], row["duration_frames"], fps, clip_facts
         )
         row["unindexed"] = found.get("unindexed")
+    mark_reused(rows)
     placeable = [r for r in rows if r.get("candidates")]
     return {
         "timeline": timeline,
@@ -230,6 +255,8 @@ def proposal(
             f"[unique_id], track_type='video', track_index={track_index}, record_frame=record_frame, "
             "record_frame_mode='relative', start_frames=[start_frame], end_frames=[end_frame], "
             "timeline=<timeline id>); picture only, the dialogue stays on V1/A1; a passage that "
-            "plays twice lists its other places under also_plays_at"
+            "plays twice lists its other places under also_plays_at; when a candidate has shot, "
+            "prefer a start_frame inside it (shot start/end are file seconds); reused_in lists the "
+            "other stretches that clip tops: pick something else for one of them"
         ),
     }
